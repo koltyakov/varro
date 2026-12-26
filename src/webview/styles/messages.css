@@ -2206,6 +2206,8 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   /* Row rounding belongs to the row spacer and activity guides. Stop its inherited
      updates here so remount corrections do not restyle every Markdown descendant. */
   --interactive-item-block-correction: 0px;
+  /* Bullets and numbers share one text column. It fits a one-digit marker at any font size. */
+  --markdown-list-indent: max(18px, 1ch + 0.65em);
   line-height: 1.65;
   /* Linux uses the configured chat size directly; other platforms retain the
      half-pixel increase over UI chrome. */
@@ -2379,7 +2381,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 
 .rendered-markdown ul {
   list-style: none;
-  padding-inline-start: 18px;
+  padding-inline-start: var(--markdown-list-indent);
   margin: 0 0 18px 0;
 }
 .rendered-markdown ul > li {
@@ -2388,7 +2390,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 .rendered-markdown ul > li::before {
   content: '–';
   position: absolute;
-  left: -16px;
+  left: calc(2px - var(--markdown-list-indent));
   color: var(--color-vscode-muted);
 }
 .rendered-markdown ul > li.task-list-item::before {
@@ -2414,8 +2416,22 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 }
 .rendered-markdown ol {
   list-style: decimal;
-  padding-inline-start: 1.8em;
+  padding-inline-start: var(--markdown-list-indent);
   margin: 0 0 18px 0;
+}
+/* Outside markers hang into the padding, so longer numbers need a wider column. */
+.rendered-markdown ol.markdown-ordered-digits-2 {
+  padding-inline-start: calc(2ch + 0.65em);
+}
+.rendered-markdown ol.markdown-ordered-digits-3 {
+  padding-inline-start: calc(3ch + 0.65em);
+}
+.rendered-markdown ol.markdown-ordered-digits-4 {
+  padding-inline-start: calc(4ch + 0.65em);
+}
+/* Markdown list numbers have at most nine digits. */
+.rendered-markdown ol.markdown-ordered-digits-many {
+  padding-inline-start: calc(9ch + 0.65em);
 }
 .rendered-markdown ol > li::marker {
   color: var(--color-vscode-muted);

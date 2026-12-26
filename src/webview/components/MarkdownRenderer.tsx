@@ -598,6 +598,15 @@ renderer.html = function ({ text }: { text: string }) {
     : stripPrivateAttributesFromRawHtml(text);
 };
 
+renderer.list = function (token: Tokens.List) {
+  const html = marked.Renderer.prototype.list.call(this, token);
+  if (!token.ordered) return html;
+  // Size the number column in the HTML, so row measurement never sees a later indent change.
+  const digits = String(Number(token.start) + token.items.length - 1).length;
+  if (digits < 2) return html;
+  return html.replace('<ol', `<ol class="markdown-ordered-digits-${digits > 4 ? 'many' : digits}"`);
+};
+
 renderer.listitem = function (item: Tokens.ListItem) {
   const className = item.task ? ' class="task-list-item"' : '';
   return `<li${className}>${this.parser.parse(item.tokens)}</li>\n`;
@@ -1990,7 +1999,9 @@ function hidePendingOnlyListItem(html: string, marker: string) {
   const withItem = html.replace(new RegExp(`<li>(${content})`), `${hiddenItem}$1`);
   if (withItem === html) return html;
   return withItem.replace(
-    new RegExp(`<(ul|ol)((?: start="\\d+")?)>(\\s*${hiddenItem}${content}\\s*</\\1>)`),
+    new RegExp(
+      `<(ul|ol)(?: class="[^"]*")?((?: start="\\d+")?)>(\\s*${hiddenItem}${content}\\s*</\\1>)`
+    ),
     '<$1 class="streaming-markdown-pending-block"$2>$3'
   );
 }

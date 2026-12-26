@@ -420,6 +420,60 @@ test('numbers ordered lists and keeps dashes for bullet lists', async ({ page })
   expect(room).toBeGreaterThan(-2);
 });
 
+test('aligns bullet and numbered list text at every font size', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=message-rendering');
+  const markdown = page.locator('[data-msg-id="message-rendering-assistant"] .rendered-markdown');
+  await expect(markdown.locator('ol > li').first()).toBeVisible();
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'message-rendering-assistant-part-1',
+          sessionID: 'session-message-rendering',
+          messageID: 'message-rendering-assistant',
+          type: 'text',
+          text: '- A bullet\n\nThen:\n\n1. One\n2. Two\n\nLast:\n\n9. Nine\n10. Ten',
+        },
+      },
+    },
+  });
+  await expect(markdown.locator('ol')).toHaveCount(2);
+
+  for (const fontSize of [11, 13.5, 18, 24]) {
+    const layout = await markdown.evaluate((root, size) => {
+      (root as HTMLElement).style.fontSize = `${size}px`;
+      const measure = (list: Element, widest: string) => {
+        const probe = document.createElement('span');
+        probe.style.cssText = 'position:absolute;white-space:pre;font-variant-numeric:tabular-nums';
+        probe.textContent = widest;
+        list.append(probe);
+        const markerWidth = probe.getBoundingClientRect().width;
+        probe.remove();
+        const indent = parseFloat(getComputedStyle(list).paddingInlineStart);
+        return { indent, room: indent - markerWidth };
+      };
+      const [short, long] = root.querySelectorAll('ol');
+      const bullet = root.querySelector('ul')!;
+      return {
+        bullet: parseFloat(getComputedStyle(bullet).paddingInlineStart),
+        dash: parseFloat(getComputedStyle(bullet.querySelector('li')!, '::before').left),
+        short: measure(short!, '2. '),
+        long: measure(long!, '10. '),
+      };
+    }, fontSize);
+
+    expect(layout.short.indent).toBe(layout.bullet);
+    expect(layout.dash).toBeCloseTo(2 - layout.bullet, 1);
+    expect(layout.long.indent).toBeGreaterThan(layout.short.indent);
+    // Fonts vary slightly, but a marker must stay inside its list.
+    expect(layout.short.room).toBeGreaterThan(-1);
+    expect(layout.long.room).toBeGreaterThan(-1);
+    if (fontSize === 13.5) expect(layout.bullet).toBe(18);
+  }
+});
+
 test('routes safe external markdown links through the extension bridge', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=message-rendering');
 

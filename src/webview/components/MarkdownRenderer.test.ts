@@ -1128,6 +1128,36 @@ $$`,
     expect([...root.querySelectorAll('ol')].map((list) => list.start)).toEqual([1, 2]);
   });
 
+  it.each([
+    { markdown: '1. First\n2. Second', className: '' },
+    { markdown: '9. Ninth', className: '' },
+    { markdown: '9. Ninth\n10. Tenth', className: 'markdown-ordered-digits-2' },
+    { markdown: '100. Hundredth', className: 'markdown-ordered-digits-3' },
+    { markdown: '2026. Year', className: 'markdown-ordered-digits-4' },
+    { markdown: '123456789. Longest', className: 'markdown-ordered-digits-many' },
+  ])('sizes the number column of $markdown for its longest number', ({ markdown, className }) => {
+    const root = document.createElement('div');
+    root.innerHTML = __parseMarkdownForTests(markdown, { cacheByContent: false });
+
+    expect(root.querySelector('ol')?.className).toBe(className);
+  });
+
+  it('sizes nested number columns independently', () => {
+    const root = document.createElement('div');
+    root.innerHTML = __parseMarkdownForTests(
+      '1. Outer\n\n   10. Inner\n\n- Bullet\n\n  10. Inner',
+      {
+        cacheByContent: false,
+      }
+    );
+
+    expect([...root.querySelectorAll('ol')].map((list) => [list.start, list.className])).toEqual([
+      [1, ''],
+      [10, 'markdown-ordered-digits-2'],
+      [10, 'markdown-ordered-digits-2'],
+    ]);
+  });
+
   it('does not reuse rendered Markdown for colliding content hashes', () => {
     const first = 'OcbLqTZb]B8V*RyFHEyj';
     const second = 'GifJgLaGm0`PdPJEHDaw';
