@@ -79,6 +79,8 @@ any saving described here.
   dependencies. Keep these immutable views in derivations only. Canonical message and part objects
   still own rows, scroll anchors, editing, and mutations. Restrict snapshots to the same frozen,
   recent, and trailing ranges so tail updates do not rederive settled history.
+  `createMessageSnapshots` also shares one prompt parse per snapshot across those scans. Use it for
+  message entries, and never edit a snapshot's parts in place: the cached parse would go stale.
   Within the trailing turn, only completed steps use snapshot scan views. Unfinished steps retain
   canonical objects and fine-grained fields for presentation and measurement. Stream probes must
   track their range and lookup accessors before an untracked traversal; a structural version alone

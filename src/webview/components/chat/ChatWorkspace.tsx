@@ -11,8 +11,7 @@ import type { SlowApiRequest } from '../../lib/bridge';
 import { onMessage } from '../../lib/bridge';
 import { hasExpandedDiffOverlay } from '../../lib/diff-overlay-state';
 import { editingMessage, inlineEditMount } from '../../lib/message-edit-state';
-import { MessageSnapshotsContext } from '../../lib/message-snapshots';
-import { createRecordSnapshots } from '../../lib/record-snapshots';
+import { createMessageSnapshots, MessageSnapshotsContext } from '../../lib/message-snapshots';
 import { ralphStore } from '../../lib/stores/ralph-store';
 import {
   setComposerFocusKey,
@@ -115,7 +114,7 @@ function Conversation(props: {
   onReturnToParent(): void;
 }) {
   const [quotaResetSection, setQuotaResetSection] = createSignal<QuotaResetSection | null>(null);
-  const snapshots = createRecordSnapshots(() => state.messages);
+  const snapshots = createMessageSnapshots(() => state.messages);
   return (
     <MessageSnapshotsContext value={snapshots}>
       <MessageList quotaResetSection={quotaResetSection()} />

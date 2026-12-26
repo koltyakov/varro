@@ -63,12 +63,30 @@ const VISION_DELEGATION_CONTEXT_RE =
 
 const parsedUserMessageContentCache = new WeakMap<object, Accessor<ParsedUserMessageContent>>();
 
+// `null` marks parts whose first reader has not parsed them yet.
+const snapshotParses = new WeakMap<Part[], ParsedUserMessageContent | null>();
+
+/**
+ * Lets every pass over an immutable record snapshot share one parse. A changed prompt gets a new
+ * snapshot with a new parts array, so an entry never goes stale.
+ */
+export function shareSnapshotParse(parts: Part[]) {
+  if (!snapshotParses.has(parts)) snapshotParses.set(parts, null);
+}
+
 /**
  * Many whole-history passes parse the same prompts after every transcript update. Store-backed
  * parts share one tracked parse that reruns only when a field it reads changes. Plain arrays and
  * store-update drafts, which are not tracked, are parsed directly. Treat the result as read-only.
  */
 export function parseUserMessageContent(parts: Part[]): ParsedUserMessageContent {
+  const shared = snapshotParses.get(parts);
+  if (shared) return shared;
+  if (shared === null) {
+    const parsedSnapshot = parseUserMessageParts(parts);
+    snapshotParses.set(parts, parsedSnapshot);
+    return parsedSnapshot;
+  }
   // Imperative draft reads need the transaction's current fields, not a
   // previously committed memo. Only tracking readers share the cached parse.
   // SAFETY: $PROXY is the public store-proxy identity marker; plain arrays have no marker.

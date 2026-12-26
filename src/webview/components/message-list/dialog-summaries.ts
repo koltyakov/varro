@@ -19,7 +19,7 @@ import {
   isSessionHistoryTruncated,
   mergeOlderHistory,
 } from '../../lib/message-window';
-import { createRecordSnapshots } from '../../lib/record-snapshots';
+import { createMessageSnapshots } from '../../lib/message-snapshots';
 import { trackMessageBlockExpansionState } from '../../lib/tool-call-expansion-state';
 import { type ModelChangeInfo } from './MessageRows';
 import {
@@ -100,7 +100,7 @@ export function createDialogSummaries(host: DialogSummariesOptions) {
     tailAssistantActivityGroupMap,
   } = host.activityGroups;
 
-  const prefetchedMessages = createRecordSnapshots(() =>
+  const prefetchedMessages = createMessageSnapshots(() =>
     getPrefetchedSessionHistory(state.activeSessionId)
   );
   const assistantDialogMessages = createMemo(() => {

@@ -6,7 +6,7 @@ import type { SteeringMessages } from '../../lib/message-steering';
 import type { MessageEntry } from '../../types';
 import { hasUserMessageContent, parseUserMessageContent } from '../../lib/user-message-content';
 import { getSessionHistoryPromptEntries, mergeOlderHistory } from '../../lib/message-window';
-import { createRecordSnapshots } from '../../lib/record-snapshots';
+import { createMessageSnapshots } from '../../lib/message-snapshots';
 import { getUserMessageNavigationPreviews, type StickyUserMessagePreview } from './sticky-preview';
 import { getVisibleThreadMessages } from './thread-visibility';
 import { getFollowupActionTitle } from '../../../shared/followups';
@@ -137,7 +137,7 @@ export function createTurnPreviews(host: TurnPreviewsOptions) {
           previous.every((entry, index) => entry === next[index])),
     }
   );
-  const olderPromptSnapshots = createRecordSnapshots(() => olderPromptsOutsideTranscript() ?? []);
+  const olderPromptSnapshots = createMessageSnapshots(() => olderPromptsOutsideTranscript() ?? []);
   // Numbering, navigation and hover groups all need the same deduplicated order.
   const extendedPromptHistory = createMemo(() =>
     olderPromptsOutsideTranscript()

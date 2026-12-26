@@ -6,10 +6,21 @@ import type { Accessor } from 'solid-js';
  * Keep canonical records for rendering and anchoring; these immutable views are for scans only.
  * Keyed owners retain unchanged snapshots and dispose subscriptions when entries leave the list.
  */
-export function createRecordSnapshots<T>(entries: Accessor<readonly T[]>) {
+export function createRecordSnapshots<T>(
+  entries: Accessor<readonly T[]>,
+  onSnapshot?: (snapshot: T) => void
+) {
   const snapshots = mapArray(
     entries,
-    (entry) => createMemo(() => deep(entry), { name: 'recordSnapshot' }),
+    (entry) =>
+      createMemo(
+        () => {
+          const snapshot = deep(entry);
+          onSnapshot?.(snapshot);
+          return snapshot;
+        },
+        { name: 'recordSnapshot' }
+      ),
     { keyed: true }
   );
   // Aggregate through bounded chunks, so a long transcript does not merely move its
