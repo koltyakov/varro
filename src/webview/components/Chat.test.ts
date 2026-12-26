@@ -3279,6 +3279,8 @@ describe('header status badges', () => {
     ['perSession', 'navigated and rejected'],
   ] as const)('orders two Enter sends across list replacement: %s, %s', async (scope, outcome) => {
     setConnectionInitialized(true);
+    // The session list loads this without a host here, and its error would offer its own Retry.
+    vi.spyOn(client.varro.sessionHistoryScope, 'get').mockReturnValue(new Promise(() => {}));
     applyState(storePath('draftScope', scope));
     const navigated = outcome === 'navigated' || outcome === 'navigated and rejected';
     const rejected = outcome === 'guard rejected' || outcome === 'navigated and rejected';

@@ -42,6 +42,44 @@ test('clears worktree chats when switching to a folder without chats', async ({ 
   await expect(other).toBeVisible();
 });
 
+for (const from of ['banner', 'picker'])
+  test(`retries a failed history mode from the ${from} without reloading the view`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=session-search&worktreeGroups=1&historyScopeFails=1'
+    );
+    await waitForHarnessStartup(page);
+    const retry = page.getByRole('button', { name: 'Retry loading session history mode' });
+    const mode = page.getByRole('button', { name: /^Session history:/ });
+    await expect(retry).toBeVisible();
+    await expect(mode).toHaveCount(0);
+    const banner = page.getByRole('alert').filter({ hasText: 'OpenCode request timed out' });
+    await expect(banner).toBeVisible();
+    // The button stays inside the search field, clear of its placeholder.
+    const field = (await page.getByLabel('Search sessions').boundingBox())!;
+    const button = (await retry.boundingBox())!;
+    expect(button.x + button.width).toBeLessThanOrEqual(field.x + field.width);
+    expect(button.x).toBeGreaterThanOrEqual(field.x + field.width - 100);
+    expect(button.y).toBeGreaterThanOrEqual(field.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(field.y + field.height);
+    await page.screenshot({ path: testInfo.outputPath('failed.png') });
+
+    if (from === 'banner') {
+      await banner.getByRole('button', { name: 'Retry' }).click();
+    } else {
+      await banner.getByRole('button', { name: 'Dismiss error' }).click();
+      await page.screenshot({ path: testInfo.outputPath('dismissed.png') });
+      await retry.click();
+    }
+    await expect(mode).toHaveAccessibleName('Session history: Worktree');
+    await expect(retry).toHaveCount(0);
+    await expect(banner).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'New session in feature' })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('restored.png') });
+  });
+
 test('keeps the same chat and draft through a worktree round trip', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=restored-session&sessionMoves=1');
   await waitForHarnessStartup(page);

@@ -325,6 +325,7 @@
   color: var(--color-vscode-fg);
 }
 
+.session-history-scope-trigger:disabled,
 .session-history-scope-option:disabled {
   cursor: default;
   opacity: 0.6;

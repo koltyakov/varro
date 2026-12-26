@@ -445,6 +445,23 @@ describe('transferred session authorization', () => {
     });
   });
 
+  it('reports the project folder of a worktree chat when the project list cannot be read', async () => {
+    const { proxy, callbacks, serverRequest, moved } = createWorktreeProxy();
+    const answer = serverRequest.getMockImplementation()!;
+    serverRequest.mockImplementation(async (method, path, body, options) => {
+      if (path === '/project/current') return { id: 'project-1', worktree: '/repo' };
+      if (path === '/project') throw new Error('OpenCode request timed out');
+      return answer(method, path, body, options);
+    });
+    await proxy.handleRequest(
+      makePayload(9042, 'GET', '/varro/session/moved/location?directory=%2Fworktrees%2Ffeature')
+    );
+    expectApiResponse(callbacks, {
+      id: 9042,
+      data: { directory: moved.directory, isGitWorktree: true, projectDirectory: '/repo' },
+    });
+  });
+
   it.each([false, true])(
     'reports session worktree metadata with a registered Git strategy=%s',
     async (registered) => {

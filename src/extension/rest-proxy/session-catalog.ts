@@ -72,6 +72,8 @@ import { HistoryBudget, SessionHistoryBatch, type HistoryStream } from './sessio
 const SESSION_VISIBILITY_LOOKUP_CONCURRENCY = 4;
 
 const CURRENT_PROJECT_CACHE_TTL_MS = 2_000;
+/** An older project lookup may be stuck, so a new caller sends its own. */
+const CURRENT_PROJECT_JOIN_MAX_AGE_MS = 5_000;
 // Reconciling worktrees runs discovery in OpenCode, so focus changes share one attempt.
 const WORKTREE_REFRESH_INTERVAL_MS = 30_000;
 const SCOPE_OPTIONS_CACHE_TTL_MS = 30_000;
@@ -115,6 +117,15 @@ type SessionCatalogProject = {
   worktree: string;
   canonical?: string;
   vcs?: string;
+};
+
+type CurrentProjectLookup = {
+  expiresAt: number;
+  /** Set once the lookup succeeds. */
+  project?: SessionCatalogProject;
+  /** The project's folders, available even when the project list cannot be read. */
+  location: Promise<SessionCatalogProject>;
+  request: Promise<SessionCatalogProject>;
 };
 
 type SessionHistoryInventory = {
@@ -255,10 +266,7 @@ export class SessionCatalog {
   // Chats started from MCP or skill settings keep their installation goal on every turn.
   private readonly sessionSetupGuides = new Map<string, SessionSetupGuide>();
 
-  private currentProjects = new Map<
-    string,
-    { expiresAt: number; request: Promise<SessionCatalogProject> }
-  >();
+  private currentProjects = new Map<string, CurrentProjectLookup>();
 
   private sessionEventCatalogRefreshes = new Map<
     string,
@@ -372,10 +380,11 @@ export class SessionCatalog {
   }> {
     const roots = this.getOpenWorkspaceRoots();
     if (roots.length === 0) return { complete: false, sessions: [] };
+    const generation = this.sessionCatalogGeneration;
     const results = await Promise.allSettled(
       roots.map(async (root) => {
         const scope = await this.resolveSessionCatalogScope(root);
-        return this.loadWorkspaceStatusSessionCatalog(root, undefined, true, scope);
+        return this.loadWorkspaceStatusSessionCatalog(root, undefined, true, scope, generation);
       })
     );
     const catalogs = results.flatMap((result) =>
@@ -433,9 +442,13 @@ export class SessionCatalog {
     );
     const catalogs = await Promise.all(
       candidateScopes.map((scope) =>
-        this.loadWorkspaceStatusSessionCatalog(scope.root, undefined, true, scope)
+        this.loadWorkspaceStatusSessionCatalog(scope.root, undefined, true, scope, generation)
       )
     );
+    // Access changed while this was loading, so these scopes may be wider than the current ones.
+    if (generation !== this.sessionCatalogGeneration) {
+      return this.authorizeSessionDirectory(sessionID, directory);
+    }
     if (
       catalogs.some((catalog) =>
         catalog.sessions.some(
@@ -894,6 +907,9 @@ export class SessionCatalog {
     await Promise.all(
       refreshScopes.map((scope) => this.refreshSessionEventCatalog(scope, hasDirectoryDrift))
     );
+    if (generation !== this.sessionCatalogGeneration) {
+      return this.refreshCatalogEventAuthorization(sessionIDs, directory);
+    }
     return (
       sessionIDs.length > 0 &&
       sessionIDs.every((sessionID) => this.isSessionCatalogEventAuthorized(sessionID, directory))
@@ -1136,6 +1152,7 @@ export class SessionCatalog {
       return this.filterApiResponse('GET', '/session/status', response);
     }
 
+    const generation = this.sessionCatalogGeneration;
     const scopeRequests = new Map(
       roots.map((root) => [root, this.resolveSessionCatalogScope(root, signal)] as const)
     );
@@ -1160,7 +1177,7 @@ export class SessionCatalog {
           : this.scope.request('GET', '/session/status', undefined, requestOptions);
         const [rootStatusValue, catalog] = await Promise.all([
           rootStatusRequest,
-          this.loadWorkspaceStatusSessionCatalog(root, signal, false, scope),
+          this.loadWorkspaceStatusSessionCatalog(root, signal, false, scope, generation),
         ]);
         // Retained transfers receive live events and appear in the session list,
         // even when folder-scoped catalogs omit their destination. Poll that
@@ -1302,7 +1319,7 @@ export class SessionCatalog {
         const root = roots[index]!;
         return scope.kind === 'exact'
           ? Promise.resolve(null)
-          : this.loadWorkspaceStatusSessionCatalog(root, signal, true, scope);
+          : this.loadWorkspaceStatusSessionCatalog(root, signal, true, scope, generation);
       })
     );
     const directories = new Map<string, string>();
@@ -1455,9 +1472,10 @@ export class SessionCatalog {
     root: string,
     signal?: AbortSignal,
     force = false,
-    resolvedScope?: ResolvedSessionCatalogScope
+    resolvedScope?: ResolvedSessionCatalogScope,
+    // Taken before the scope was resolved, so a slow project lookup counts as part of the load.
+    generation = this.sessionCatalogGeneration
   ) {
-    const generation = this.sessionCatalogGeneration;
     const scope = resolvedScope ?? (await this.resolveSessionCatalogScope(root, signal));
     const identity = this.getSessionCatalogIdentity(root, scope);
     const scopedListPath = this.getScopedSessionListPath(FULL_SESSION_LIST_PATH, scope);
@@ -1520,10 +1538,12 @@ export class SessionCatalog {
     if (cached && cached.expiresAt > now) {
       if (!force) return cached.request;
       if (cached.expiresAt === Number.POSITIVE_INFINITY) {
-        return cached.request.then(
-          () => this.refreshSessionEventCatalog(scope, true),
-          () => this.refreshSessionEventCatalog(scope, true)
-        );
+        const generation = this.sessionCatalogGeneration;
+        const refreshAgain = () =>
+          generation === this.sessionCatalogGeneration
+            ? this.refreshSessionEventCatalog(scope, true)
+            : undefined;
+        return cached.request.then(refreshAgain, refreshAgain);
       }
     }
     const entry = {
@@ -1653,62 +1673,71 @@ export class SessionCatalog {
     return { kind: 'descendants', root };
   }
 
+  /** Rejects when Git cannot be identified; guessing would switch the history scope. */
   async loadSessionCatalogProject(
     root: string,
     signal?: AbortSignal,
     budget?: HistoryBudget
   ): Promise<SessionCatalogProject> {
+    return raceAgainstAbort(this.lookUpCurrentProject(root, budget).request, signal);
+  }
+
+  private lookUpCurrentProject(root: string, budget?: HistoryBudget): CurrentProjectLookup {
     const identity = normalizeWorkspaceIdentity(root);
     if (!identity) throw new Error('Invalid project root');
     const now = Date.now();
-    let cached = this.currentProjects.get(identity);
-    if (!cached || cached.expiresAt <= now) {
-      const entry = {
-        expiresAt: Number.POSITIVE_INFINITY,
-        request: Promise.resolve().then(async () => {
-          const options: OpenCodeRequestOptions = { directory: root };
-          if (budget) {
-            options.responseBudget = budget;
-            options.signal = budget.deadline;
-          }
-          const value = asRecord(
-            await this.scope.request('GET', '/project/current', undefined, options)
-          );
-          if (typeof value?.id !== 'string' || typeof value.worktree !== 'string') {
-            throw new Error('Malformed current project response');
-          }
-          const project: SessionCatalogProject = {
-            id: value.id,
-            worktree: value.worktree,
-          };
-          if (typeof value.canonical === 'string') project.canonical = value.canonical;
-          if (typeof value.vcs === 'string') project.vcs = value.vcs;
-          if (typeof project.vcs !== 'string') {
-            const projects = await this.scope
-              .request('GET', '/project', undefined, options)
-              .catch(() => null);
-            const match = Array.isArray(projects)
-              ? projects.map(asRecord).find((item) => item?.id === project.id)
-              : undefined;
-            if (typeof match?.vcs === 'string') project.vcs = match.vcs;
-          }
-          return project;
-        }),
-      };
-      cached = entry;
-      this.currentProjects.set(identity, entry);
-      void entry.request.then(
-        () => {
-          if (this.currentProjects.get(identity) === entry) {
-            entry.expiresAt = Date.now() + CURRENT_PROJECT_CACHE_TTL_MS;
-          }
-        },
-        () => {
-          if (this.currentProjects.get(identity) === entry) this.currentProjects.delete(identity);
-        }
-      );
+    const cached = this.currentProjects.get(identity);
+    if (cached && cached.expiresAt > now) return cached;
+    const options: OpenCodeRequestOptions = { directory: root };
+    if (budget) {
+      options.responseBudget = budget;
+      options.signal = budget.deadline;
     }
-    return raceAgainstAbort(cached.request, signal);
+    const location = Promise.resolve().then(async () => {
+      const value = asRecord(
+        await this.scope.request('GET', '/project/current', undefined, options)
+      );
+      if (typeof value?.id !== 'string' || typeof value.worktree !== 'string') {
+        throw new Error('Malformed current project response');
+      }
+      const project: SessionCatalogProject = {
+        id: value.id,
+        worktree: value.worktree,
+      };
+      if (typeof value.canonical === 'string') project.canonical = value.canonical;
+      if (typeof value.vcs === 'string') project.vcs = value.vcs;
+      return project;
+    });
+    const entry: CurrentProjectLookup = {
+      expiresAt: now + CURRENT_PROJECT_JOIN_MAX_AGE_MS,
+      location,
+      request: location.then(async (located) => {
+        const project = { ...located };
+        if (typeof project.vcs !== 'string') {
+          const projects = await this.scope.request('GET', '/project', undefined, options);
+          const match = Array.isArray(projects)
+            ? projects.map(asRecord).find((item) => item?.id === project.id)
+            : undefined;
+          if (typeof match?.vcs === 'string') project.vcs = match.vcs;
+        }
+        // A replacement that already answered is newer than this lookup.
+        const current = this.currentProjects.get(identity);
+        return (current !== entry && current?.project) || project;
+      }),
+    };
+    this.currentProjects.set(identity, entry);
+    void entry.request.then(
+      (project) => {
+        if (this.currentProjects.get(identity) === entry) {
+          entry.project = project;
+          entry.expiresAt = Date.now() + CURRENT_PROJECT_CACHE_TTL_MS;
+        }
+      },
+      () => {
+        if (this.currentProjects.get(identity) === entry) this.currentProjects.delete(identity);
+      }
+    );
+    return entry;
   }
 
   private getSessionHistoryScopeKey(project: SessionCatalogProject, root: string): string {
@@ -2385,7 +2414,7 @@ export class SessionCatalog {
     root: string,
     signal?: AbortSignal
   ): Promise<{ projectDirectory?: string }> {
-    const project = await this.loadSessionCatalogProject(root, signal);
+    const project = await raceAgainstAbort(this.lookUpCurrentProject(root).location, signal);
     if (project.id !== projectID) return {};
     const target = isSameWorkspacePath(root, directory)
       ? (project.canonical ?? project.worktree)

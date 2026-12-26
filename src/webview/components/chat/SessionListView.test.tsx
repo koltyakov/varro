@@ -8,6 +8,7 @@ import { client } from '../../lib/client';
 import {
   applyPinnedSessionsSync,
   error,
+  errorRetry,
   markSessionResponseCompleted,
   markSessionResponseInterrupted,
   markSessionSeen,
@@ -947,6 +948,108 @@ describe('SessionListView model details', () => {
     click(trigger!);
     expect(client.varro.sessionHistoryScope.options).toHaveBeenCalledOnce();
     expect(reloadSessionsMock).not.toHaveBeenCalled();
+  });
+
+  describe('when the saved history mode cannot be read', () => {
+    const retryButton = () =>
+      container.querySelector<HTMLButtonElement>('.session-history-scope-retry');
+    const trigger = () =>
+      container.querySelector('[aria-haspopup="menu"][aria-label^="Session history"]');
+
+    async function renderFailedScope() {
+      const get = vi
+        .spyOn(client.varro.sessionHistoryScope, 'get')
+        .mockRejectedValueOnce(new Error('OpenCode request timed out'));
+      const set = vi.spyOn(client.varro.sessionHistoryScope, 'set');
+      openRepoWorkspace();
+      renderSessionList();
+      await vi.waitFor(() => expect(retryButton()).not.toBeNull());
+      return { get, set };
+    }
+
+    it('offers a retry instead of a loaded mode, then restores the saved mode', async () => {
+      const { get, set } = await renderFailedScope();
+      expect(error()).toBe('OpenCode request timed out');
+      expect(trigger()).toBeNull();
+      expect(client.varro.sessionHistoryScope.options).not.toHaveBeenCalled();
+      const pending = deferred<{ scope: 'project'; git: boolean; projectID: string }>();
+      get.mockReturnValueOnce(pending.promise);
+
+      click(retryButton()!);
+      expect(error()).toBeNull();
+      expect(retryButton()!.disabled).toBe(true);
+      expect(retryButton()!.textContent).toBe('Retrying…');
+      click(retryButton()!);
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(get).toHaveBeenLastCalledWith('/repo');
+
+      pending.resolve({ scope: 'project', git: true, projectID: 'project-1' });
+      await vi.waitFor(() =>
+        expect(trigger()?.getAttribute('aria-label')).toBe('Session history: Worktree')
+      );
+      expect(retryButton()).toBeNull();
+      expect(error()).toBeNull();
+      expect(reloadSessionsMock).toHaveBeenCalledOnce();
+      expect(set).not.toHaveBeenCalled();
+    });
+
+    it('stays retryable after another failure and after the error is dismissed', async () => {
+      const { get } = await renderFailedScope();
+      setError(null);
+      flushSolid();
+      expect(retryButton()).not.toBeNull();
+      get.mockRejectedValueOnce(new Error('Still unavailable'));
+      click(retryButton()!);
+      await vi.waitFor(() => expect(error()).toBe('Still unavailable'));
+      flushSolid();
+      expect(retryButton()!.disabled).toBe(false);
+      expect(trigger()).toBeNull();
+    });
+
+    it('offers the same retry from the error banner, and withdraws it with the list', async () => {
+      const { get } = await renderFailedScope();
+      get.mockRejectedValueOnce(new Error('Still unavailable'));
+      errorRetry()!();
+      await vi.waitFor(() => expect(error()).toBe('Still unavailable'));
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(errorRetry()).not.toBeNull();
+      unmount();
+      await vi.waitFor(() => expect(error()).toBeNull());
+      expect(errorRetry()).toBeNull();
+    });
+
+    it('leaves an unrelated error in place when a retry succeeds', async () => {
+      const { get } = await renderFailedScope();
+      setError('Something else failed');
+      flushSolid();
+      get.mockResolvedValueOnce({ scope: 'directory', git: true });
+      click(retryButton()!);
+      await vi.waitFor(() =>
+        expect(trigger()?.getAttribute('aria-label')).toBe('Session history: Folder')
+      );
+      expect(error()).toBe('Something else failed');
+      expect(reloadSessionsMock).not.toHaveBeenCalled();
+    });
+
+    it('ignores a late retry after the folder changes', async () => {
+      const { get } = await renderFailedScope();
+      const late = deferred<{ scope: 'project'; git: boolean }>();
+      get.mockReturnValueOnce(late.promise);
+      click(retryButton()!);
+      get.mockResolvedValue({ scope: 'directory', git: true });
+      applyState(storePath('editorContext', 'workspacePath', '/other'));
+      applyState(
+        storePath('editorContext', 'workspaceFolders', [{ name: 'Other', path: '/other' }])
+      );
+      flushSolid();
+      await vi.waitFor(() => expect(get).toHaveBeenLastCalledWith('/other'));
+      late.resolve({ scope: 'project', git: true });
+      await vi.waitFor(() =>
+        expect(trigger()?.getAttribute('aria-label')).toBe('Session history: Folder')
+      );
+      expect(retryButton()).toBeNull();
+      expect(reloadSessionsMock).not.toHaveBeenCalled();
+    });
   });
 
   it('offers an older history check without presenting unknown scopes as populated', async () => {

@@ -40,7 +40,9 @@ import {
   readLatestDraftText,
   requestComposerFocus,
   setPersistentShowSessionPicker as setShowSessionPicker,
+  error as appError,
   setError,
+  setErrorRetry,
   setState,
   sessionSearchFocusKey,
   state,
@@ -222,6 +224,9 @@ function SessionHistoryScopePicker(props: {
   let optionsKey = 0;
   let optionsController: AbortController | undefined;
   let scopeLoaded = false;
+  // Until a read succeeds, `scope` is only a default and must not be shown as the saved mode.
+  const [loadFailure, setLoadFailure] = createSignal<'failed' | 'retrying' | null>(null);
+  let loadFailureMessage: string | undefined;
   let projectID: string | undefined;
 
   const options = createMemo(() =>
@@ -297,37 +302,62 @@ function SessionHistoryScopePicker(props: {
     () => refreshOptions()
   );
 
+  /** Hides this read's error banner, along with its Retry, unless another error replaced it. */
+  const clearLoadError = () => {
+    if (loadFailureMessage !== undefined && appError() === loadFailureMessage) setError(null);
+    loadFailureMessage = undefined;
+  };
+  const loadScope = async (directory: string) => {
+    const key = ++requestKey;
+    const isCurrent = () => key === requestKey && directory === props.directory;
+    let result: Awaited<ReturnType<typeof client.varro.sessionHistoryScope.get>>;
+    try {
+      result = await client.varro.sessionHistoryScope.get(directory);
+    } catch (error: unknown) {
+      if (!isCurrent()) return;
+      loadFailureMessage = error instanceof Error ? error.message : String(error);
+      setLoadFailure('failed');
+      setError(loadFailureMessage);
+      // On narrow sidebars the banner covers the inline Retry button.
+      setErrorRetry(retryLoadScope);
+      return;
+    }
+    if (!isCurrent()) return;
+    setLoadFailure(null);
+    setScope(result.scope);
+    projectID = result.projectID;
+    props.onScopeChange(result.scope, projectID);
+    scopeLoaded = true;
+    refreshOptions();
+    if (result.scope === 'directory') return;
+    try {
+      await reloadSessions();
+      if (isCurrent()) setScopedRowsLoaded(true);
+    } catch (error: unknown) {
+      if (isCurrent()) setError(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const retryLoadScope = () => {
+    if (loadFailure() !== 'failed') return;
+    clearLoadError();
+    setLoadFailure('retrying');
+    void loadScope(props.directory);
+  };
+
   createEffect(
     () => props.directory,
     (directory) => {
-      const key = ++requestKey;
       cancelOptions();
       scopeLoaded = false;
+      clearLoadError();
+      setLoadFailure(null);
       saveKey += 1;
       setOpen(false);
       setAvailable(undefined);
       setScopedRowsLoaded(false);
       setScope('directory');
       props.onScopeChange('directory');
-      void (async () => {
-        try {
-          const result = await client.varro.sessionHistoryScope.get(directory);
-          if (key !== requestKey || directory !== props.directory) return;
-          setScope(result.scope);
-          projectID = result.projectID;
-          props.onScopeChange(result.scope, projectID);
-          scopeLoaded = true;
-          refreshOptions();
-          if (result.scope !== 'directory') {
-            await reloadSessions();
-            if (key === requestKey && directory === props.directory) setScopedRowsLoaded(true);
-          }
-        } catch (error: unknown) {
-          if (key === requestKey && directory === props.directory) {
-            setError(error instanceof Error ? error.message : String(error));
-          }
-        }
-      })();
+      void loadScope(directory);
     }
   );
 
@@ -350,6 +380,8 @@ function SessionHistoryScopePicker(props: {
     optionsKey += 1;
     optionsController?.abort();
     saveKey += 1;
+    // Solid rejects state writes during cleanup.
+    queueMicrotask(clearLoadError);
     document.removeEventListener('pointerdown', dismiss);
   });
 
@@ -392,6 +424,28 @@ function SessionHistoryScopePicker(props: {
         !props.hidden &&
         available() &&
         (unchecked() || options().length > 1 || scope() !== 'directory')
+      }
+      fallback={
+        <Show when={!props.hidden && loadFailure()}>
+          <div class="session-history-scope-picker">
+            <Tooltip
+              content="Couldn’t load the saved history mode. Retry to restore it."
+              placement="left"
+            >
+              <button
+                type="button"
+                class="session-history-scope-trigger session-history-scope-retry"
+                aria-label="Retry loading session history mode"
+                aria-busy={ariaBoolean(loadFailure() === 'retrying')}
+                disabled={loadFailure() === 'retrying'}
+                onClick={retryLoadScope}
+              >
+                <UiIcon source={warningCircleIcon} width={14} height={14} />
+                <span>{loadFailure() === 'retrying' ? 'Retrying…' : 'Retry'}</span>
+              </button>
+            </Tooltip>
+          </div>
+        </Show>
       }
     >
       <div

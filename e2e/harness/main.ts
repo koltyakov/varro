@@ -272,6 +272,10 @@ type HarnessWindow = Window & {
   };
 };
 
+/** Rejects the first read of the saved history mode. */
+let historyScopeFailures = new URLSearchParams(window.location.search).has('historyScopeFails')
+  ? 1
+  : 0;
 /** Scope of the `worktreeGroups` fixture, which starts by listing every worktree. */
 let worktreeHistoryScope = 'project';
 const NO_PROJECT = new URLSearchParams(window.location.search).get('noProject') === '1';
@@ -6216,6 +6220,10 @@ async function handleApiRequest(
     return { scope: worktreeHistoryScope, git: true, projectID: 'project-varro' };
   }
   if (method === 'GET' && path === '/varro/session-history-scope') {
+    if (historyScopeFailures > 0 && !url.searchParams.has('options')) {
+      historyScopeFailures -= 1;
+      throw new Error('OpenCode request timed out');
+    }
     if (startupOptions.has('worktreeGroups')) {
       return url.searchParams.has('options')
         ? { nested: false, worktree: true }

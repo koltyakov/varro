@@ -1578,6 +1578,43 @@ describe('RestProxy session-catalog', () => {
     });
   });
 
+  it('pauses a search when reading the project list spends the deadline', async () => {
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal);
+    let listing = false;
+    const request = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'project-1', worktree: '/repo' };
+      if (path !== '/project') return { data: [] };
+      if (!listing) {
+        listing = true;
+        return new Promise((_resolve, reject) => {
+          deadline.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }
+      return [{ id: 'project-1', vcs: 'git' }];
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      getSessionHistoryScope: () => 'project',
+    });
+    const search = proxy.handleRequest(
+      makePayload(833, 'GET', '/session?directory=%2Frepo&search=*&roots=true&limit=30')
+    );
+    await settle(() => expect(listing).toBe(true));
+    timeout.mockRestore();
+    deadline.abort();
+    await search;
+    expectApiResponse(callbacks, { id: 833, data: { items: [], hasMore: false, continuation: 1 } });
+    // The unidentified project is not cached as non-Git.
+    await proxy.handleRequest(
+      makePayload(834, 'GET', '/varro/session-history-scope?directory=%2Frepo')
+    );
+    expectApiResponse(callbacks, {
+      id: 834,
+      data: { scope: 'directory', git: true, projectID: 'project-1' },
+    });
+  });
+
   it('charges fallback discovery and wildcard pages to one batch when local SQLite is unavailable', async () => {
     const read = vi
       .spyOn(localDirectories, 'readLocalSessionDirectories')
@@ -1772,6 +1809,94 @@ describe('RestProxy session-catalog', () => {
     });
   });
 
+  describe('when the project list needed to identify Git cannot be read', () => {
+    const failure = new Error('OpenCode request timed out');
+
+    /** `/project/current` omits VCS, as OpenCode V2 does, so each lookup also reads `/project`. */
+    function createUnidentifiedProject() {
+      const state = { failing: true };
+      const serverRequest = vi.fn(async (_method: string, path: string) => {
+        if (path === '/project/current') return { id: 'project-1', worktree: '/repo' };
+        if (path === '/project') {
+          if (state.failing) throw failure;
+          return [{ id: 'project-1', canonical: '/repo', vcs: 'git' }];
+        }
+        if (path === '/session/status') return { 'other-worktree': { type: 'busy' } };
+        return [{ id: 'other-worktree', directory: '/worktrees/other', projectID: 'project-1' }];
+      });
+      const associateSessionHistoryScope = vi.fn(() => Promise.resolve());
+      const updateSessionHistoryScope = vi.fn(() => Promise.resolve());
+      const { proxy, callbacks } = createProxy({
+        server: serverWith(serverRequest),
+        getSessionHistoryScope: () => 'project',
+        getSessionHistoryScopeByKey: () => 'project',
+        associateSessionHistoryScope,
+        updateSessionHistoryScope,
+      });
+      return {
+        state,
+        serverRequest,
+        proxy,
+        callbacks,
+        associateSessionHistoryScope,
+        updateSessionHistoryScope,
+      };
+    }
+
+    it('fails the status check instead of reading subfolder history, then recovers', async () => {
+      const { state, serverRequest, proxy, callbacks } = createUnidentifiedProject();
+      await proxy.handleRequest(makePayload(22486, 'GET', '/session/status'));
+      expectApiResponse(callbacks, {
+        id: 22486,
+        error: 'Could not load session statuses from: /repo',
+      });
+      expect(serverRequest.mock.calls.map(([, path]) => path)).toEqual([
+        '/project/current',
+        '/project',
+      ]);
+
+      state.failing = false;
+      await proxy.handleRequest(makePayload(22487, 'GET', '/session/status'));
+      expectApiResponse(callbacks, { id: 22487, data: { 'other-worktree': { type: 'busy' } } });
+    });
+
+    it('fails the session list instead of listing subfolder sessions', async () => {
+      const { serverRequest, proxy, callbacks } = createUnidentifiedProject();
+      await proxy.handleRequest(makePayload(22488, 'GET', '/session?limit=20&directory=%2Frepo'));
+      expectApiResponse(callbacks, { id: 22488, error: failure.message });
+      expect(serverRequest).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['reading', 'GET', '/varro/session-history-scope?directory=%2Frepo', undefined],
+      ['saving', 'POST', '/varro/session-history-scope?directory=%2Frepo', { scope: 'project' }],
+    ])(
+      'reports the failure when %s the history mode, and keeps the saved one',
+      async (_name, method, path, body) => {
+        const fixture = createUnidentifiedProject();
+        await fixture.proxy.handleRequest(makePayload(22489, method, path, body));
+        expectApiResponse(fixture.callbacks, { id: 22489, error: failure.message });
+        expect(fixture.associateSessionHistoryScope).not.toHaveBeenCalled();
+        expect(fixture.updateSessionHistoryScope).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it('treats a project that the project list does not mark as Git as non-Git', async () => {
+    const serverRequest = vi.fn(async (_method: string, path: string) => {
+      if (path === '/project/current') return { id: 'global', worktree: '/' };
+      return [{ id: 'global', canonical: '/' }];
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+    await proxy.handleRequest(
+      makePayload(22490, 'GET', '/varro/session-history-scope?directory=%2Frepo')
+    );
+    expectApiResponse(callbacks, {
+      id: 22490,
+      data: { scope: 'directory', git: false, projectID: undefined },
+    });
+  });
+
   it('deduplicates normalized current-project requests and invalidates the cache safely', async () => {
     const currentProject = deferred<{ id: string; worktree: string; vcs: string }>();
     const serverRequest = vi.fn(() => currentProject.promise);
@@ -1799,84 +1924,192 @@ describe('RestProxy session-catalog', () => {
     expect(serverRequest).toHaveBeenCalledTimes(2);
   });
 
-  // Diagnostic: records a known gap. A fix should start a new lookup, so the retry gets an answer.
-  it('currently holds a retried status check behind a stuck project lookup', async () => {
+  it('answers a retried status check while an older project lookup is stuck', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     try {
       let lookups = 0;
-      let failLookup!: (error: Error) => void;
       const serverRequest = vi.fn((_method: string, path: string) => {
         if (path === '/session/status') return Promise.resolve({ 'session-1': { type: 'busy' } });
         if (path !== '/project/current')
           return Promise.resolve([{ id: 'session-1', directory: '/repo', projectID: 'project-1' }]);
         lookups += 1;
-        if (lookups > 1) return Promise.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' });
-        return new Promise<object>((_resolve, reject) => {
-          failLookup = reject;
-        });
+        return lookups === 1
+          ? new Promise(() => {})
+          : Promise.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' });
       });
       const { proxy, callbacks } = createProxy({
         getSessionHistoryScope: () => 'project',
         server: serverWith(serverRequest),
       });
-      const first = proxy.handleRequest(makePayload(22476, 'GET', '/session/status'));
+      void proxy.handleRequest(makePayload(22476, 'GET', '/session/status'));
       await vi.waitFor(() => expect(lookups).toBe(1));
-      now.mockReturnValue(30_000);
-      const retry = proxy.handleRequest(makePayload(22477, 'GET', '/session/status'));
+      now.mockReturnValue(5_999);
+      void proxy.handleRequest(makePayload(22477, 'GET', '/session/status'));
       await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(serverRequest).toHaveBeenCalledOnce();
+      expect(lookups).toBe(1);
       expect(callbacks.postApiResponse).not.toHaveBeenCalled();
 
-      failLookup(new Error('Request timed out'));
-      await Promise.all([first, retry]);
-      const error = 'Could not load session statuses from: /repo';
-      expectApiResponse(callbacks, { id: 22476, error });
-      expectApiResponse(callbacks, { id: 22477, error });
-
-      // The failed lookup is not cached, so the next check recovers.
+      now.mockReturnValue(6_000);
       await proxy.handleRequest(makePayload(22478, 'GET', '/session/status'));
       expect(lookups).toBe(2);
-      expectLastApiResponse(callbacks, { id: 22478, data: { 'session-1': { type: 'busy' } } });
+      expectApiResponse(callbacks, { id: 22478, data: { 'session-1': { type: 'busy' } } });
     } finally {
       now.mockRestore();
     }
   });
 
-  // Diagnostic: records a known gap. A fix should leave the session unauthorized at the end.
-  it('currently restores revoked access when a project lookup outlives a scope change', async () => {
-    let scope: 'project' | 'directory' = 'project';
+  it('reuses a slow project lookup once it has answered', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const lookup = deferred<{ id: string; worktree: string; vcs: string }>();
+      const serverRequest = vi.fn((_method: string, path: string) =>
+        path === '/project/current' ? lookup.promise : Promise.resolve([])
+      );
+      const { proxy } = createProxy({ server: serverWith(serverRequest) });
+      const path = '/varro/session-history-scope?directory=%2Frepo';
+      const slow = proxy.handleRequest(makePayload(22482, 'GET', path));
+      await vi.waitFor(() => expect(requestsTo(serverRequest, '/project/current')).toBe(1));
+      now.mockReturnValue(9_000);
+      lookup.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' });
+      await slow;
+      now.mockReturnValue(10_999);
+      await proxy.handleRequest(makePayload(22483, 'GET', path));
+      expect(requestsTo(serverRequest, '/project/current')).toBe(1);
+      now.mockReturnValue(11_000);
+      await proxy.handleRequest(makePayload(22484, 'GET', path));
+      expect(requestsTo(serverRequest, '/project/current')).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  describe('late project lookups', () => {
     type Project = { id: string; worktree: string; vcs: string };
-    let finishLookup: ((project: Project) => void) | undefined;
-    const serverRequest = vi.fn((_method: string, path: string) => {
-      if (path === '/session/status') return Promise.resolve({});
-      // Only a project-wide list includes other worktrees.
-      if (path === '/session?limit=1000000') return Promise.resolve([]);
-      if (path !== '/project/current')
-        return Promise.resolve([
-          { id: 'other-worktree', directory: '/worktrees/other', projectID: 'project-1' },
-        ]);
-      return new Promise<Project>((resolve) => {
-        finishLookup = resolve;
+    const rows = [
+      { id: 'old', directory: '/worktrees/old', projectID: 'project-1' },
+      { id: 'new', directory: '/worktrees/new', projectID: 'project-2' },
+    ];
+
+    /** The first lookup waits for `finish`; later ones answer with the current project. */
+    function createLateLookup() {
+      const state = { scope: 'project' as 'project' | 'directory', projectID: 'project-1' };
+      const late = deferred<Project>();
+      let lookups = 0;
+      const serverRequest = vi.fn((_method: string, path: string) => {
+        if (path === '/project/current') {
+          lookups += 1;
+          if (lookups === 1) return late.promise;
+          return Promise.resolve({ id: state.projectID, worktree: '/repo', vcs: 'git' });
+        }
+        if (path === '/session/status') return Promise.resolve({});
+        // Only a project-wide list includes other worktrees.
+        return Promise.resolve(path.includes('scope=project') ? rows : []);
       });
-    });
-    const { proxy } = createProxy({
-      getSessionHistoryScope: () => scope,
-      server: serverWith(serverRequest),
-    });
-    const slow = proxy.handleRequest(makePayload(22479, 'GET', '/session/status'));
-    await vi.waitFor(() => expect(finishLookup).toBeDefined());
-    scope = 'directory';
-    proxy.invalidateSessionCatalog({ scopeChanged: true });
-    await proxy.handleRequest(makePayload(22480, 'GET', '/session/status'));
-    expect(proxy.isSessionCatalogInventoryAuthorized('other-worktree')).toBe(false);
+      const { proxy, callbacks } = createProxy({
+        getSessionHistoryScope: () => state.scope,
+        server: serverWith(serverRequest),
+      });
+      vi.mocked(callbacks.contextProvider.getOpenWorkspaceRoot).mockImplementation((path) =>
+        path === '/repo' ? '/repo' : null
+      );
+      return {
+        proxy,
+        serverRequest,
+        state,
+        started: () => vi.waitFor(() => expect(lookups).toBe(1)),
+        finish: () => late.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' }),
+        narrow: () => {
+          state.scope = 'directory';
+          proxy.invalidateSessionCatalog({ scopeChanged: true });
+        },
+        authorized: () =>
+          rows.map((row) => row.id).filter((id) => proxy.isSessionCatalogInventoryAuthorized(id)),
+      };
+    }
 
-    finishLookup!({ id: 'project-1', worktree: '/repo', vcs: 'git' });
-    await slow;
-    expect(proxy.isSessionCatalogInventoryAuthorized('other-worktree')).toBe(true);
+    it.each([
+      ['a status check', 'GET', '/session/status'],
+      ['a pending permission read', 'GET', '/permission'],
+    ])('does not restore access revoked during %s', async (_name, method, path) => {
+      const { proxy, started, finish, narrow, authorized } = createLateLookup();
+      const slow = proxy.handleRequest(makePayload(22479, method, path));
+      await started();
+      narrow();
+      finish();
+      await slow;
+      expect(authorized()).toEqual([]);
+    });
 
-    // The next check drops the project catalog again.
-    await proxy.handleRequest(makePayload(22481, 'GET', '/session/status'));
-    expect(proxy.isSessionCatalogInventoryAuthorized('other-worktree')).toBe(false);
+    it('does not restore access revoked during permission recovery', async () => {
+      const { proxy, started, finish, narrow, authorized } = createLateLookup();
+      const slow = proxy.loadPermissionModeRecoveryCatalog();
+      await started();
+      narrow();
+      finish();
+      await expect(slow).resolves.toMatchObject({ complete: false });
+      expect(authorized()).toEqual([]);
+    });
+
+    it('decides a session check again when access changed during its lookup', async () => {
+      const { proxy, started, finish, narrow, authorized } = createLateLookup();
+      const slow = proxy.authorizeSessionDirectory('old', '/worktrees/old');
+      await started();
+      narrow();
+      finish();
+      await expect(slow).resolves.toBe(false);
+      expect(authorized()).toEqual([]);
+    });
+
+    it('keeps a session check valid when access is still granted after its lookup', async () => {
+      const { proxy, started, finish } = createLateLookup();
+      const slow = proxy.authorizeSessionDirectory('old', '/worktrees/old');
+      await started();
+      proxy.invalidateSessionCatalog();
+      finish();
+      await expect(slow).resolves.toBe(true);
+    });
+
+    it('does not restore access revoked while a session event waited for a slow list', async () => {
+      const { proxy, serverRequest, finish, narrow, authorized } = createLateLookup();
+      finish();
+      await proxy.handleRequest(makePayload(22485, 'GET', '/session/status'));
+      expect(authorized()).toEqual(['old']);
+      const list = deferred<object[]>();
+      const isList = (path: string) => path.includes('scope=project');
+      const lists = () => serverRequest.mock.calls.filter(([, path]) => isList(path)).length;
+      const before = lists();
+      const answer = serverRequest.getMockImplementation()!;
+      serverRequest.mockImplementation((method, path) =>
+        isList(path) && lists() === before + 1 ? list.promise : answer(method, path)
+      );
+      // Both events report a new directory, so the second waits to refresh after the first.
+      const events = ['/worktrees/a', '/worktrees/b'].map((directory) =>
+        proxy.refreshSessionCatalogEventAuthorization(['old'], directory)
+      );
+      await vi.waitFor(() => expect(lists()).toBe(before + 1));
+      narrow();
+      list.resolve(rows);
+      await expect(Promise.all(events)).resolves.toEqual([false, false]);
+      expect(authorized()).toEqual([]);
+    });
+
+    it('uses the newer project when a replaced lookup answers late', async () => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      try {
+        const { proxy, state, started, finish, authorized } = createLateLookup();
+        const slow = proxy.handleRequest(makePayload(22480, 'GET', '/session/status'));
+        await started();
+        now.mockReturnValue(6_000);
+        state.projectID = 'project-2';
+        await proxy.handleRequest(makePayload(22481, 'GET', '/session/status'));
+        expect(authorized()).toEqual(['new']);
+        finish();
+        await slow;
+        expect(authorized()).toEqual(['new']);
+      } finally {
+        now.mockRestore();
+      }
+    });
   });
 
   it('scopes status catalogs and skips malformed rows', async () => {
@@ -2395,6 +2628,7 @@ describe('RestProxy session-catalog', () => {
   it('limits project scope to descendants for a non-Git folder', async () => {
     const serverRequest = vi.fn(async (_method: string, path: string) => {
       if (path === '/project/current') return { id: 'global', worktree: '/' };
+      if (path === '/project') return [{ id: 'global', canonical: '/' }];
       if (path === '/experimental/session?limit=1000000') {
         return [
           {
