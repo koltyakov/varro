@@ -7,15 +7,21 @@ test('shows the degraded transport banner while keeping chat usable', async ({ p
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeEditable();
   await page.clock.fastForward(10_000);
 
-  await expect(page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' })).toBeVisible();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' })
+  ).toBeVisible();
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
 });
 
-test('clears the reconnect banner after live updates recover for an active session', async ({ page }) => {
+test('clears the reconnect banner after live updates recover for an active session', async ({
+  page,
+}) => {
   await page.clock.install();
   await page.goto('/e2e/harness/index.html?scenario=restored-session');
 
-  await expect(page.getByLabel('Back to sessions').locator('..').getByText('Restored Session')).toBeVisible();
+  await expect(
+    page.getByLabel('Back to sessions').locator('..').getByText('Restored Session')
+  ).toBeVisible();
 
   const banner = page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' });
   await expect(banner).toHaveCount(0);

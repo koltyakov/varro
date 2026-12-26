@@ -1018,6 +1018,44 @@ describe('SessionListView model details', () => {
       expect(errorRetry()).toBeNull();
     });
 
+    it('offers Retry for the selected folder when several are open', async () => {
+      const get = vi
+        .spyOn(client.varro.sessionHistoryScope, 'get')
+        .mockRejectedValueOnce(new Error('OpenCode request timed out'));
+      const set = vi.spyOn(client.varro.sessionHistoryScope, 'set');
+      openRepoWorkspace();
+      applyState(
+        storePath('editorContext', 'workspaceFolders', [
+          { name: 'Repo', path: '/repo' },
+          { name: 'Other', path: '/other' },
+        ])
+      );
+      renderSessionList();
+      const selectFolder = (path: string) => {
+        const selector = container.querySelector('.session-list-workspace-selector')!;
+        click(selector.querySelector<HTMLButtonElement>('.workspace-picker-button')!);
+        click(selector.querySelector<HTMLButtonElement>(`[data-workspace-path="${path}"]`)!);
+      };
+      expect(get).not.toHaveBeenCalled();
+      expect(retryButton()).toBeNull();
+
+      selectFolder('/other');
+      await vi.waitFor(() => expect(retryButton()).not.toBeNull());
+      expect(trigger()).toBeNull();
+      setError(null);
+      flushSolid();
+      expect(retryButton()).not.toBeNull();
+
+      get.mockResolvedValueOnce({ scope: 'project', git: true });
+      click(retryButton()!);
+      await vi.waitFor(() =>
+        expect(trigger()?.getAttribute('aria-label')).toBe('Session history: Worktree')
+      );
+      expect(get.mock.calls).toEqual([['/other'], ['/other']]);
+      expect(retryButton()).toBeNull();
+      expect(set).not.toHaveBeenCalled();
+    });
+
     it('restores the saved mode when the host reports that history is readable again', async () => {
       const { get, set } = await renderFailedScope();
       get.mockResolvedValueOnce({ scope: 'project', git: true });

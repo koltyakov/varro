@@ -1694,18 +1694,19 @@ export class SessionCatalog {
    * Returns whether loading again can succeed. The next successful lookup ends it.
    */
   showFoldersOnly(): boolean {
-    let retry = false;
-    for (const root of this.getOpenWorkspaceRoots()) {
-      const identity = normalizeWorkspaceIdentity(root);
-      if (!identity || this.sessionHistoryMode(root) !== 'project') continue;
-      if (!this.failedProjectLookups.delete(identity)) continue;
-      retry = true;
-      // A newer lookup may have succeeded since.
+    const identities = this.getOpenWorkspaceRoots()
+      .filter((root) => this.sessionHistoryMode(root) === 'project')
+      .map((root) => normalizeWorkspaceIdentity(root) ?? root);
+    if (!identities.some((identity) => this.failedProjectLookups.has(identity))) return false;
+    for (const identity of identities) {
+      this.failedProjectLookups.delete(identity);
+      // Includes folders still being looked up: startup needs every one, and a later success
+      // ends this for its folder.
       if (!this.currentProjects.get(identity)?.project) {
         this.folderOnlyRoots.set(identity, Date.now() + FOLDER_ONLY_RECHECK_MS);
       }
     }
-    return retry;
+    return true;
   }
 
   private isFolderOnly(roots: readonly string[]) {

@@ -130,7 +130,7 @@
     "material-icon-theme": "5.41.0",
     "oxfmt": "0.84.0",
     "oxlint": "1.99.0",
-    "oxlint-plugin-anti-slop": "github:dmmulroy/anti-slop#63dbb09",
+    "oxlint-plugin-anti-slop": "github:dmmulroy/anti-slop#v0.1.2",
     "oxlint-tsgolint": "7.1.2000",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
@@ -146,7 +146,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.24"
+      "minimatch": "11.0.27"
     }
   },
   "contributes": {

@@ -200,7 +200,6 @@ test('recorded shell-step files collapse into Explored and expand like edit rows
     '2 more files are not listed.'
   );
   await screenshot(page, 'expanded');
-
 });
 
 test('a running step keeps its recorded edits inline with diffs', async ({ page }) => {

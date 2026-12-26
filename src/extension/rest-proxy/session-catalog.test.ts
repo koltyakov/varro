@@ -17,6 +17,7 @@ import {
   makePayload,
   requestsTo,
   transferredToOutside,
+  siblingRootsContextProvider,
 } from '../rest-proxy.test-support';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 
@@ -1930,6 +1931,166 @@ describe('RestProxy session-catalog', () => {
       expect(fixture.sessionHistoryRestored).toHaveBeenCalledOnce();
       await expect(listed(11)).resolves.toEqual([['other-worktree', 'own'], undefined]);
       expect(fixture.updateSessionHistoryScope).not.toHaveBeenCalled();
+    });
+
+    describe('with several folders open', () => {
+      const folderOnly = '/varro/session-history-folder-only';
+
+      /** Both folders saved Worktree. Each has one chat of its own and one in a worktree. */
+      function createUnidentifiedFolders() {
+        const failing = new Set(['/repo-a', '/repo-b']);
+        const lookups: string[] = [];
+        const held = new Map<string, Promise<void>>();
+        const respond = async (
+          _method: string,
+          path: string,
+          _body: unknown,
+          options?: { directory?: string }
+        ) => {
+          const root = options?.directory ?? '';
+          const project = root.slice(1);
+          if (path === '/project/current') return { id: project, worktree: root };
+          if (path === '/project') {
+            lookups.push(root);
+            await held.get(root);
+            if (failing.has(root)) throw failure;
+            return [{ id: project, canonical: root, vcs: 'git' }];
+          }
+          if (path === '/session/status') return {};
+          const own = { id: `${project}-own`, directory: root, projectID: project };
+          return path.includes('scope=project')
+            ? [own, { ...own, id: `${project}-feature`, directory: `/worktrees${root}` }]
+            : [own];
+        };
+        const updateSessionHistoryScope = vi.fn(() => Promise.resolve());
+        const sessionHistoryRestored = vi.fn();
+        const { proxy, callbacks } = createProxy({
+          contextProvider: siblingRootsContextProvider('/repo-a'),
+          server: serverWith(vi.fn(respond)),
+          getSessionHistoryScope: () => 'project',
+          getSessionHistoryScopeByKey: () => 'project',
+          associateSessionHistoryScope: vi.fn(() => Promise.resolve()),
+          updateSessionHistoryScope,
+          sessionHistoryRestored,
+        });
+        let id = 0;
+        const read = async (method: string, path: string) => {
+          id += 1;
+          await proxy.handleRequest(makePayload(id, method, path));
+          return vi.mocked(callbacks.postApiResponse).mock.calls.at(-1)![1] as {
+            data?: unknown;
+            error?: string;
+          };
+        };
+        const listed = async () => {
+          const { data } = await read('GET', '/session?limit=20');
+          const page = data as { items: Array<{ id: string }>; folderOnly?: true };
+          return { ids: page.items.map((item) => item.id).toSorted(), folderOnly: page.folderOnly };
+        };
+        /** Fails startup's first reads, as the view does before it asks for folder chats only. */
+        const start = async () => {
+          await expect(read('GET', '/session/status')).resolves.toHaveProperty(
+            'error',
+            'Could not load session statuses from: /repo-a, /repo-b'
+          );
+          await expect(read('POST', folderOnly)).resolves.toHaveProperty('data', true);
+          await expect(listed()).resolves.toEqual({
+            ids: ['repo-a-own', 'repo-b-own'],
+            folderOnly: true,
+          });
+        };
+        return {
+          failing,
+          held,
+          lookups,
+          read,
+          listed,
+          start,
+          updateSessionHistoryScope,
+          sessionHistoryRestored,
+        };
+      }
+
+      it('recovers each folder in the background, without a selected folder', async () => {
+        vi.useFakeTimers();
+        try {
+          const fixture = createUnidentifiedFolders();
+          await fixture.start();
+          fixture.failing.delete('/repo-a');
+          await vi.advanceTimersByTimeAsync(30_000);
+          await fixture.read('GET', '/session/status');
+          await vi.advanceTimersByTimeAsync(0);
+          expect(fixture.sessionHistoryRestored).toHaveBeenCalledOnce();
+          await expect(fixture.listed()).resolves.toEqual({
+            ids: ['repo-a-feature', 'repo-a-own', 'repo-b-own'],
+            folderOnly: true,
+          });
+
+          fixture.failing.clear();
+          await vi.advanceTimersByTimeAsync(30_000);
+          await fixture.read('GET', '/session/status');
+          await vi.advanceTimersByTimeAsync(0);
+          expect(fixture.sessionHistoryRestored).toHaveBeenCalledTimes(2);
+          await expect(fixture.listed()).resolves.toEqual({
+            ids: ['repo-a-feature', 'repo-a-own', 'repo-b-feature', 'repo-b-own'],
+            folderOnly: undefined,
+          });
+          expect(fixture.updateSessionHistoryScope).not.toHaveBeenCalled();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it.each(['fails', 'succeeds'])(
+        'covers a folder whose slower lookup %s after another folder failed',
+        async (outcome) => {
+          const fixture = createUnidentifiedFolders();
+          const slow = deferred<void>();
+          fixture.held.set('/repo-b', slow.promise);
+          // Pending requests need every folder, so they fail with the first one.
+          await expect(fixture.read('GET', '/question')).resolves.toHaveProperty(
+            'error',
+            failure.message
+          );
+          await expect(fixture.read('POST', folderOnly)).resolves.toHaveProperty('data', true);
+          if (outcome === 'succeeds') fixture.failing.delete('/repo-b');
+          slow.resolve();
+          await vi.waitFor(() =>
+            expect(fixture.sessionHistoryRestored).toHaveBeenCalledTimes(
+              outcome === 'succeeds' ? 1 : 0
+            )
+          );
+          await expect(fixture.listed()).resolves.toEqual({
+            ids:
+              outcome === 'succeeds'
+                ? ['repo-a-own', 'repo-b-feature', 'repo-b-own']
+                : ['repo-a-own', 'repo-b-own'],
+            folderOnly: true,
+          });
+          await expect(fixture.read('GET', '/session/status')).resolves.toHaveProperty('data', {});
+        }
+      );
+
+      it('restores only the selected folder when its Retry succeeds', async () => {
+        const fixture = createUnidentifiedFolders();
+        await fixture.start();
+        const mode = '/varro/session-history-scope?directory=%2Frepo-b';
+        await expect(fixture.read('GET', mode)).resolves.toHaveProperty('error', failure.message);
+        expect(fixture.sessionHistoryRestored).not.toHaveBeenCalled();
+
+        fixture.failing.delete('/repo-b');
+        fixture.lookups.length = 0;
+        await expect(fixture.read('GET', mode)).resolves.toMatchObject({
+          data: { scope: 'project', git: true },
+        });
+        expect(fixture.lookups).toEqual(['/repo-b']);
+        expect(fixture.sessionHistoryRestored).toHaveBeenCalledOnce();
+        await expect(fixture.listed()).resolves.toEqual({
+          ids: ['repo-a-own', 'repo-b-feature', 'repo-b-own'],
+          folderOnly: true,
+        });
+        expect(fixture.updateSessionHistoryScope).not.toHaveBeenCalled();
+      });
     });
 
     it('rechecks the project in the background while it lists only the folder', async () => {

@@ -8,12 +8,18 @@ import type { OpenCodeV2SessionState } from './session-state';
 
 type Boundary = { start?: number; end?: number; textHash?: string; startSequence?: number };
 type SessionTiming = {
+  /** Oldest first, so both limits below drop the oldest blocks. */
   parts: Map<string, Boundary>;
+  /** Responses that called tools. The footer cannot measure them, so their blocks are not saved. */
+  toolResponses: Set<string>;
   sequence?: number;
   historySequence: number;
   through: number;
   stored?: Promise<void>;
 };
+
+const MAX_SAVED_BLOCKS = 512;
+const MAX_BLOCKS_IN_MEMORY = 4096;
 
 /** Server-observed block boundaries support estimates, not provider/token-level TPS. */
 export class OpenCodeV2GenerationTiming {
@@ -78,9 +84,17 @@ export class OpenCodeV2GenerationTiming {
         message.tokens.output + message.tokens.reasoning > 0 &&
         !message.content.some((content) => content.type === 'tool')
     );
+    const state = candidates.length ? this.state(sessionID) : this.sessions.get(sessionID);
+    if (!state) return;
+    // Earlier versions saved tool-call blocks too. Loaded history shows which ones to leave out.
+    for (const message of messages)
+      if (
+        message.type === 'assistant' &&
+        message.content.some((content) => content.type === 'tool')
+      )
+        state.toolResponses.add(message.id);
     if (!candidates.length) return;
     const through = Math.max(...candidates.map((message) => message.time.completed ?? 0));
-    const state = this.state(sessionID);
     await this.loadStored(sessionID, state);
     signal?.throwIfAborted();
     if (
@@ -135,7 +149,7 @@ export class OpenCodeV2GenerationTiming {
           restored.historySequence = seq;
         }
         if (this.sessions.get(sessionID) !== state) return;
-        state.parts = restored.parts;
+        state.parts = oldestFirst(restored.parts);
         state.historySequence = restored.historySequence;
         state.sequence = Math.max(state.sequence ?? 0, restored.sequence ?? 0);
         state.through = through;
@@ -161,7 +175,12 @@ export class OpenCodeV2GenerationTiming {
   private state(sessionID: string): SessionTiming {
     const existing = this.sessions.get(sessionID);
     if (existing) return existing;
-    const state: SessionTiming = { parts: new Map(), historySequence: 0, through: 0 };
+    const state: SessionTiming = {
+      parts: new Map(),
+      toolResponses: new Set(),
+      historySequence: 0,
+      through: 0,
+    };
     this.sessions.set(sessionID, state);
     while (this.sessions.size > 64) this.sessions.delete(this.sessions.keys().next().value!);
     return state;
@@ -172,7 +191,7 @@ export class OpenCodeV2GenerationTiming {
       if (!this.persistence) return;
       try {
         const stored = asRecord((await this.persistence.read(sessionID)).generationTiming);
-        for (const [id, value] of Object.entries(stored ?? {}).slice(-512)) {
+        for (const [id, value] of Object.entries(stored ?? {}).slice(-MAX_SAVED_BLOCKS)) {
           const boundary = asRecord(value);
           if (
             state.parts.has(id) ||
@@ -192,6 +211,8 @@ export class OpenCodeV2GenerationTiming {
             startSequence: isNumber(boundary.startSequence) ? boundary.startSequence : undefined,
           });
         }
+        // Blocks can complete before this load, so the saved ones above may be older.
+        state.parts = oldestFirst(state.parts);
       } catch (error) {
         logger.warn(
           `Could not read Varro generation timing: ${error instanceof Error ? error.message : String(error)}`
@@ -208,8 +229,10 @@ export class OpenCodeV2GenerationTiming {
       await this.loadStored(sessionID, state);
       if (this.sessions.get(sessionID) !== state) return;
       const completed = [...state.parts]
-        .filter(([, boundary]) => boundary.end !== undefined)
-        .slice(-512);
+        .filter(
+          ([id, boundary]) => boundary.end !== undefined && !state.toolResponses.has(responseID(id))
+        )
+        .slice(-MAX_SAVED_BLOCKS);
       if (completed.length)
         await this.persistence?.update(sessionID, {
           generationTiming: Object.fromEntries(completed),
@@ -241,6 +264,8 @@ export class OpenCodeV2GenerationTiming {
       }
       state.sequence = sequence;
     }
+    if (type.startsWith('session.tool.') && isString(data.assistantMessageID))
+      state.toolResponses.add(data.assistantMessageID);
     const match = /^session\.(text|reasoning)\.(started|ended)$/.exec(type);
     if (
       !match ||
@@ -268,8 +293,21 @@ export class OpenCodeV2GenerationTiming {
         textHash: hash(data.text),
       });
     }
-    while (state.parts.size > 4096) state.parts.delete(state.parts.keys().next().value!);
+    while (state.parts.size > MAX_BLOCKS_IN_MEMORY) {
+      const ids = [...state.parts.keys()];
+      state.parts.delete(ids.find((part) => state.toolResponses.has(responseID(part))) ?? ids[0]!);
+    }
   }
+}
+
+/** The response a `v2PartId` belongs to. */
+function responseID(partID: string): string {
+  return partID.split(':', 1)[0]!;
+}
+
+function oldestFirst(parts: ReadonlyMap<string, Boundary>): Map<string, Boundary> {
+  const start = ([, boundary]: [string, Boundary]) => boundary.start ?? Number.MAX_SAFE_INTEGER;
+  return new Map([...parts].toSorted((left, right) => start(left) - start(right)));
 }
 
 function hash(text: string): string {

@@ -1346,6 +1346,12 @@ body:has(.session-history-scope-retry) .session-action-feedback.is-error:not(.is
   top: 84px;
 }
 
+/* With several folders open, the folder selector moves the search row down. */
+body:has(.session-list-workspace-selector ~ .session-list-search .session-history-scope-retry)
+  .session-action-feedback.is-error:not(.is-input-anchored) {
+  top: 114px;
+}
+
 .session-action-feedback.is-warning {
   border-color: color-mix(in srgb, var(--color-vscode-warning) 45%, var(--color-vscode-widget-bg));
   background: linear-gradient(

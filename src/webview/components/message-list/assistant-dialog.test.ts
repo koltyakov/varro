@@ -67,6 +67,10 @@ function tokensPerSecondAfterWait(...[output, wait, block]: TimedOutput): number
   return getAssistantDialogSummaryMap([message]).get('assistant-1')?.tokensPerSecond;
 }
 
+function tokensPerSecond(message: MessageEntry<AssistantMessage>): number | undefined {
+  return getAssistantDialogSummaryMap([message]).get(message.info.id)?.tokensPerSecond;
+}
+
 function incompleteAssistantMessage(
   id: string,
   sessionID: string,
@@ -291,6 +295,108 @@ describe('getAssistantDialogSummaryMap', () => {
       },
     ];
     expect(getAssistantDialogSummaryMap([untimed, timed]).get('timed')?.tokensPerSecond).toBe(50);
+  });
+
+  it('uses OpenCode response times when a text block has no recorded time', () => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.time.firstToken = 3_000;
+    message.info.time.streamed = 5_000;
+    message.info.tokens.output = 100;
+    message.parts = [helloPart('assistant-1')];
+    expect(tokensPerSecond(message)).toBe(50);
+  });
+
+  it('measures the whole response when only some blocks have a recorded time', () => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.time.firstToken = 2_000;
+    message.info.time.streamed = 6_000;
+    message.info.tokens.output = 100;
+    message.info.tokens.reasoning = 100;
+    message.parts = [
+      {
+        id: 'reasoning',
+        messageID: 'assistant-1',
+        sessionID: 'session-1',
+        type: 'reasoning',
+        text: 'Thinking',
+        time: { start: 2_000, end: 3_000 },
+      },
+      helloPart('assistant-1'),
+    ];
+    expect(tokensPerSecond(message)).toBe(50);
+  });
+
+  it('keeps recorded block times over OpenCode response times', () => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.time.firstToken = 2_000;
+    message.info.time.streamed = 6_000;
+    message.info.tokens.output = 100;
+    message.parts = [helloPart('assistant-1', { time: { start: 3_000, end: 5_000 } })];
+    expect(tokensPerSecond(message)).toBe(50);
+  });
+
+  it.each([
+    { name: 'held back', time: { start: 7_008, end: 7_448 } },
+    { name: 'invalid', time: { start: 3_000, end: 2_000 } },
+  ])('does not replace $name block times with OpenCode response times', ({ time }) => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.time.firstToken = 1_500;
+    message.info.time.streamed = 8_950;
+    message.info.tokens.output = 745;
+    message.parts = [helloPart('assistant-1', { time })];
+    expect(tokensPerSecond(message)).toBeUndefined();
+  });
+
+  it('applies the long-wait limit to OpenCode response times', () => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.time.firstToken = 7_008;
+    message.info.time.streamed = 7_448;
+    message.info.tokens.output = 745;
+    message.parts = [helloPart('assistant-1')];
+    expect(tokensPerSecond(message)).toBeUndefined();
+  });
+
+  it.each([
+    { firstToken: 2_000 },
+    { streamed: 4_000 },
+    { firstToken: 3_000, streamed: 3_000 },
+    { firstToken: 4_000, streamed: 3_000 },
+    { firstToken: Number.NaN, streamed: 3_000 },
+    { firstToken: 500, streamed: 3_000 },
+    { firstToken: 2_000, streamed: 9_001 },
+  ])('omits TPS when OpenCode response times are incomplete or invalid: %s', (times) => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    Object.assign(message.info.time, times);
+    message.info.tokens.output = 100;
+    message.parts = [helloPart('assistant-1')];
+    expect(tokensPerSecond(message)).toBeUndefined();
+  });
+
+  it('does not use OpenCode response times for tool-call responses', () => {
+    const message = assistantMessage('assistant-1', 'session-1', 'user-1', 1_000, 9_000);
+    message.info.time.firstToken = 3_000;
+    message.info.time.streamed = 5_000;
+    message.info.tokens.output = 100;
+    message.parts = [
+      helloPart('assistant-1'),
+      {
+        id: 'tool',
+        messageID: 'assistant-1',
+        sessionID: 'session-1',
+        type: 'tool',
+        callID: 'call',
+        tool: 'bash',
+        state: {
+          status: 'completed',
+          input: {},
+          output: 'Done',
+          title: 'bash',
+          metadata: {},
+          time: { start: 5_000, end: 9_000 },
+        },
+      },
+    ];
+    expect(tokensPerSecond(message)).toBeUndefined();
   });
 
   it('hides TPS when reasoning tokens have no corresponding generation timing', () => {

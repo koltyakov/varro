@@ -183,7 +183,8 @@ export type AssistantMessage = {
   id: string;
   sessionID: string;
   role: 'assistant';
-  time: { created: number; completed?: number };
+  /** V2 servers also report when the first token arrived and when the response stream ended. */
+  time: { created: number; firstToken?: number; streamed?: number; completed?: number };
   error?: AssistantMessageError;
   /** Automatic retry recorded by the server for this interrupted response. */
   retry?: { attempt: number; at: number };

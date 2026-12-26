@@ -11,7 +11,7 @@ import {
 } from '../../lib/message-metrics';
 import { resolveTaskSessionId } from '../../lib/task-session';
 import type { TaskSessionInfo, TaskSessionLookup } from '../../lib/task-session';
-import type { AssistantMessage, MessageEntry } from '../../types';
+import type { AssistantMessage, MessageEntry, ReasoningPart, TextPart } from '../../types';
 import { isSessionResumeMessage, pauseCompletedAt } from '../../../shared/session-pauses';
 import type { SessionPauseBoundary } from '../../../shared/session-pauses';
 import { hasUserMessageContent, parseUserMessageContent } from '../../lib/user-message-content';
@@ -287,7 +287,8 @@ const LONG_WAIT_INTERVAL_RATIO = 0.5;
 
 /**
  * Estimate generation speed only for primary responses with matching token counts and
- * explicit timing for every generated text/reasoning part. Missing or invalid timing
+ * explicit timing for every generated text/reasoning part. When a part has none, OpenCode's
+ * own first-token and stream-end times cover the whole response instead. Invalid timing
  * returns no metric; request/response duration includes initial latency and must never
  * be used as a fallback. Tool execution, permission waits, and child-session work are
  * not generation time for these tokens.
@@ -297,7 +298,7 @@ const LONG_WAIT_INTERVAL_RATIO = 0.5;
  * missed, or whether the interval contains other waits. The result remains an estimate.
  * V2 text snapshots omit timing. The adapter restores matching durable text/reasoning
  * boundaries, including on reload. These are server-observed block intervals, not
- * exact provider token timings; missing boundaries and tool-call responses stay excluded.
+ * exact provider token timings; tool-call responses stay excluded.
  *
  * Providers can deliver a whole block at once, for example a non-streamed complete
  * message or a buffered stream flush. The block interval then measures delivery, not
@@ -321,27 +322,28 @@ function getAssistantDialogTokensPerSecond(
     // Tool-call argument tokens have no matching generation timestamps.
     if (!parts || parts.some((part) => part.type === 'tool')) continue;
     const generatedParts = parts.filter(
-      (part) =>
+      (part): part is TextPart | ReasoningPart =>
         part.type === 'reasoning' || (part.type === 'text' && !part.synthetic && !part.ignored)
     );
     if (generatedParts.length === 0) continue;
-    const intervals = generatedParts.flatMap((part) => {
-      if (part.type !== 'text' && part.type !== 'reasoning') return [];
-      const time = part.time;
-      return time &&
-        time.end !== undefined &&
-        Number.isFinite(time.start) &&
-        Number.isFinite(time.end) &&
-        time.end > time.start
+    const times = generatedParts.some((part) => part.time?.end === undefined)
+      ? [{ start: message.time.firstToken, end: message.time.streamed }]
+      : generatedParts.map((part) => part.time);
+    const intervals = times.flatMap((time) =>
+      time?.start !== undefined &&
+      time.end !== undefined &&
+      Number.isFinite(time.start) &&
+      Number.isFinite(time.end) &&
+      time.end > time.start
         ? [{ start: time.start, end: time.end }]
-        : [];
-    });
+        : []
+    );
     const count = message.tokens.output + message.tokens.reasoning;
     if (!Number.isFinite(count) || count <= 0) continue;
     const start = Math.min(...intervals.map((interval) => interval.start));
     const end = Math.max(...intervals.map((interval) => interval.end));
     const hasGenerationTiming =
-      intervals.length === generatedParts.length &&
+      intervals.length === times.length &&
       (message.tokens.reasoning === 0 ||
         generatedParts.some((part) => part.type === 'reasoning')) &&
       (message.tokens.output === 0 || generatedParts.some((part) => part.type === 'text')) &&

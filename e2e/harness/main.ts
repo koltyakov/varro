@@ -276,12 +276,25 @@ type HarnessWindow = Window & {
 let historyScopeFailures = new URLSearchParams(window.location.search).has('historyScopeFails')
   ? 1
   : 0;
+/**
+ * With `projectLookupFails`, startup reads fail until the view asks for folder chats only. The
+ * `harness:restore-project-lookup` event then recovers in the background, as the host does, and
+ * `harness:allow-project-lookup` lets the next history mode read succeed.
+ */
+let projectLookupWorks = false;
+let projectLookup: 'failing' | 'folder-only' | 'working' = new URLSearchParams(
+  window.location.search
+).has('projectLookupFails')
+  ? 'failing'
+  : 'working';
 /** Scope of the `worktreeGroups` fixture, which starts by listing every worktree. */
 let worktreeHistoryScope = 'project';
 const NO_PROJECT = new URLSearchParams(window.location.search).get('noProject') === '1';
 // Milliseconds before a deferred part's details load. Enables the extension's history projection.
 const DEFER_PARTS_MS = new URLSearchParams(window.location.search).get('deferParts');
 const WORKSPACE_PATH = NO_PROJECT ? '/varro/scratch' : '/workspace/varro';
+/** Second folder of the `severalFolders` fixture. */
+const API_WORKSPACE_PATH = '/workspace/api';
 const TMP_WORKSPACE_PATH = '/workspace/varro/tmp/e2e-workspace';
 const BASE_TIME = Date.now();
 const loggedOutMcpNames = new Set<string>();
@@ -2738,6 +2751,8 @@ function createScenarioState(name: ScenarioName): ScenarioState {
       beta.directory = '/worktrees/feature';
       beta.isGitWorktree = true;
     }
+    if (new URLSearchParams(window.location.search).has('severalFolders'))
+      gamma.directory = API_WORKSPACE_PATH;
     if (new URLSearchParams(window.location.search).has('emptyFolder')) {
       for (const session of [alpha, gamma]) session.directory = '/worktrees/other';
     }
@@ -5689,6 +5704,12 @@ function buildInitialState(state: ScenarioState): InitialWebviewState {
     editorContext.workspaceDirectory = state.workspacePath;
     editorContext.workspaceFolders = [];
   }
+  if (new URLSearchParams(window.location.search).has('severalFolders')) {
+    editorContext.workspaceFolders = [
+      { name: 'varro', path: WORKSPACE_PATH },
+      { name: 'api', path: API_WORKSPACE_PATH },
+    ];
+  }
   return {
     theme: THEME,
     serverStatus: { state: 'stopped' },
@@ -5923,6 +5944,15 @@ function resolveMessageCursor(state: ScenarioState, sessionId: string, token: st
 
 let startupCatalogBurstAt: number | null = null;
 
+function restoreProjectLookup() {
+  projectLookup = 'working';
+  dispatchToWebview({ type: 'session/catalog-invalidated' });
+}
+window.addEventListener('harness:restore-project-lookup', restoreProjectLookup);
+window.addEventListener('harness:allow-project-lookup', () => {
+  projectLookupWorks = true;
+});
+
 async function handleApiRequest(
   state: ScenarioState,
   method: string,
@@ -6090,6 +6120,12 @@ async function handleApiRequest(
 
   const startupOptions = new URLSearchParams(window.location.search);
   if (
+    projectLookup === 'failing' &&
+    method === 'GET' &&
+    ['/session', '/session/status', '/question', '/permission'].includes(path)
+  )
+    throw new Error('Project list unavailable');
+  if (
     startupOptions.has('startupBackgroundPending') &&
     method === 'GET' &&
     [
@@ -6135,7 +6171,9 @@ async function handleApiRequest(
     const limit = Number(url.searchParams.get('limit'));
     const sessions = state.sessions.filter(
       (session) =>
-        (worktreeHistoryScope === 'project' || session.directory === WORKSPACE_PATH) &&
+        (projectLookup === 'folder-only'
+          ? [WORKSPACE_PATH, API_WORKSPACE_PATH].includes(session.directory)
+          : worktreeHistoryScope === 'project' || session.directory === WORKSPACE_PATH) &&
         (!rootsOnly || !session.parentID) &&
         (!archivedOnly || session.time.archived != null) &&
         (!search || session.title.toLowerCase().includes(search))
@@ -6146,6 +6184,7 @@ async function handleApiRequest(
       return {
         items: sessions.slice(0, limit),
         hasMore: sessions.length > limit,
+        folderOnly: projectLookup === 'folder-only' ? true : undefined,
       };
     }
     return sessions;
@@ -6219,7 +6258,15 @@ async function handleApiRequest(
     worktreeHistoryScope = String(asRecord(body)?.scope);
     return { scope: worktreeHistoryScope, git: true, projectID: 'project-varro' };
   }
+  if (method === 'POST' && path === '/varro/session-history-folder-only') {
+    if (projectLookup === 'failing') projectLookup = 'folder-only';
+    return projectLookup === 'folder-only';
+  }
   if (method === 'GET' && path === '/varro/session-history-scope') {
+    if (projectLookup !== 'working') {
+      if (!projectLookupWorks) throw new Error('Project list unavailable');
+      restoreProjectLookup();
+    }
     if (historyScopeFailures > 0 && !url.searchParams.has('options')) {
       historyScopeFailures -= 1;
       throw new Error('OpenCode request timed out');

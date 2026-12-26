@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { waitForHarnessStartup } from './helpers';
 
 test('shows the selected worktree beside New Chat before the first send', async ({
@@ -119,6 +119,75 @@ for (const width of [170, 300, 480])
     await page.keyboard.press('Enter');
     await expect(page.getByRole('button', { name: 'Session history: Worktree' })).toBeFocused();
   });
+
+test.describe('when startup cannot look up the projects of several folders', () => {
+  const url =
+    '/e2e/harness/index.html?scenario=session-search&worktreeGroups=1&severalFolders=1&projectLookupFails=1';
+  const chat = (page: Page, title: string) => page.locator('.session-item', { hasText: title });
+
+  async function selectFolder(page: Page, folder: string) {
+    await page.locator('.session-list-workspace-selector .workspace-picker-button').click();
+    await page.locator(`[data-workspace-path="${folder}"]`).click();
+  }
+
+  test('recovers the saved mode before a folder is selected', async ({ page }) => {
+    await page.setViewportSize({ width: 300, height: 800 });
+    await page.goto(url);
+    await waitForHarnessStartup(page);
+    const retry = page.getByRole('button', { name: 'Retry loading session history mode' });
+    await expect(chat(page, 'Alpha release checklist')).toBeVisible();
+    await expect(chat(page, 'Gamma cleanup pass')).toBeVisible();
+    await expect(chat(page, 'Beta rollout notes')).toHaveCount(0);
+    // The history mode belongs to one folder, so nothing offers to retry it yet.
+    await expect(retry).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    await page.evaluate(() => window.dispatchEvent(new Event('harness:restore-project-lookup')));
+    await expect(chat(page, 'Beta rollout notes')).toBeVisible();
+    await selectFolder(page, '/workspace/varro');
+    await expect(page.getByRole('button', { name: 'Session history: Worktree' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'New session in feature' })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+
+  for (const width of [170, 300])
+    test(`offers a usable Retry after a folder is selected at ${width}px`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(url);
+      await waitForHarnessStartup(page);
+      await selectFolder(page, '/workspace/varro');
+      const retry = page.getByRole('button', { name: 'Retry loading session history mode' });
+      const banner = page.getByRole('alert').filter({ hasText: 'Project list unavailable' });
+      const mode = page.getByRole('button', { name: /^Session history:/ });
+      await expect(retry).toBeVisible();
+      await expect(banner).toBeVisible();
+      await expect(mode).toHaveCount(0);
+      await expect(chat(page, 'Alpha release checklist')).toBeVisible();
+      await page.screenshot({ path: testInfo.outputPath('several-folders.png') });
+      // The folder selector above the search field moves this Retry down.
+      const button = (await retry.boundingBox())!;
+      await expect
+        .poll(async () => (await banner.boundingBox())!.y)
+        .toBeGreaterThanOrEqual(button.y + button.height);
+
+      await banner.getByRole('button', { name: 'Dismiss error' }).click();
+      await expect(banner).toHaveCount(0);
+      await retry.click();
+      await expect(banner).toBeVisible();
+      await expect(retry).toBeFocused();
+
+      await banner.getByRole('button', { name: 'Dismiss error' }).click();
+      await page.evaluate(() => window.dispatchEvent(new Event('harness:allow-project-lookup')));
+      await retry.focus();
+      await page.keyboard.press('Enter');
+      await expect(mode).toHaveAccessibleName('Session history: Worktree');
+      await expect(mode).toBeFocused();
+      await expect(retry).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'New session in feature' })).toBeVisible();
+    });
+});
 
 test('keeps the same chat and draft through a worktree round trip', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=restored-session&sessionMoves=1');

@@ -215,6 +215,179 @@ describe('V2 generation boundaries', () => {
   });
 });
 
+/** Persistence that keeps the last saved annotations, like the session state file. */
+function savedAnnotations(initial: UnknownRecord = {}) {
+  let stored = initial;
+  return {
+    persistence: {
+      read: async () => structuredClone(stored),
+      update: async (_sessionID: string, patch: UnknownRecord) => {
+        stored = { ...stored, ...structuredClone(patch) };
+      },
+    },
+    savedIDs: () => Object.keys(asRecord(stored.generationTiming) ?? {}),
+  };
+}
+
+function responseBlock(index: number) {
+  return { sessionID: 'ses_one', assistantMessageID: `msg_${index}`, ordinal: 0 };
+}
+
+/** Streams one text block at `index` seconds, followed by a tool call when `tool` is set. */
+function streamResponse(timing: OpenCodeV2GenerationTiming, index: number, tool = false) {
+  const data = responseBlock(index);
+  const seq = index * 3;
+  timing.observe('session.text.started', data, index * 1000, seq);
+  timing.observe(
+    'session.text.ended',
+    { ...data, text: `Text ${index}` },
+    index * 1000 + 500,
+    seq + 1
+  );
+  if (tool)
+    timing.observe(
+      'session.tool.called',
+      { ...data, id: `call_${index}` },
+      index * 1000 + 600,
+      seq + 2
+    );
+}
+
+function textIDs(from: number, to: number) {
+  return Array.from({ length: to - from + 1 }, (_, offset) => `msg_${from + offset}:text:0`);
+}
+
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve));
+
+describe('V2 generation timing retention', () => {
+  it('saves final answers from long sessions without counting tool-call blocks', async () => {
+    const { persistence, savedIDs } = savedAnnotations();
+    const timing = new OpenCodeV2GenerationTiming(persistence);
+    for (let index = 1; index <= 700; index += 1) streamResponse(timing, index, index % 100 !== 0);
+    await vi.waitFor(() =>
+      expect(savedIDs()).toEqual([1, 2, 3, 4, 5, 6, 7].map((turn) => `msg_${turn}00:text:0`))
+    );
+    const reloaded = new OpenCodeV2GenerationTiming(persistence);
+    const answer: SessionMessageAssistant = {
+      ...message,
+      id: 'msg_100',
+      content: [{ type: 'text', text: 'Text 100' }],
+    };
+    const read = vi.fn(async () => log([]));
+    await reloaded.restore('ses_one', [answer], read);
+    expect(reloaded.time('ses_one', 'msg_100:text:0', 'Text 100')).toEqual({
+      start: 100_000,
+      end: 100_500,
+    });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('excludes blocks streamed after the tool call of the same response', async () => {
+    const { persistence, savedIDs } = savedAnnotations();
+    const timing = new OpenCodeV2GenerationTiming(persistence);
+    streamResponse(timing, 1, true);
+    const later = { sessionID: 'ses_one', assistantMessageID: 'msg_1', ordinal: 1 };
+    timing.observe('session.text.started', later, 1700, 6);
+    timing.observe('session.text.ended', { ...later, text: 'Later' }, 1900, 7);
+    streamResponse(timing, 3);
+    await vi.waitFor(() => expect(savedIDs()).toEqual(['msg_3:text:0']));
+  });
+
+  it('keeps tool-call block times in memory for the running session', async () => {
+    const timing = new OpenCodeV2GenerationTiming(savedAnnotations().persistence);
+    streamResponse(timing, 1, true);
+    await settle();
+    expect(timing.time('ses_one', 'msg_1:text:0', 'Text 1')).toEqual({ start: 1000, end: 1500 });
+  });
+
+  it('drops tool-call blocks saved by earlier versions once history identifies them', async () => {
+    const { persistence, savedIDs } = savedAnnotations();
+    const earlier = new OpenCodeV2GenerationTiming(persistence);
+    streamResponse(earlier, 1);
+    streamResponse(earlier, 2);
+    await vi.waitFor(() => expect(savedIDs()).toEqual(textIDs(1, 2)));
+    const timing = new OpenCodeV2GenerationTiming(persistence);
+    await timing.restore(
+      'ses_one',
+      [
+        { ...message, id: 'msg_1', content: [{ type: 'text', text: 'Text 1' }] },
+        {
+          ...message,
+          id: 'msg_2',
+          content: [
+            { type: 'text', text: 'Text 2' },
+            {
+              type: 'tool',
+              id: 'call_2',
+              name: 'shell',
+              time: { created: 2600, completed: 2700 },
+              state: {
+                status: 'completed',
+                input: {},
+                content: [{ type: 'text', text: 'Done' }],
+                metadata: {},
+              },
+            },
+          ],
+        },
+      ],
+      async () => log([])
+    );
+    streamResponse(timing, 3);
+    await vi.waitFor(() => expect(savedIDs()).toEqual(['msg_1:text:0', 'msg_3:text:0']));
+  });
+
+  it('keeps the newest block when it completes before saved timing is loaded', async () => {
+    const { persistence, savedIDs } = savedAnnotations();
+    const earlier = new OpenCodeV2GenerationTiming(persistence);
+    for (let index = 1; index <= 512; index += 1) streamResponse(earlier, index);
+    await vi.waitFor(() => expect(savedIDs()).toEqual(textIDs(1, 512)));
+
+    const restarted = new OpenCodeV2GenerationTiming(persistence);
+    streamResponse(restarted, 513);
+    await vi.waitFor(() => expect(savedIDs()).toEqual(textIDs(2, 513)));
+    streamResponse(restarted, 514);
+    await vi.waitFor(() => expect(savedIDs()).toEqual(textIDs(3, 514)));
+  });
+
+  it('keeps the newest blocks when a log replay adds older ones', async () => {
+    const { persistence, savedIDs } = savedAnnotations();
+    const timing = new OpenCodeV2GenerationTiming(persistence);
+    streamResponse(timing, 600);
+    const replayed = Array.from({ length: 512 }, (_, offset) => {
+      const index = offset + 1;
+      const data = responseBlock(index);
+      const seq = offset * 2 + 1;
+      return [
+        { type: 'session.text.started', created: index * 1000, data, seq },
+        {
+          type: 'session.text.ended',
+          created: index * 1000 + 500,
+          data: { ...data, text: `Text ${index}` },
+          seq: seq + 1,
+        },
+      ].map(({ seq: eventSeq, ...item }) => ({
+        ...item,
+        durable: { aggregateID: 'ses_one', seq: eventSeq, version: 1 },
+      }));
+    }).flat();
+    const frames = [...replayed, { type: 'log.synced', aggregateID: 'ses_one', seq: 1024 }];
+    await timing.restore('ses_one', [message], async () =>
+      frames.map((item) => `data: ${JSON.stringify(item)}\n\n`).join('')
+    );
+    await vi.waitFor(() => expect(savedIDs()).toEqual([...textIDs(2, 512), 'msg_600:text:0']));
+  });
+
+  it('evicts tool-call blocks from memory before final answers', () => {
+    const timing = new OpenCodeV2GenerationTiming();
+    streamResponse(timing, 1);
+    for (let index = 2; index <= 4200; index += 1) streamResponse(timing, index, true);
+    expect(timing.time('ses_one', 'msg_1:text:0', 'Text 1')).toBeDefined();
+    expect(timing.time('ses_one', 'msg_2:text:0', 'Text 2')).toBeUndefined();
+    expect(timing.time('ses_one', 'msg_4200:text:0', 'Text 4200')).toBeDefined();
+  });
+});
+
 describe('V2 adapter generation timing', () => {
   it('does not swallow caller cancellation during an optional annotation read', async () => {
     vi.useFakeTimers();
@@ -339,6 +512,16 @@ describe('V2 adapter generation timing', () => {
       adapter.observe(item.type, item.data, item.id, undefined, item.created, item.durable.seq);
     const projected = projectV2Event(boundaries.at(-1), adapter.eventContext('ses_one'));
     expect(asRecord(asRecord(projected[0])?.properties)?.time).toEqual({ start: 3000, end: 5000 });
+  });
+
+  it('passes OpenCode response times through when block timing is missing', async () => {
+    const time = { created: 1000, firstToken: 2000, streamed: 4900, completed: 5000 };
+    const adapter = new OpenCodeV2Adapter(async (_method, path) =>
+      path.includes('/log?') ? log([]) : { data: { ...message, time } }
+    );
+    expect(
+      await adapter.request('GET', '/session/ses_one/message/msg_one', undefined)
+    ).toMatchObject({ info: { time }, parts: [{ text: 'Think' }, { time: undefined }] });
   });
 
   it('keeps history available when timing logs are unsupported or over budget', async () => {
