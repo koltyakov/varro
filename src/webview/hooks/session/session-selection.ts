@@ -336,7 +336,11 @@ export async function syncSessionMessagesWithDependencies(
     getSessionStatus(sessionId: string): SessionStatus | null | undefined;
     isSessionInActiveTree(sessionId: string): boolean;
     loadingStartedAt(): number | null;
-    loadSessionMessages(sessionId: string, isCurrent?: () => boolean): Promise<MessageEntry[]>;
+    loadSessionMessages(
+      sessionId: string,
+      isCurrent?: () => boolean,
+      signal?: AbortSignal
+    ): Promise<MessageEntry[]>;
     updateUsageLimitState(
       sessionId: string,
       status: SessionStatus | null | undefined,
@@ -353,11 +357,14 @@ export async function syncSessionMessagesWithDependencies(
     handoffTodosToMessages(messages: MessageEntry[]): void;
   },
   generationRef: { next(): number; isCurrent(generation: number): boolean },
-  sessionId: string
+  sessionId: string,
+  signal?: AbortSignal
 ) {
   const generation = generationRef.next();
-  const messages = await deps.loadSessionMessages(sessionId, () =>
-    generationRef.isCurrent(generation)
+  const messages = await deps.loadSessionMessages(
+    sessionId,
+    () => generationRef.isCurrent(generation),
+    signal
   );
   if (!generationRef.isCurrent(generation)) return;
 

@@ -161,7 +161,13 @@ function openedPage(result: ClientMcpToolResult) {
 
 /** The page that a failed open left behind. VS Code names it when the page loads too slowly. */
 function abandonedPage(message: string) {
-  return /^Timed out waiting for browser page "([^"\s]+)"/.exec(message)?.[1];
+  const page =
+    /^Timed out waiting for browser page "([^"\s]+)"/.exec(message) ??
+    // The URL comes from the agent and could imitate this text, so only the end counts.
+    /^Navigation to .* timed out after \d+ ms\. The page \(ID: ([^)\s]+)\) is open and can be reused\.$/s.exec(
+      message
+    );
+  return page?.[1];
 }
 
 /** VS Code's own browser tools, limited to the pages of the calling chat. */

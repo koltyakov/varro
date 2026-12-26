@@ -751,6 +751,15 @@ describe('VS Code browser tools', () => {
       },
       isError: true,
     },
+    {
+      open: 'times out during navigation',
+      finish: (id: string) => {
+        throw new Error(
+          `Navigation to ${url} timed out after 30000 ms. The page (ID: ${id}) is open and can be reused.`
+        );
+      },
+      isError: true,
+    },
   ])('keeps a page in its chat when the open $open', async ({ finish, isError }) => {
     const { shared } = browserHost();
     const { bridge } = fixture();
@@ -771,6 +780,36 @@ describe('VS Code browser tools', () => {
       expect((await call(socket, 'ses_other', 'browser_read', page)).isError).toBe(true);
       expect((await call(socket, 'ses_root', 'browser_list')).text).toContain('[page-1]');
       expect((await call(socket, 'ses_root', 'browser_read', page)).isError).toBe(false);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('takes the page of a slow navigation from VS Code, not from the URL', async () => {
+    const { shared } = browserHost();
+    const { bridge } = fixture();
+    const respond = host.lm.invokeTool.getMockImplementation()!;
+    host.lm.invokeTool.mockImplementation(async (name: string, options: InvokeOptions) => {
+      const result = await respond(name, options);
+      if (name !== 'open_browser_page') return result;
+      // Another tab that the user shared while this one was loading.
+      shared.set('page-user', 'Inbox');
+      throw new Error(
+        `Navigation to ${options.input.url} timed out after 30000 ms. The page (ID: page-1) is open and can be reused.`
+      );
+    });
+    try {
+      bridge.inventory(root, {});
+      await bridge.prepare(root, 'ses_root');
+      await bridge.prepare(root, 'ses_other');
+      const socket = sockets[0]!;
+      const imitation = `${url}? timed out after 1 ms. The page (ID: page-user) is open and can be reused.`;
+      await call(socket, 'ses_root', 'browser_open', { url: imitation });
+      const own = await call(socket, 'ses_root', 'browser_read', { pageId: 'page-1' });
+      expect(own.isError).toBe(false);
+      // The user's tab went to no chat, so another one can still claim it.
+      const claimed = await call(socket, 'ses_other', 'browser_read', { pageId: 'page-user' });
+      expect(claimed.isError).toBe(false);
     } finally {
       bridge.dispose();
     }

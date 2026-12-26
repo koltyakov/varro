@@ -26,7 +26,11 @@ type EventStreamState = 'healthy' | 'degraded' | undefined;
  * starts are handed to that request; a skipped fresh poll contributes none.
  */
 export function createSessionMessageSyncCoordinator(
-  syncSessionMessages: (sessionId: string, reasons: readonly string[]) => Promise<boolean | void>,
+  syncSessionMessages: (
+    sessionId: string,
+    reasons: readonly string[],
+    signal: AbortSignal
+  ) => Promise<boolean | void>,
   freshnessMs = MESSAGE_SYNC_FRESHNESS_MS
 ) {
   type ForceWaiter = {
@@ -36,6 +40,8 @@ export function createSessionMessageSyncCoordinator(
   };
   type SessionSyncState = {
     active: Promise<boolean | void> | null;
+    activeGeneration: number;
+    controller?: AbortController;
     requestedForceGeneration: number;
     lastCompletedAt?: number;
     forceWaiters: ForceWaiter[];
@@ -65,6 +71,7 @@ export function createSessionMessageSyncCoordinator(
       pruneIdleStates();
       state = {
         active: null,
+        activeGeneration: 0,
         requestedForceGeneration: 0,
         forceWaiters: [],
         accessSequence: ++nextAccessSequence,
@@ -89,21 +96,21 @@ export function createSessionMessageSyncCoordinator(
     return settled;
   };
 
-  const startRequest = (
-    sessionId: string,
-    state: SessionSyncState,
-    forceGeneration: number
-  ): Promise<boolean | void> => {
+  const startRequest = (sessionId: string, state: SessionSyncState, forceGeneration: number) => {
     const reasons = [...state.reasons];
     state.reasons.clear();
-    const request = Promise.resolve().then(() => syncSessionMessages(sessionId, reasons));
+    const controller = new AbortController();
+    const request = Promise.resolve().then(() =>
+      syncSessionMessages(sessionId, reasons, controller.signal)
+    );
     state.active = request;
+    state.activeGeneration = forceGeneration;
+    state.controller = controller;
 
     const finish = () => {
-      if (state.active !== request) return;
       state.active = null;
       if (state.requestedForceGeneration > forceGeneration) {
-        void startRequest(sessionId, state, state.requestedForceGeneration);
+        startRequest(sessionId, state, state.requestedForceGeneration);
       } else if (state.discardWhenIdle) {
         states.delete(sessionId);
       } else {
@@ -112,6 +119,8 @@ export function createSessionMessageSyncCoordinator(
     };
     void request.then(
       (applied) => {
+        // A restart took over the callers of this request.
+        if (state.active !== request) return;
         if (applied !== false && forceGeneration >= state.requestedForceGeneration) {
           state.lastCompletedAt = Date.now();
         }
@@ -119,12 +128,17 @@ export function createSessionMessageSyncCoordinator(
         finish();
       },
       (cause: unknown) => {
+        if (state.active !== request) return;
         for (const waiter of takeForceWaiters(state, forceGeneration)) waiter.reject(cause);
         finish();
       }
     );
-    return request;
   };
+
+  const waitFor = (state: SessionSyncState, generation: number) =>
+    new Promise<void>((resolve, reject) => {
+      state.forceWaiters.push({ generation, resolve: () => resolve(), reject });
+    });
 
   /** Records why the next request for this session runs; it is not a request by itself. */
   const noteReason = (sessionId: string, reason: string) => {
@@ -136,22 +150,38 @@ export function createSessionMessageSyncCoordinator(
     if (reason) state.reasons.add(reason);
     state.lastCompletedAt = undefined;
     const generation = ++state.requestedForceGeneration;
-    const result = new Promise<void>((resolve, reject) => {
-      state.forceWaiters.push({ generation, resolve: () => resolve(), reject });
-    });
-    if (!state.active) void startRequest(sessionId, state, generation);
+    const result = waitFor(state, generation);
+    if (!state.active) startRequest(sessionId, state, generation);
+    return result;
+  };
+
+  /**
+   * Replaces a request that may be stuck instead of queueing behind it. Its callers settle with the
+   * new request, so at most one request per session is ever open.
+   */
+  const restart = (sessionId: string, reason?: string): Promise<void> => {
+    const state = getState(sessionId);
+    if (reason) state.reasons.add(reason);
+    state.lastCompletedAt = undefined;
+    const generation = ++state.requestedForceGeneration;
+    const result = waitFor(state, generation);
+    const replaced = state.active ? state.controller : undefined;
+    startRequest(sessionId, state, generation);
+    replaced?.abort(new Error('Replaced by a newer message load'));
     return result;
   };
 
   const syncIfStale = (sessionId: string, reason?: string): Promise<void> => {
     const state = getState(sessionId);
-    if (state.active) return state.active.then(() => undefined);
+    if (state.active) return waitFor(state, state.activeGeneration);
     const completedAt = state.lastCompletedAt;
     if (completedAt !== undefined && Date.now() - completedAt < freshnessMs) {
       return Promise.resolve();
     }
     if (reason) state.reasons.add(reason);
-    return startRequest(sessionId, state, state.requestedForceGeneration).then(() => undefined);
+    const result = waitFor(state, state.requestedForceGeneration);
+    startRequest(sessionId, state, state.requestedForceGeneration);
+    return result;
   };
 
   const forget = (sessionId: string) => {
@@ -167,7 +197,7 @@ export function createSessionMessageSyncCoordinator(
     }
   };
 
-  return { sync, syncIfStale, noteReason, forget, clear };
+  return { sync, restart, syncIfStale, noteReason, forget, clear };
 }
 
 function resolveProviderLimitPollIntervalMs(baseIntervalMs: number, isProviderWorking: boolean) {

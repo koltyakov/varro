@@ -3357,6 +3357,7 @@ describe('useOpenCode session state flows', () => {
         expect(clientMocks.sessionMessages).toHaveBeenCalledWith('child-1', {
           limit: 200,
           directory: '/repo',
+          signal: expect.any(AbortSignal),
         })
       );
       flushSolid();

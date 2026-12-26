@@ -38,6 +38,8 @@ type SessionStatusDependencies = {
   shouldResyncSessionAfterIdle(sessionId: string): boolean;
   syncSession(sessionId: string): Promise<void>;
   syncSessionMessages(sessionId: string): Promise<void>;
+  /** Replaces a message load that may be stuck instead of waiting behind it. */
+  restartSessionMessages(sessionId: string): Promise<void>;
   syncBusySessionMessages?(sessionId: string): Promise<void>;
   loadSessionStatuses(): Promise<Record<string, SessionStatus>>;
   loadSessionStatusSnapshot?(): Promise<SessionStatusSnapshot>;
@@ -225,7 +227,9 @@ export class SessionStatusOperations {
         setSessionStatuses: sessionStore.setSessionStatuses,
         shouldResyncSessionAfterIdle: this.deps.shouldResyncSessionAfterIdle,
         syncSession: this.deps.syncSession,
-        syncSessionMessages: this.deps.syncSessionMessages,
+        syncSessionMessages: signal
+          ? this.deps.restartSessionMessages
+          : this.deps.syncSessionMessages,
         syncBusySessionMessages: this.deps.syncBusySessionMessages,
         startLoading: uiStore.startLoading,
         loadingStartedAt: uiStore.loadingStartedAt,
@@ -448,9 +452,11 @@ export async function recheckSessionStatusWithDependencies(
     const status = incomingStatus;
     if (!status || status.type === 'idle') {
       deps.clearPendingAbort(sessionId);
-      const syncs: Array<PromiseSettledResult<void>> = [
-        await settleVoid(deps.syncSession(sessionId)),
-      ];
+      const syncs: Array<PromiseSettledResult<void>> = [];
+      const metadata = settleVoid(deps.syncSession(sessionId));
+      // The metadata cannot show how the turn ended, so a separate check does not wait for it.
+      if (deps.answerBeforeMessages) void metadata.then((sync) => logRejectedSyncs(deps, [sync]));
+      else syncs.push(await metadata);
       const shouldSyncMessages = deps.shouldResyncSessionAfterIdle(sessionId);
       if (shouldSyncMessages) {
         const result = await settleVoid(deps.syncSessionMessages(sessionId));

@@ -657,7 +657,7 @@ describe('session effect helpers', () => {
 
       expect(recheckSessionStatus).toHaveBeenCalledTimes(4);
       expect(loadMessages).toHaveBeenCalledTimes(1);
-      expect(loadMessages).toHaveBeenCalledWith('session-1', []);
+      expect(loadMessages).toHaveBeenCalledWith('session-1', [], expect.any(AbortSignal));
     } finally {
       dispose();
       vi.useRealTimers();
@@ -670,16 +670,21 @@ describe('session effect helpers', () => {
 
     messageSync.noteReason('session-1', 'event sequence gap');
     await messageSync.sync('session-1', 'visibility');
-    expect(loadMessages).toHaveBeenLastCalledWith('session-1', [
-      'event sequence gap',
-      'visibility',
-    ]);
+    expect(loadMessages).toHaveBeenLastCalledWith(
+      'session-1',
+      ['event sequence gap', 'visibility'],
+      expect.any(AbortSignal)
+    );
 
     // A fresh poll is skipped, so its reason must not attach to a later request.
     await messageSync.syncIfStale('session-1', 'busy status poll');
     expect(loadMessages).toHaveBeenCalledTimes(1);
     await messageSync.sync('session-1', 'session error');
-    expect(loadMessages).toHaveBeenLastCalledWith('session-1', ['session error']);
+    expect(loadMessages).toHaveBeenLastCalledWith(
+      'session-1',
+      ['session error'],
+      expect.any(AbortSignal)
+    );
   });
 
   it('does not mark an unapplied message response as fresh', async () => {
@@ -755,6 +760,52 @@ describe('session effect helpers', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('replaces a stuck message load and settles its callers with the new one', async () => {
+    let failStuck!: (cause: Error) => void;
+    const stuck = new Promise<void>((_resolve, reject) => {
+      failStuck = reject;
+    });
+    const fresh = deferred<void>();
+    const signals: AbortSignal[] = [];
+    const messageSync = createSessionMessageSyncCoordinator((_id, _reasons, signal) => {
+      signals.push(signal);
+      return signals.length === 1 ? stuck : fresh.promise;
+    });
+    const settled: string[] = [];
+    const poll = messageSync.syncIfStale('session-1').then(() => settled.push('poll'));
+    const queued = messageSync.sync('session-1').then(() => settled.push('queued'));
+    await Promise.resolve();
+
+    const restarted = messageSync.restart('session-1').then(() => settled.push('restarted'));
+    await Promise.resolve();
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+
+    // The replaced load must neither settle nor fail anyone.
+    failStuck(new Error('Replaced'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toEqual([]);
+
+    fresh.resolve();
+    await Promise.all([poll, queued, restarted]);
+    expect(signals).toHaveLength(2);
+  });
+
+  it('keeps one open message load per session however often it is restarted', async () => {
+    const signals: AbortSignal[] = [];
+    const messageSync = createSessionMessageSyncCoordinator((_id, _reasons, signal) => {
+      signals.push(signal);
+      return new Promise<void>(() => {});
+    });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      void messageSync.restart('session-1');
+      await Promise.resolve();
+      expect(signals.filter((signal) => !signal.aborted)).toHaveLength(1);
+    }
+    void messageSync.restart('session-2');
+    await Promise.resolve();
+    expect(signals.filter((signal) => !signal.aborted)).toHaveLength(2);
   });
 
   it('runs one trailing refresh for forced callers arriving during an active forced sync', async () => {

@@ -11,6 +11,7 @@ import {
 } from '../lib/state';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../lib/stores/session-store';
 import type { MessageEntry, SessionStatus } from '../types';
+import { createSessionMessageSyncCoordinator } from './session/session-effects';
 import { SessionStatusOperations } from './session/session-status';
 
 type Dependencies = ConstructorParameters<typeof SessionStatusOperations>[0];
@@ -78,6 +79,7 @@ function operations(overrides: Partial<Dependencies>) {
     shouldResyncSessionAfterIdle: () => true,
     syncSession: async () => {},
     syncSessionMessages: async () => {},
+    restartSessionMessages: overrides.syncSessionMessages ?? (async () => {}),
     loadSessionStatuses: async () => ({}),
     loadFreshSessionStatusSnapshot: () => snapshot({}),
     loadSeparateSessionStatusSnapshot: () => snapshot({}),
@@ -189,5 +191,26 @@ describe('session status checks', () => {
     flushSolid();
     expect(state.sessionStatus[ID]?.type).toBe('idle');
     expect(isLoading()).toBe(false);
+  });
+
+  it('settles a finished turn while an older message load and the metadata are stuck', async () => {
+    const signals: AbortSignal[] = [];
+    const messageSync = createSessionMessageSyncCoordinator((_id, _reasons, signal) => {
+      signals.push(signal);
+      if (signals.length === 1) return new Promise<void>(() => {});
+      setMessages(turn(Date.now()));
+      return Promise.resolve();
+    });
+    void messageSync.sync(ID);
+    const { recheckSessionStatus } = operations({
+      syncSession: () => new Promise<void>(() => {}),
+      syncSessionMessages: (id) => messageSync.sync(id),
+      restartSessionMessages: (id) => messageSync.restart(id),
+    });
+    const check = recheckSessionStatus(ID, { signal: new AbortController().signal });
+    await expect(check).resolves.toEqual({ state: 'idle' });
+    flushSolid();
+    expect(isLoading()).toBe(false);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
   });
 });

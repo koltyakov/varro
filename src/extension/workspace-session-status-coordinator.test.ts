@@ -26,6 +26,29 @@ describe('WorkspaceSessionStatusCoordinator', () => {
     expect(load).toHaveBeenCalledOnce();
   });
 
+  it('sends another status read when the shared one is slow', async () => {
+    vi.useFakeTimers();
+    try {
+      const coordinator = new WorkspaceSessionStatusCoordinator();
+      const stuck = deferred<object>();
+      const load = vi
+        .fn<() => Promise<object>>()
+        .mockReturnValueOnce(stuck.promise)
+        .mockResolvedValue({ session: { type: 'idle' } });
+      const first = coordinator.requestStatus('/repo', load);
+      const joined = coordinator.requestStatus('/repo', load);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(coordinator.requestStatus('/repo', load)).resolves.toEqual({
+        session: { type: 'idle' },
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+      stuck.resolve({ session: { type: 'busy' } });
+      await expect(Promise.all([first, joined])).resolves.toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shares a raw catalog and deduplicates forced refreshes', async () => {
     const coordinator = new WorkspaceSessionStatusCoordinator();
     const initialLoad = vi.fn(async () => [{ id: 'session-1', directory: '/repo' }]);

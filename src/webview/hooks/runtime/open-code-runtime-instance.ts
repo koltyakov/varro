@@ -889,13 +889,14 @@ export function describeUnfinishedReplySync(
 
 async function fetchSessionMessages(
   sessionId: string,
-  options?: { isCurrent?: () => boolean; directory?: string }
+  options?: { isCurrent?: () => boolean; directory?: string; signal?: AbortSignal }
 ): Promise<MessageEntry[]> {
   const requestRevision = getSessionMessageWindowRevision(sessionId);
   const requestMutationRevision = getSessionMessageSnapshotMutationRevision(sessionId);
   const incoming = await client.session.messages(sessionId, {
     limit: MESSAGE_HISTORY_WINDOW,
     directory: options?.directory ?? getSessionDirectory(sessionId),
+    signal: options?.signal,
   });
   const activeMessages = appStore.state.messages.filter(
     (entry) => entry.info.sessionID === sessionId
@@ -1132,10 +1133,11 @@ async function loadSessionWithMessages(
 
 async function loadSessionMessagesAllowingEmpty(
   sessionId: string,
-  isCurrent: () => boolean = () => true
+  isCurrent: () => boolean = () => true,
+  signal?: AbortSignal
 ): Promise<MessageEntry[]> {
   try {
-    return await fetchSessionMessages(sessionId, { isCurrent });
+    return await fetchSessionMessages(sessionId, { isCurrent, signal });
   } catch (err) {
     if (isEmptyHistoryError(err)) return [];
     throw err;
@@ -1415,9 +1417,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   let missedTranscript: MissedTranscript | null = null;
   // Diagnostics only: why the running message-history request for each session was made.
   const activeMessageSyncReasons = new Map<string, readonly string[]>();
-  const sessionMessageSyncCoordinator = createSessionMessageSyncCoordinator((sessionId, reasons) =>
-    runSessionMessageSync(sessionId, reasons)
-  );
+  const sessionMessageSyncCoordinator = createSessionMessageSyncCoordinator(runSessionMessageSync);
   const [documentVisible, setDocumentVisible] = createSignal(
     document.visibilityState === 'visible'
   );
@@ -1471,6 +1471,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     shouldResyncSessionAfterIdle: (sessionId) => appStore.state.activeSessionId === sessionId,
     syncSession: (sessionId) => syncSession(sessionId),
     syncSessionMessages: (sessionId) => syncSessionMessages(sessionId, 'idle status recheck'),
+    restartSessionMessages: (sessionId) =>
+      sessionMessageSyncCoordinator.restart(sessionId, 'idle status recheck'),
     syncBusySessionMessages: (sessionId) =>
       syncPolledSessionMessages(sessionId, 'busy status recheck'),
     loadSessionStatuses: loadSessionStatusesFromSnapshot,
@@ -3330,11 +3332,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         );
       },
       loadingStartedAt: uiStore.loadingStartedAt,
-      loadSessionMessages: (sessionId, isCurrentSync = () => true) => {
+      loadSessionMessages: (sessionId, isCurrentSync = () => true, signal) => {
         const generation = workspaceGeneration;
         return loadSessionMessagesAllowingEmpty(
           sessionId,
-          () => generation === workspaceGeneration && isCurrentSync()
+          () => generation === workspaceGeneration && isCurrentSync(),
+          signal
         );
       },
       setSessionMessagesIncremental: (sessionId, messages, options) => {
@@ -3803,14 +3806,15 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
   async function runSessionMessageSync(
     sessionId: string,
-    reasons: readonly string[]
+    reasons: readonly string[],
+    signal?: AbortSignal
   ): Promise<boolean> {
     activeMessageSyncReasons.set(sessionId, reasons);
     const missed = missedTranscript?.sessionId === sessionId ? missedTranscript : null;
     let applied: boolean;
     try {
       applied = await messageSyncGenerations.run(sessionId, (token) =>
-        sessionSyncOperations.syncSessionMessages(sessionId, token)
+        sessionSyncOperations.syncSessionMessages(sessionId, token, signal)
       );
     } catch (err) {
       if (missed) retryFailedMissedTranscript(missed);

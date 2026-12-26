@@ -9,9 +9,14 @@ type WorkspaceStatusCatalog = {
 };
 
 const STATUS_CATALOG_MAX_AGE_MS = 5_000;
+/** An older status read may be stuck, so a new caller sends its own. */
+const STATUS_JOIN_MAX_AGE_MS = 1_000;
 
 export class WorkspaceSessionStatusCoordinator {
-  private readonly statusRequests = new Map<string, Promise<unknown>>();
+  private readonly statusRequests = new Map<
+    string,
+    { startedAt: number; promise: Promise<unknown> }
+  >();
   private readonly catalogRequests = new Map<string, Promise<WorkspaceStatusCatalog>>();
   private readonly catalogs = new Map<string, WorkspaceStatusCatalog>();
 
@@ -21,16 +26,15 @@ export class WorkspaceSessionStatusCoordinator {
     signal?: AbortSignal
   ): Promise<unknown> {
     let request = this.statusRequests.get(workspaceIdentity);
-    if (!request) {
-      const currentRequest = Promise.resolve().then(load);
+    if (!request || Date.now() - request.startedAt >= STATUS_JOIN_MAX_AGE_MS) {
+      const currentRequest = { startedAt: Date.now(), promise: Promise.resolve().then(load) };
       request = currentRequest;
       this.statusRequests.set(workspaceIdentity, currentRequest);
-      void currentRequest.then(
-        () => this.deleteCurrent(this.statusRequests, workspaceIdentity, currentRequest),
-        () => this.deleteCurrent(this.statusRequests, workspaceIdentity, currentRequest)
-      );
+      const forget = () =>
+        this.deleteCurrent(this.statusRequests, workspaceIdentity, currentRequest);
+      void currentRequest.promise.then(forget, forget);
     }
-    return raceAgainstAbort(request, signal);
+    return raceAgainstAbort(request.promise, signal);
   }
 
   requestCatalog(
@@ -83,7 +87,7 @@ export class WorkspaceSessionStatusCoordinator {
     this.catalogRequests.clear();
   }
 
-  private deleteCurrent<T>(requests: Map<string, Promise<T>>, key: string, request: Promise<T>) {
+  private deleteCurrent<T>(requests: Map<string, T>, key: string, request: T) {
     if (requests.get(key) === request) requests.delete(key);
   }
 }

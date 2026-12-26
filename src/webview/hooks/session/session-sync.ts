@@ -32,14 +32,19 @@ export class SessionSyncOperations {
     );
   };
 
-  readonly syncSessionMessages = async (sessionId: string, generation: number) => {
+  readonly syncSessionMessages = async (
+    sessionId: string,
+    generation: number,
+    signal?: AbortSignal
+  ) => {
     await syncSessionMessagesWithDependencies(
       this.deps,
       {
         next: () => generation,
         isCurrent: this.generations.isCurrentSync,
       },
-      sessionId
+      sessionId,
+      signal
     );
   };
 
