@@ -569,6 +569,88 @@ for (const width of [480, 1280]) {
   }
 }
 
+for (const source of ['follow-up', 'typed prompt'] as const) {
+  test(`keeps Worked still when a ${source} moves it into the answer row`, async ({ page }) => {
+    await page.setViewportSize({ width: 486, height: 850 });
+    const messages = history();
+    messages.at(-1)!.info = assistant('answer', 'prompt');
+    // Fractional line heights give the answer row a whole-pixel correction spacer.
+    await page.addInitScript(() => {
+      // SAFETY: Only the isolated harness reads these initial state overrides.
+      (window as Window & { varroInitialStateOverrides?: unknown }).varroInitialStateOverrides = {
+        chatFontSize: 13.5,
+      };
+    });
+    await installPlaybackCapture(page, {
+      session: {
+        id: sessionId,
+        projectID: 'test',
+        directory: '/workspace',
+        title: 'Follow-ups',
+        version: '1',
+        time: { created, updated: created },
+      },
+      initialMessages: messages,
+      followups:
+        source === 'follow-up' ? { cached: openingSuggestions, cacheDelayMs: 0 } : undefined,
+    });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+    const action = page.getByRole('button', { name: 'Inspect parser failures', exact: true });
+    const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
+    if (source === 'follow-up') await expect(action).toBeVisible();
+    else await composer.fill('Add focused coverage');
+    await expect(page.locator('.trailing-assistant-summary-row')).toBeVisible();
+    const correction = await page
+      .locator('[data-msg-id="answer"]')
+      .evaluate((row) => parseFloat(getComputedStyle(row, '::after').flexBasis));
+    expect(correction).toBeGreaterThan(0.1);
+    await page.evaluate(() => {
+      const samples: { owner: string; offset: number; count: number }[] = [];
+      const root = document.documentElement;
+      const sample = () => {
+        const summaries = document.querySelectorAll(
+          '.assistant-dialog-summary[data-prompt-msg-id="prompt"]'
+        );
+        const summary = summaries[0];
+        const text = document.querySelector('[data-msg-id="answer"] .rendered-markdown');
+        samples.push({
+          owner: summary?.closest('.trailing-assistant-summary-row') ? 'trailing' : 'row',
+          // The answer may scroll. Worked must keep its distance from it.
+          offset:
+            summary && text
+              ? summary.getBoundingClientRect().top - text.getBoundingClientRect().bottom
+              : NaN,
+          count: summaries.length,
+        });
+        if (samples.filter((frame) => frame.owner === 'row').length < 20)
+          requestAnimationFrame(sample);
+        else root.dataset.workedSamples = JSON.stringify(samples);
+        if (samples.length === 3) root.dataset.workedBaseline = 'true';
+      };
+      requestAnimationFrame(sample);
+    });
+    // A typed prompt publishes synchronously, so sample the settled layout before sending.
+    await expect(page.locator('html')).toHaveAttribute('data-worked-baseline', 'true');
+    if (source === 'follow-up') {
+      await action.click();
+      await expect(page.locator('.followup-action')).toBeVisible();
+    } else {
+      await composer.press('Enter');
+      await expect(
+        page.locator('.user-message-text').getByText('Add focused coverage', { exact: true })
+      ).toBeVisible();
+    }
+    await expect(page.locator('html')).toHaveAttribute('data-worked-samples', /./);
+    const samples: { owner: string; offset: number | null; count: number }[] = JSON.parse(
+      (await page.locator('html').getAttribute('data-worked-samples'))!
+    );
+    expect(new Set(samples.map((sample) => sample.owner))).toEqual(new Set(['trailing', 'row']));
+    expect(samples.every((sample) => sample.count === 1 && sample.offset !== null)).toBe(true);
+    const offsets = samples.map((sample) => sample.offset!);
+    expect(Math.max(...offsets) - Math.min(...offsets)).toBeLessThanOrEqual(0.02);
+  });
+}
+
 for (const width of [480, 1280]) {
   for (const position of ['followed', 'detached', 'near-bottom']) {
     const detached = position !== 'followed';

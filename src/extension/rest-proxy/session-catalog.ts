@@ -233,9 +233,21 @@ export class SessionCatalog {
   private readonly worktreeLabelProjects = new Set<string>();
   private readonly worktreeRefreshAttempts = new Map<string, number>();
 
+  /** Direct grants, kept until a complete list that started after them covers their root. */
+  private readonly grantedSessions = new Map<
+    string,
+    AuthorizedSessionDirectory & { readOrder: number }
+  >();
+
   private authorizedSessionCatalogs = new Map<
     string,
-    { rootIdentity: string; sessions: Map<string, AuthorizedSessionDirectory> }
+    {
+      rootIdentity: string;
+      /** The newest read applied, and the newest complete one. */
+      readOrder: number;
+      completeReadOrder: number;
+      sessions: Map<string, AuthorizedSessionDirectory>;
+    }
   >();
 
   private sessionWorkspaceScopes = new Map<string, SessionWorkspaceScope>();
@@ -350,6 +362,7 @@ export class SessionCatalog {
     }
     this.projectGitWorktrees.clear();
     this.authorizedSessionCatalogs.clear();
+    this.grantedSessions.clear();
     this.hasSessionDirectorySnapshot = false;
   }
 
@@ -386,7 +399,7 @@ export class SessionCatalog {
       if (mode !== 'descendants' || getRelativePathWithinWorkspace(directory, root) === null) {
         continue;
       }
-      this.authorizedSessionDirectories.set(sessionID, { directory, catalogRoot: root });
+      this.grantSession(sessionID, directory, root);
       return true;
     }
     return false;
@@ -436,8 +449,12 @@ export class SessionCatalog {
 
   /** Records the caller-verified directory of a newly created session. */
   rememberAuthorizedSessionDirectory(sessionID: string, directory: string, catalogRoot: string) {
-    if (isSafePersistedSessionId(sessionID))
-      this.authorizedSessionDirectories.set(sessionID, { directory, catalogRoot });
+    if (isSafePersistedSessionId(sessionID)) this.grantSession(sessionID, directory, catalogRoot);
+  }
+
+  private grantSession(sessionID: string, directory: string, catalogRoot: string) {
+    this.authorizedSessionDirectories.set(sessionID, { directory, catalogRoot });
+    this.grantedSessions.set(sessionID, { directory, catalogRoot, readOrder: nextReadOrder() });
   }
 
   /**
@@ -856,10 +873,7 @@ export class SessionCatalog {
       : undefined;
     if (!hasDirectoryDrift && matchingDescendantScope && directory && sessionIDs.length > 0) {
       for (const sessionID of sessionIDs) {
-        this.authorizedSessionDirectories.set(sessionID, {
-          directory,
-          catalogRoot: matchingDescendantScope.root,
-        });
+        this.grantSession(sessionID, directory, matchingDescendantScope.root);
       }
       return true;
     }
@@ -1043,7 +1057,8 @@ export class SessionCatalog {
           result.root,
           result.scope,
           result.sessions,
-          result.catalogComplete
+          result.catalogComplete,
+          readOrder
         );
       }
       const hasUnavailableRoot = unavailableDirectories.length > 0;
@@ -1483,7 +1498,14 @@ export class SessionCatalog {
       readOrder: sharedCatalog.readOrder,
       sessions,
     };
-    if (current) this.rememberAuthorizedSessionCatalog(root, scope, sessions, catalog.complete);
+    if (current)
+      this.rememberAuthorizedSessionCatalog(
+        root,
+        scope,
+        sessions,
+        catalog.complete,
+        catalog.readOrder
+      );
     return catalog;
   }
 
@@ -1988,7 +2010,8 @@ export class SessionCatalog {
       }
       signal.throwIfAborted();
       this.assertSessionCatalogGeneration(generation);
-      this.rememberAuthorizedSessionCatalog(scope.root, scope, page, false);
+      if (page.length > 0)
+        this.rememberAuthorizedSessionCatalog(scope.root, scope, page, false, pageReadOrder);
       const items = page.map((session) => {
         const projected = this.projectWorkspaceCatalogSession(session);
         return worktrees && session.projectID === project.id
@@ -2144,7 +2167,8 @@ export class SessionCatalog {
     root: string,
     scope: ResolvedSessionCatalogScope,
     sessions: WorkspaceSession[],
-    complete: boolean
+    complete: boolean,
+    readOrder: number
   ) {
     const identity = this.getSessionCatalogIdentity(root, scope);
     const rootIdentity = normalizeWorkspaceIdentity(root);
@@ -2155,14 +2179,32 @@ export class SessionCatalog {
       }
     }
     const previous = this.authorizedSessionCatalogs.get(identity);
-    const authorized = complete ? new Map() : new Map(previous?.sessions);
+    const newestOrder = previous?.readOrder ?? 0;
+    const completeOrder = previous?.completeReadOrder ?? 0;
+    // A replaced read can finish late, without the sessions created since it started.
+    if (complete && readOrder < completeOrder) return;
+    const late = readOrder < newestOrder;
+    const authorized = complete && !late ? new Map() : new Map(previous?.sessions);
     for (const session of sessions) {
+      if (late && authorized.has(session.id)) continue;
       authorized.set(session.id, { directory: session.directory, catalogRoot: root });
     }
     this.authorizedSessionCatalogs.set(identity, {
       rootIdentity,
+      readOrder: Math.max(readOrder, newestOrder),
+      completeReadOrder: complete ? readOrder : completeOrder,
       sessions: authorized,
     });
+    if (complete) {
+      for (const [sessionID, grant] of this.grantedSessions) {
+        if (
+          grant.readOrder < readOrder &&
+          normalizeWorkspaceIdentity(grant.catalogRoot) === rootIdentity
+        ) {
+          this.grantedSessions.delete(sessionID);
+        }
+      }
+    }
     // Overlapping catalogs, such as two roots of one project, resolve to the earlier open root
     // regardless of load order, so every view agrees on a session's catalog root.
     const rootOrder = this.getOpenWorkspaceRoots().map((openRoot) =>
@@ -2172,12 +2214,14 @@ export class SessionCatalog {
       const index = rootOrder.indexOf(catalogRootIdentity);
       return index < 0 ? rootOrder.length : index;
     };
-    this.authorizedSessionDirectories = new Map(
-      [...this.authorizedSessionCatalogs.values()]
-        .toSorted((left, right) => rank(right.rootIdentity) - rank(left.rootIdentity))
-        .flatMap((catalog) => [...catalog.sessions.entries()])
-        .concat([...this.authorizedTransferredSessions.entries()])
+    const catalogs = [...this.authorizedSessionCatalogs.values()].toSorted(
+      (left, right) => rank(right.rootIdentity) - rank(left.rootIdentity)
     );
+    this.authorizedSessionDirectories = new Map([
+      ...this.grantedSessions,
+      ...catalogs.flatMap((catalog) => [...catalog.sessions]),
+      ...this.authorizedTransferredSessions,
+    ]);
   }
 
   private projectWorkspaceCatalogSession<T extends WorkspaceSession>(session: T): T {

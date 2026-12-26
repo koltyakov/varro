@@ -77,6 +77,31 @@ describe('WorkspaceSessionStatusCoordinator', () => {
     expect(refresh).toHaveBeenCalledOnce();
   });
 
+  it('replaces a session list read that is stuck, and keeps its late answer out of the cache', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const coordinator = new WorkspaceSessionStatusCoordinator();
+      const stuck = deferred<object[]>();
+      const load = vi
+        .fn<() => Promise<object[]>>()
+        .mockReturnValueOnce(stuck.promise)
+        .mockResolvedValue([{ id: 'new' }]);
+      const first = coordinator.requestCatalog('/repo', load);
+      now.mockReturnValue(5_999);
+      const joined = coordinator.requestCatalog('/repo', load, { force: true });
+      now.mockReturnValue(6_000);
+      const fresh = await coordinator.requestCatalog('/repo', load);
+      expect(load).toHaveBeenCalledTimes(2);
+      stuck.resolve([{ id: 'old' }]);
+      const [left, right] = await Promise.all([first, joined]);
+      expect(right).toBe(left);
+      expect(fresh.readOrder).toBeGreaterThan(left.readOrder);
+      expect(await coordinator.requestCatalog('/repo', load)).toBe(fresh);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('expires catalogs without extending their lifetime on cache hits', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     try {

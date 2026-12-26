@@ -1428,6 +1428,14 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .assistant-activity-
   margin-top: 6px;
 }
 
+/* The trailing slot paints Worked below the answer row's whole-pixel correction spacer.
+   Keep the spacer above it here too, or it jumps up by that fraction when a send moves it. */
+.interactive-item-container[data-msg-id]
+  > .assistant-dialog-summary:not(.message-compaction-divider),
+.interactive-item-container[data-msg-id] > .model-change-after-summary {
+  order: 1;
+}
+
 /* An empty continuation can own just the turn summary after a rejected tool.
    The preceding response already supplies the full 6px summary gap. */
 .interactive-item-container.interactive-response-follows-response:has(

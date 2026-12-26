@@ -17,7 +17,10 @@ export class WorkspaceSessionStatusCoordinator {
     string,
     { startedAt: number; promise: Promise<unknown> }
   >();
-  private readonly catalogRequests = new Map<string, Promise<WorkspaceStatusCatalog>>();
+  private readonly catalogRequests = new Map<
+    string,
+    { startedAt: number; promise: Promise<WorkspaceStatusCatalog> }
+  >();
   private readonly catalogs = new Map<string, WorkspaceStatusCatalog>();
 
   requestStatus(
@@ -43,6 +46,8 @@ export class WorkspaceSessionStatusCoordinator {
     options?: { force?: boolean; signal?: AbortSignal }
   ): Promise<WorkspaceStatusCatalog> {
     let request = this.catalogRequests.get(workspaceIdentity);
+    // Joining a read older than a cached catalog may be would wait on one that is probably stuck.
+    if (request && Date.now() - request.startedAt >= STATUS_CATALOG_MAX_AGE_MS) request = undefined;
     if (!request && !options?.force) {
       const cached = this.catalogs.get(workspaceIdentity);
       if (cached && Date.now() - cached.loadedAt < STATUS_CATALOG_MAX_AGE_MS) {
@@ -52,7 +57,7 @@ export class WorkspaceSessionStatusCoordinator {
 
     if (!request) {
       const readOrder = nextReadOrder();
-      const currentRequest = Promise.resolve()
+      const promise = Promise.resolve()
         .then(load)
         .then((value) => {
           if (!Array.isArray(value)) throw new Error('Malformed session list response');
@@ -63,14 +68,14 @@ export class WorkspaceSessionStatusCoordinator {
           }
           return catalog;
         });
+      const currentRequest = { startedAt: Date.now(), promise };
       request = currentRequest;
       this.catalogRequests.set(workspaceIdentity, currentRequest);
-      void currentRequest.then(
-        () => this.deleteCurrent(this.catalogRequests, workspaceIdentity, currentRequest),
-        () => this.deleteCurrent(this.catalogRequests, workspaceIdentity, currentRequest)
-      );
+      const forget = () =>
+        this.deleteCurrent(this.catalogRequests, workspaceIdentity, currentRequest);
+      void promise.then(forget, forget);
     }
-    return raceAgainstAbort(request, options?.signal);
+    return raceAgainstAbort(request.promise, options?.signal);
   }
 
   clearCatalogsOutside(workspaceIdentities: ReadonlySet<string>) {

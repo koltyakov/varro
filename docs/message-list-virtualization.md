@@ -1130,6 +1130,8 @@ Direct input acquires ownership only when it can affect the transcript:
 - Starting the next turn moves the previous Worked summary from the shared trailing slot into its
   assistant row. Its painted top must remain fixed across that ownership handoff; row-local spacing
   must match the spacing previously supplied by the assistant row boundary.
+  The row's whole-pixel correction spacer stays between the answer and Worked in both places. Behind
+  Worked, it let the summary jump up by the corrected fraction. `followups.spec.ts` checks every frame.
 - While inline editing is active, the edited row top may not move above the sticky message-jump inset.
   Clamp native and wheel movement at that boundary and settle for bounded frames. Editing never
   re-enables bottom follow.

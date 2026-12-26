@@ -869,6 +869,50 @@ describe('transferred session authorization', () => {
     expect(proxy.isSessionCatalogEventAuthorized('created', created.directory)).toBe(true);
   });
 
+  it('keeps a session created in a worktree authorized when an older session list arrives late', async () => {
+    const created = { id: 'created', projectID: 'project-1', directory: '/worktrees/feature' };
+    let lists = 0;
+    let finishOld!: (rows: object[]) => void;
+    const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async (method, path) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/project/current')
+        return { id: 'project-1', worktree: '/repo', vcs: 'git' };
+      if (url.pathname === '/experimental/worktree')
+        return [{ directory: created.directory, strategy: 'git' }];
+      if (url.pathname === '/session/status') return {};
+      if (method === 'POST') return created;
+      lists += 1;
+      if (lists > 1) return [];
+      return new Promise<object[]>((resolve) => {
+        finishOld = resolve;
+      });
+    });
+    const { proxy, callbacks } = createProxy({
+      getSessionHistoryScope: () => 'project',
+      server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
+    });
+    vi.mocked(callbacks.contextProvider.getOpenWorkspaceRoot).mockImplementation((path) =>
+      path === '/repo' ? '/repo' : null
+    );
+    const isAuthorized = () =>
+      proxy.isSessionCatalogInventoryAuthorized(created.id, created.directory);
+
+    const slow = proxy.handleRequest(makePayload(9063, 'GET', '/session/status'));
+    await vi.waitFor(() => expect(lists).toBe(1));
+    await proxy.handleRequest(
+      makePayload(9064, 'POST', `/session?directory=${encodeURIComponent(created.directory)}`, {})
+    );
+    expect(isAuthorized()).toBe(true);
+    finishOld([]);
+    await slow;
+    expect(isAuthorized()).toBe(true);
+
+    // A complete list that started after the creation is authoritative again.
+    await proxy.handleRequest(makePayload(9065, 'GET', '/session/status'));
+    expect(lists).toBe(2);
+    expect(isAuthorized()).toBe(false);
+  });
+
   it('rejects session creation in an unverified worktree directory', async () => {
     const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async (_method, path) => {
       const url = new URL(path, 'http://localhost');

@@ -834,6 +834,87 @@ describe('RestProxy session-catalog', () => {
     }
   });
 
+  it('answers a retried status check while an older session list read is stuck', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      let lists = 0;
+      const serverRequest = vi.fn((_method: string, path: string) => {
+        if (path === '/session?limit=1000000') {
+          lists += 1;
+          if (lists === 1) return new Promise(() => {});
+          return Promise.resolve([{ id: 'session-1', directory: '/repo' }]);
+        }
+        if (path === '/session/status') return Promise.resolve({ 'session-1': { type: 'busy' } });
+        return Promise.reject(new Error(`Unexpected path: ${path}`));
+      });
+      const { proxy, callbacks } = createProxy({ server: serverWith(serverRequest) });
+      void proxy.handleRequest(makePayload(326, 'GET', '/session/status'));
+      await vi.waitFor(() => expect(lists).toBe(1));
+      now.mockReturnValue(11_000);
+      void proxy.handleRequest(makePayload(327, 'GET', '/session/status'));
+      await vi.waitFor(() =>
+        expectLastApiResponse(callbacks, { id: 327, data: { 'session-1': { type: 'busy' } } })
+      );
+      expect(lists).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps a session authorized when an older session list arrives late', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      let lists = 0;
+      let finishOld!: (rows: object[]) => void;
+      const old = { id: 'session-1', directory: '/repo' };
+      const serverRequest = vi.fn((_method: string, path: string) => {
+        if (path !== '/session?limit=1000000') return Promise.resolve({});
+        lists += 1;
+        if (lists > 1) return Promise.resolve([old, { id: 'session-2', directory: '/repo' }]);
+        return new Promise<object[]>((resolve) => {
+          finishOld = resolve;
+        });
+      });
+      const { proxy } = createProxy({ server: serverWith(serverRequest) });
+      const slow = proxy.handleRequest(makePayload(328, 'GET', '/session/status'));
+      await vi.waitFor(() => expect(lists).toBe(1));
+      now.mockReturnValue(11_000);
+      await proxy.handleRequest(makePayload(329, 'GET', '/session/status'));
+      expect(proxy.getAuthorizedSessionOwningRoot('session-2')).toBe('/repo');
+      finishOld([old]);
+      await slow;
+      expect(proxy.getAuthorizedSessionOwningRoot('session-2')).toBe('/repo');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('merges an older complete session list into a newer partial page', async () => {
+    let finishOld!: (rows: object[]) => void;
+    const old = { id: 'session-1', directory: '/repo/sub' };
+    const recent = { id: 'session-2', directory: '/repo/sub' };
+    const serverRequest = vi.fn((_method: string, path: string) => {
+      if (path === '/session/status') return Promise.resolve({});
+      if (!path.includes('limit=1000000')) return Promise.resolve([recent, old]);
+      return new Promise<object[]>((resolve) => {
+        finishOld = resolve;
+      });
+    });
+    const { proxy } = createProxy({
+      server: serverWith(serverRequest),
+      getSessionHistoryScope: () => 'descendants',
+    });
+    const slow = proxy.handleRequest(makePayload(330, 'GET', '/session/status'));
+    await vi.waitFor(() => expect(finishOld).toBeDefined());
+    await proxy.handleRequest(makePayload(331, 'GET', '/session?limit=1&directory=%2Frepo'));
+    expect(proxy.isSessionCatalogInventoryAuthorized('session-2')).toBe(true);
+    expect(proxy.isSessionCatalogInventoryAuthorized('session-1')).toBe(false);
+    finishOld([old]);
+    await slow;
+    expect(proxy.isSessionCatalogInventoryAuthorized('session-2')).toBe(true);
+    expect(proxy.isSessionCatalogInventoryAuthorized('session-1')).toBe(true);
+  });
+
   it('refreshes a stale status catalog when a new session appears', async () => {
     let now = 1_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
@@ -1716,6 +1797,85 @@ describe('RestProxy session-catalog', () => {
     );
 
     expect(serverRequest).toHaveBeenCalledTimes(2);
+  });
+
+  // Diagnostic: records a known gap. A fix should start a new lookup, so the retry gets an answer.
+  it('currently holds a retried status check behind a stuck project lookup', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      let lookups = 0;
+      let failLookup!: (error: Error) => void;
+      const serverRequest = vi.fn((_method: string, path: string) => {
+        if (path === '/session/status') return Promise.resolve({ 'session-1': { type: 'busy' } });
+        if (path !== '/project/current')
+          return Promise.resolve([{ id: 'session-1', directory: '/repo', projectID: 'project-1' }]);
+        lookups += 1;
+        if (lookups > 1) return Promise.resolve({ id: 'project-1', worktree: '/repo', vcs: 'git' });
+        return new Promise<object>((_resolve, reject) => {
+          failLookup = reject;
+        });
+      });
+      const { proxy, callbacks } = createProxy({
+        getSessionHistoryScope: () => 'project',
+        server: serverWith(serverRequest),
+      });
+      const first = proxy.handleRequest(makePayload(22476, 'GET', '/session/status'));
+      await vi.waitFor(() => expect(lookups).toBe(1));
+      now.mockReturnValue(30_000);
+      const retry = proxy.handleRequest(makePayload(22477, 'GET', '/session/status'));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(serverRequest).toHaveBeenCalledOnce();
+      expect(callbacks.postApiResponse).not.toHaveBeenCalled();
+
+      failLookup(new Error('Request timed out'));
+      await Promise.all([first, retry]);
+      const error = 'Could not load session statuses from: /repo';
+      expectApiResponse(callbacks, { id: 22476, error });
+      expectApiResponse(callbacks, { id: 22477, error });
+
+      // The failed lookup is not cached, so the next check recovers.
+      await proxy.handleRequest(makePayload(22478, 'GET', '/session/status'));
+      expect(lookups).toBe(2);
+      expectLastApiResponse(callbacks, { id: 22478, data: { 'session-1': { type: 'busy' } } });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  // Diagnostic: records a known gap. A fix should leave the session unauthorized at the end.
+  it('currently restores revoked access when a project lookup outlives a scope change', async () => {
+    let scope: 'project' | 'directory' = 'project';
+    let finishLookup: ((project: object) => void) | undefined;
+    const serverRequest = vi.fn((_method: string, path: string) => {
+      if (path === '/session/status') return Promise.resolve({});
+      // Only a project-wide list includes other worktrees.
+      if (path === '/session?limit=1000000') return Promise.resolve([]);
+      if (path !== '/project/current')
+        return Promise.resolve([
+          { id: 'other-worktree', directory: '/worktrees/other', projectID: 'project-1' },
+        ]);
+      return new Promise<object>((resolve) => {
+        finishLookup = resolve;
+      });
+    });
+    const { proxy } = createProxy({
+      getSessionHistoryScope: () => scope,
+      server: serverWith(serverRequest),
+    });
+    const slow = proxy.handleRequest(makePayload(22479, 'GET', '/session/status'));
+    await vi.waitFor(() => expect(finishLookup).toBeDefined());
+    scope = 'directory';
+    proxy.invalidateSessionCatalog({ scopeChanged: true });
+    await proxy.handleRequest(makePayload(22480, 'GET', '/session/status'));
+    expect(proxy.isSessionCatalogInventoryAuthorized('other-worktree')).toBe(false);
+
+    finishLookup!({ id: 'project-1', worktree: '/repo', vcs: 'git' });
+    await slow;
+    expect(proxy.isSessionCatalogInventoryAuthorized('other-worktree')).toBe(true);
+
+    // The next check drops the project catalog again.
+    await proxy.handleRequest(makePayload(22481, 'GET', '/session/status'));
+    expect(proxy.isSessionCatalogInventoryAuthorized('other-worktree')).toBe(false);
   });
 
   it('scopes status catalogs and skips malformed rows', async () => {
