@@ -136,19 +136,17 @@ export function ImagePreviewOverlay(props: {
                 props.onClose();
               }}
             >
-              <Tooltip content="Close image preview">
-                <button
-                  type="button"
-                  class="chat-image-preview-close"
-                  aria-label="Close image preview"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    props.onClose();
-                  }}
-                >
-                  <CloseIcon />
-                </button>
-              </Tooltip>
+              <button
+                type="button"
+                class="chat-image-preview-close"
+                aria-label="Close image preview"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onClose();
+                }}
+              >
+                <CloseIcon />
+              </button>
               <div class="chat-image-preview-overlay-scroll">
                 <div class="chat-image-preview-overlay-inner">
                   <figure
