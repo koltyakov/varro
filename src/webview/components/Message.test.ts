@@ -545,8 +545,6 @@ describe('Message user prompt rendering', () => {
         }),
       ])
     );
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('navigator', { clipboard: { writeText } });
     const text = 'Check offline changes.\n\nOne\nTwo\nFinal instruction';
     mount(() =>
       Message({
@@ -566,12 +564,11 @@ describe('Message user prompt rendering', () => {
       directory: '/repo/varro-remote',
     });
     const toggle = card.querySelector<HTMLButtonElement>('[aria-expanded]')!;
+    expect(card.querySelector('.tool-copy-button')).toBeNull();
     toggle.click();
     flushSolid();
     expect(card.textContent).toContain('Final instruction');
-    card.querySelector<HTMLButtonElement>('.tool-copy-button')!.click();
-    flushSolid();
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+    expect(card.querySelector('.tool-copy-button')).toBeNull();
     toggle.click();
     flushSolid();
     expect(card.textContent).not.toContain('Final instruction');

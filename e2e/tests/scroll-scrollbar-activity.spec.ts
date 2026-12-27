@@ -259,6 +259,8 @@ test('fast thumb jumps through measured history limit mounts and restore oversca
   await page.goto('/e2e/harness/index.html?scenario=large-transcript');
   const list = page.locator('.interactive-list');
   await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  // The track can already be at the bottom while hydration still hides the scrollbar.
+  await expect(list).toBeVisible();
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   const thumb = await getThumb(list);
   await page.mouse.move(thumb.x, thumb.y);
@@ -385,6 +387,9 @@ test('a held thumb keeps its position when toggling diffs during an edit burst',
     const { updates, frames } = result;
     expect(updates).toHaveLength(15);
     expect(updates.at(-1)!.at - updates[0]!.at).toBeLessThan(1000);
+    expect(frames[0]!.previews).toBeGreaterThan(0);
+    expect(frames.some((frame) => frame.previews === 0)).toBe(true);
+    expect(frames.at(-1)!.previews).toBeGreaterThan(0);
     const moved = frames.filter(
       (frame) =>
         !frame.held ||
@@ -1030,13 +1035,14 @@ for (const completion of ['one tool groups', 'remaining tools complete'] as cons
     );
 
     const thumb = await getThumb(list);
-    // The agent keeps finishing tools while the user drags, as in the reported session.
-    await startToolChurn(page);
     await startScrollSampling(page);
     await page.mouse.move(thumb.x, thumb.y);
     await page.mouse.down();
-    // Let pointer ownership outlive the short input-intent window before activity changes.
-    await page.waitForTimeout(300);
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    // The first churn event arrives after 250 ms, beyond the 240 ms input-intent window.
+    // Let its tray mount before moving the thumb. Later completions continue during the drag.
+    await startToolChurn(page);
+    await expect(list.locator('[data-activity-part-id^="tool-churn-"]').first()).toBeVisible();
     await completeRunningTools(
       page,
       completion === 'one tool groups'
@@ -1069,7 +1075,10 @@ for (const completion of ['one tool groups', 'remaining tools complete'] as cons
     });
     // The drag moved the transcript downward, and no frame reversed that user-owned movement.
     expect(dragTop).toBeGreaterThan(thumb.top + 150);
-    expect.soft(largestReversal(held)).toBeLessThanOrEqual(2);
+    const positions = held.filter((top, index) => top !== held[index - 1]);
+    expect
+      .soft(largestReversal(held), `Held scroll positions: ${positions.join(', ')}`)
+      .toBeLessThanOrEqual(2);
     // A detached collapse must reserve lost range before native thumb mapping can observe it.
     expect
       .soft(Math.min(...heldFrames.map((frame) => frame.height)))

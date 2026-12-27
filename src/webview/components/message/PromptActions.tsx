@@ -4,10 +4,9 @@ import {
   setMessageBlockExpanded,
 } from '../../lib/tool-call-expansion-state';
 import { navArrowDownIcon, navArrowUpIcon } from '../../lib/ui-icons';
-import { CopyIconButton } from '../CopyIconButton';
 import { UiIcon } from '../UiIcon';
 
-export function PromptActions(props: { messageId: string; expanded: boolean; text: string }) {
+export function PromptActions(props: { messageId: string; expanded: boolean }) {
   return (
     <div class="prompt-actions">
       <button
@@ -25,7 +24,6 @@ export function PromptActions(props: { messageId: string; expanded: boolean; tex
           height={14}
         />
       </button>
-      <CopyIconButton text={props.text} label="full message" />
     </div>
   );
 }

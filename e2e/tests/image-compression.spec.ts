@@ -113,6 +113,8 @@ test('compresses a real pasted PNG, restores it and sends the smaller image', as
   await menu.getByRole('menuitem', { name: 'Restore original' }).click();
   await chip.hover();
   await expect(preview).toHaveAttribute('src', originalUrl!);
+  // The preview can decode before reanalysis enables the restored chip's context menu.
+  await expect(chip).toHaveClass(/image-size-warning/);
   await chip.click({ button: 'right' });
   await menu.getByRole('menuitem', { name: /^Smaller size/ }).click();
   await chip.hover();

@@ -713,16 +713,16 @@ test('finishing a thought above a long streaming answer keeps its painted positi
 });
 
 test('late reasoning completion keeps the answer at the wheel destination', async ({ page }) => {
-  const finishReasoning = await startAnswerBeforeReasoningEnds(
-    page,
-    'Diff reviewed. ' + 'The focused checks cover the boundary cases in this change. '.repeat(5),
-    430
-  );
+  const text =
+    'Diff reviewed.' + ' The focused checks cover the boundary cases in this change.'.repeat(5);
+  const finishReasoning = await startAnswerBeforeReasoningEnds(page, text, 430);
   const list = page.locator('.interactive-list');
   const previous = list.getByText('Checking.', { exact: true });
   const marker = list.locator('[data-msg-id="assistant-2"] .rendered-markdown p').filter({
     hasText: 'Diff reviewed.',
   });
+  // The answer is revealed gradually. Lines added after the wheel would leave it below the fold.
+  await expect(marker).toHaveText(text);
   await expect(marker).toBeInViewport();
   const gap = () => list.evaluate((l) => l.scrollHeight - l.clientHeight - l.scrollTop);
   await expect.poll(gap).toBeLessThanOrEqual(1);

@@ -1020,8 +1020,7 @@ input:focus-visible {
   text-overflow: ellipsis;
 }
 
-.session-sender-link:hover .session-sender-name,
-.prompt-actions button:hover {
+.session-sender-link:hover .session-sender-name {
   text-decoration: underline;
 }
 
@@ -1075,9 +1074,14 @@ input:focus-visible {
   overflow-x: auto;
 }
 
+.user-message-card:has(> .rendered-markdown > .prompt-actions),
+.cross-session-message:has(> .prompt-actions),
+.user-message-image-text-bubble:has(> .prompt-actions) {
+  padding-bottom: var(--space-3);
+}
+
 .prompt-actions {
   margin-top: 8px;
-  justify-content: space-between;
   /* Copying a whole chat must not pick up the labels. */
   user-select: none;
   font-family: var(--font-sans);
@@ -1087,6 +1091,11 @@ input:focus-visible {
 
 .prompt-actions button {
   color: var(--color-vscode-fg-muted);
+}
+
+.prompt-actions button:hover,
+.prompt-actions button:focus-visible {
+  color: var(--color-vscode-fg);
 }
 
 .user-message-card.user-message-card-wrapperless {

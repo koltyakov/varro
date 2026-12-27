@@ -145,8 +145,10 @@ test('an incoming prompt moves from the composer to one attributed read-only mes
   await expect(more).toBeVisible();
   await page.setViewportSize({ width: 1100, height: 780 });
   await expect(more).toHaveCount(0);
+  await expect(card.last()).toHaveCSS('padding-bottom', '12px');
   await page.setViewportSize({ width: 402, height: 780 });
   await expect(more).toBeVisible();
+  await expect(card.last()).toHaveCSS('padding-bottom', '6px');
   await replay({ type: 'session.deleted', properties: { info: sender } });
   await expect(card.locator('.session-sender-link')).toHaveCount(0);
   await expect(card.last()).toContainText('varro-remote · Deleted session');

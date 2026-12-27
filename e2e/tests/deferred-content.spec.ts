@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
-import type { WebviewMessage } from '../../src/shared/protocol';
+import type { ServerEvent, WebviewMessage } from '../../src/shared/protocol';
 import { sampleMessageTopAcrossFrames } from './helpers';
 
 type DeferredImageWindow = {
   __sendToExtension?: Window['__sendToExtension'];
   deferredImageRequests?: Array<{ id: number; path: string }>;
+  __varroE2E?: { replayServerEvent: (event: ServerEvent) => void };
 };
 
 for (const [width, height] of [
@@ -43,7 +44,7 @@ for (const [width, height] of [
       const info = {
         id: 'deferred-image',
         sessionID,
-        role: 'user',
+        role: 'user' as const,
         time: { created: Date.now() },
         agent: 'build',
         model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
@@ -52,16 +53,18 @@ for (const [width, height] of [
         id: 'deferred-file',
         sessionID,
         messageID: info.id,
-        type: 'file',
+        type: 'file' as const,
         filename: 'deferred.png',
         mime: 'image/png',
         url: `varro-content:/session/${sessionID}/message/${info.id}/part/deferred-file`,
       };
-      for (const event of [
+      // Store the message too: an idle status check re-reads the transcript about two seconds
+      // later and removes messages the server does not have.
+      const events: ServerEvent[] = [
         { type: 'message.updated', properties: { info } },
         { type: 'message.part.updated', properties: { part } },
-      ])
-        window.postMessage({ type: 'server/event', payload: event }, '*');
+      ];
+      for (const event of events) target.__varroE2E!.replayServerEvent(event);
     });
     const row = page.locator('[data-msg-id="deferred-image"]');
     await expect(row).toBeVisible();

@@ -1,7 +1,12 @@
 import { expect, test } from '@playwright/test';
 import type { WebviewMessage } from '../../src/shared/protocol';
 import type { MessageEntry, Session } from '../../src/webview/types';
-import { installPlaybackCapture, waitForAnimationFrames } from './helpers';
+import {
+  getVisibleMessageAnchor,
+  installPlaybackCapture,
+  sampleMessageTopAcrossFrames,
+  waitForAnimationFrames,
+} from './helpers';
 
 const session: Session = {
   id: 'session-prompt-preview',
@@ -12,12 +17,13 @@ const session: Session = {
   time: { created: 1, updated: 1 },
 };
 
-function prompt(index: number, text: string): MessageEntry {
+function prompt(index: number, text: string, originSessionID?: string): MessageEntry {
   const id = `prompt-${index}`;
   return {
     info: {
       id,
       sessionID: session.id,
+      originSessionID,
       role: 'user',
       delivery: 'queue',
       time: { created: index + 1 },
@@ -44,6 +50,7 @@ for (const width of [480, 1280]) {
     const content = card.locator('.user-message-text-scroll');
     await expect(card.getByRole('button', { name: 'Show more', exact: true })).toBeInViewport();
     await expect(previous.locator('.prompt-actions')).toHaveCount(0);
+    await expect(previous).toHaveCSS('padding-bottom', '12px');
     if (width === 1280) {
       await page.evaluate(() => {
         document.documentElement.style.setProperty(
@@ -145,6 +152,54 @@ for (const width of [480, 1280]) {
   }
 }
 
+for (const source of ['user', 'agent']) {
+  test(`${source} prompt keeps its expanded height across virtual remounts`, async ({ page }) => {
+    await page.setViewportSize({ width: 483, height: 800 });
+    const last = prompt(
+      199,
+      'Check the reconnect flow.\n'.repeat(12),
+      source === 'agent' ? 'ses_sender' : undefined
+    );
+    const initialMessages = Array.from({ length: 199 }, (_, index) =>
+      prompt(index, `Short prompt ${index}`)
+    );
+    await installPlaybackCapture(page, { session, initialMessages: [...initialMessages, last] });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+    const list = page.locator('.interactive-list');
+    const row = list.locator(`[data-msg-id="${last.info.id}"]`);
+    const card = row.locator('.user-message-card');
+    const toggle = card.locator('.prompt-toggle');
+    const checkToggle = async (label: string) => {
+      await expect(toggle).toHaveAccessibleName(label);
+      await expect(toggle).toBeInViewport();
+      await expect(card.locator('.prompt-actions button')).toHaveCount(1);
+      await expect(card).toHaveCSS('padding-bottom', '6px');
+      await toggle.hover();
+      await expect(toggle).toHaveCSS('text-decoration-line', 'none');
+    };
+    await checkToggle('Show more');
+    await expect(card.locator('.session-sender')).toHaveCount(source === 'agent' ? 1 : 0);
+    const anchor = await getVisibleMessageAnchor(list, last.info.id);
+    const collapsed = await row.boundingBox();
+    await toggle.click();
+    for (const top of await sampleMessageTopAcrossFrames(list, anchor.id, 12)) {
+      expect(top).not.toBeNull();
+      expect(Math.abs(top! - anchor.top)).toBeLessThanOrEqual(1);
+    }
+    const expanded = await row.boundingBox();
+    expect(expanded!.height).toBeGreaterThan(collapsed!.height);
+
+    await list.press('Home');
+    await expect(row).toHaveCount(0);
+    await list.press('End');
+    await checkToggle('Show less');
+    expect((await row.boundingBox())!.height).toBe(expanded!.height);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(async () => (await row.boundingBox())?.height).toBe(collapsed!.height);
+  });
+}
+
 test('reflows a wrapped prompt and shows entire fenced code after expansion', async ({ page }) => {
   await page.setViewportSize({ width: 380, height: 880 });
   const initialMessages = [
@@ -153,12 +208,15 @@ test('reflows a wrapped prompt and shows entire fenced code after expansion', as
   ];
   await installPlaybackCapture(page, { session, initialMessages });
   await page.goto('/e2e/harness/index.html?scenario=session-playback');
-  const toggle = page.locator('[data-msg-id="prompt-1"] .prompt-toggle');
+  const card = page.locator('[data-msg-id="prompt-1"] .user-message-card');
+  const toggle = card.locator('.prompt-toggle');
   await expect(toggle).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 880 });
   await expect(toggle).toHaveCount(0);
+  await expect(card).toHaveCSS('padding-bottom', '12px');
   await page.setViewportSize({ width: 380, height: 880 });
   await expect(toggle).toBeVisible();
+  await expect(card).toHaveCSS('padding-bottom', '6px');
   const codeCard = page.locator('[data-msg-id="prompt-2"] .user-message-card');
   await codeCard.locator('.prompt-toggle').click();
   const code = codeCard.locator('pre.code-block');
@@ -294,6 +352,9 @@ test('keeps visible mentions inline and clipped attachments above image tiles', 
   const notes = bubble.getByRole('button', { name: 'notes.txt', exact: true });
   const checkOrder = async (expanded = false) => {
     await expect(notes).toBeVisible();
+    await expect(card).toHaveCSS('padding-bottom', '0px');
+    await expect(bubble).toHaveCSS('padding-bottom', '6px');
+    await expect(bubble.locator('.prompt-actions button')).toHaveCount(1);
     const image = await tile.boundingBox();
     expect(image!.y + image!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
     if (expanded) {
@@ -308,14 +369,11 @@ test('keeps visible mentions inline and clipped attachments above image tiles', 
   };
   await checkOrder();
   const opened: string[] = [];
-  const copied: string[] = [];
   await page.exposeFunction('recordOpen', (value: string) => opened.push(value));
-  await page.exposeFunction('recordCopy', (value: string) => copied.push(value));
   await page.evaluate(() => {
-    // SAFETY: Both callbacks are installed in this isolated playback page.
+    // SAFETY: The callback is installed in this isolated playback page.
     const host = window as typeof window & {
       recordOpen(text: string): Promise<void>;
-      recordCopy(text: string): Promise<void>;
     };
     const send = host.__sendToExtension;
     host.__sendToExtension = (event) => {
@@ -324,10 +382,7 @@ test('keeps visible mentions inline and clipped attachments above image tiles', 
       if (request.type === 'vscode/open-text') void host.recordOpen(request.payload.content);
       else send?.(event);
     };
-    navigator.clipboard.writeText = host.recordCopy;
   });
-  await bubble.locator('.tool-copy-button').click();
-  await expect.poll(() => copied).toEqual([text]);
   await tile.click();
   await expect(page.locator('.chat-image-preview-overlay')).toBeVisible();
   await page.keyboard.press('Escape');

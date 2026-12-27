@@ -793,11 +793,7 @@ export function UserMessageContent(props: {
         onOpenImagePreview={openImagePreview}
       />
       <Show when={expandable()}>
-        <PromptActions
-          messageId={props.promptId!}
-          expanded={expanded()}
-          text={parsed().messageTexts.join('\n')}
-        />
+        <PromptActions messageId={props.promptId!} expanded={expanded()} />
       </Show>
     </>
   );

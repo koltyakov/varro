@@ -33,7 +33,7 @@ export function CrossSessionMessage(props: {
         <div class="rendered-markdown cross-session-preview">{preview()}</div>
       </Show>
       <Show when={preview() || wrapped() || expanded()}>
-        <PromptActions messageId={props.messageId} expanded={expanded()} text={props.text} />
+        <PromptActions messageId={props.messageId} expanded={expanded()} />
       </Show>
     </>
   );

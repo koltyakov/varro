@@ -1,9 +1,19 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { waitForHarnessStartup } from './helpers';
+
+async function openBlankChat(page: Page, width: number) {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  // Navigation finishes while Vite is still loading the webview. Wait for the composer
+  // to mount and startup to finish before writing errors into the shared app state.
+  await page.getByRole('textbox', { name: 'Message composer' }).waitFor();
+  await waitForHarnessStartup(page);
+}
 
 for (const width of [280, 320]) {
   test(`vision warning stays above the composer at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto('/e2e/harness/index.html?scenario=blank');
+    await openBlankChat(page, width);
     const composer = page.locator('.chat-input-container');
     await expect(composer).toBeVisible();
     await page.evaluate(async () => {
@@ -42,9 +52,7 @@ for (const width of [280, 320]) {
 
   for (const retry of [false, true]) {
     test(`compact toast copy fits at ${width}px with retry=${retry}`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 900 });
-      await page.goto('/e2e/harness/index.html?scenario=blank');
-      await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+      await openBlankChat(page, width);
 
       const messages = [
         'Permission automation ownership changed',
@@ -92,9 +100,7 @@ for (const width of [280, 320]) {
 
 for (const width of [280, 320, 1280]) {
   test(`error details disclose the full message at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto('/e2e/harness/index.html?scenario=blank');
-    await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
+    await openBlankChat(page, width);
     const message = [
       'Unexpected server error: the provider returned HTTP 500 after 3 retries.',
       'Check the API key, base URL, and model configuration, then try again.',

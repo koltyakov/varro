@@ -192,10 +192,13 @@ export function runDiffEditBurst(list: Locator, toggleDiffs: boolean) {
             '*'
           );
         }
-        await observe(2);
+        // The 15-update toggle burst must fit in one second, even at 30 fps.
+        // Keep the two-frame cadence for continuous edits and touch momentum.
+        await observe(toggle ? 1 : 2);
       }
     }
-    if (toggle) await observe(90);
+    // Sample all 120 frames across the burst and subsequent settlement.
+    if (toggle) await observe(120 - updates.length);
     return { updates, frames };
   }, toggleDiffs);
 }
