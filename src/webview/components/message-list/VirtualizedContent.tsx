@@ -292,12 +292,10 @@ export function VirtualizedContent(
       );
     });
     const followsVisibleUserRequest = createMemo(() => {
-      const previousIndex = previousVisibleIndex();
-      return (
-        presentationRole() === 'assistant' &&
-        previousIndex >= 0 &&
-        previousPresentationRole() === 'user'
-      );
+      if (presentationRole() !== 'assistant' || previousPresentationRole() !== 'user') return false;
+      const previousId = props.messages[previousVisibleIndex()]!.info.id;
+      // Only full prompts and expanded panels need the extra space before a reply.
+      return !props.messageBlockBoundaryMap?.get(previousId)?.endsWithCompactAction;
     });
     const followsBorderedBlock = createMemo(() => {
       const previousIndex = previousVisibleIndex();

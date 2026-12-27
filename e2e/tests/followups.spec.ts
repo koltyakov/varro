@@ -78,14 +78,14 @@ function history(): MessageEntry[] {
   }).flat();
 }
 
-async function openCombinedFollowup(page: Page, messageId: string, actions: FollowupAction[]) {
+async function openFollowup(page: Page, messageId: string, actions: FollowupAction[]) {
   const messages = history();
-  const combined = combineFollowupActions(actions);
+  const action = actions.length === 1 ? actions[0]! : combineFollowupActions(actions);
   const entry = messages.find((message) => message.info.id === messageId);
   if (entry?.info.role !== 'user' || entry.parts[0]?.type !== 'text')
     throw new Error('Missing prompt');
-  entry.info.followupTitle = combined.title;
-  entry.parts[0].text = combined.prompt;
+  entry.info.followupTitle = action.title;
+  entry.parts[0].text = action.prompt;
   messages.at(-1)!.info = assistant('answer', 'prompt');
   await installPlaybackCapture(page, {
     session: {
@@ -104,7 +104,7 @@ async function openCombinedFollowup(page: Page, messageId: string, actions: Foll
 
 async function openScrolledFollowup(page: Page) {
   await page.setViewportSize({ width: 476, height: 860 });
-  await openCombinedFollowup(page, 'user-28', [
+  await openFollowup(page, 'user-28', [
     {
       title: 'Investigate parser failures',
       prompt:
@@ -231,11 +231,49 @@ test('keeps a scrolled follow-up and the preceding answer still without selectin
   expect(await page.evaluate(() => getSelection()?.toString().trim())).toBe('Investigate');
 });
 
+test('keeps 12px around a collapsed follow-up and preserves panel and bubble spacing', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 483, height: 1267 });
+  await openFollowup(page, 'prompt', [
+    { title: 'Implement the proposed behavior', prompt: 'Apply the proposed change.' },
+  ]);
+  const label = page.locator('.followup-action-label');
+  await expect(label).toBeInViewport();
+  const gaps = () =>
+    label.evaluate((button) => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const action = (button.closest('.followup-panel') ?? button).getBoundingClientRect();
+      return {
+        above: action.top - box('[data-msg-id="assistant-29"] .assistant-dialog-summary').bottom,
+        below: box('[data-msg-id="answer"] .rendered-markdown p').top - action.bottom,
+        bubble:
+          box('[data-msg-id="assistant-29"] .rendered-markdown p').top -
+          box('[data-msg-id="user-29"] .user-message-card').bottom,
+      };
+    });
+
+  const collapsed = await gaps();
+  expect.soft(collapsed.above).toBe(12);
+  expect.soft(collapsed.below).toBe(12);
+  // Virtual rows can add a fraction of a pixel to align the next row.
+  expect.soft(Math.floor(collapsed.bubble)).toBe(16);
+  await label.click();
+  await expect(page.locator('.followup-action-prompt')).toHaveText('Apply the proposed change.');
+  const expanded = await gaps();
+  expect.soft(expanded.above).toBe(6);
+  expect.soft(Math.floor(expanded.below)).toBe(16);
+  expect.soft(expanded.bubble).toBe(collapsed.bubble);
+  await label.click();
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  expect(await gaps()).toEqual(collapsed);
+});
+
 test('opens and closes a sent All follow-up in place without changing its collapsed style', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 514, height: 900 });
-  const messageCount = await openCombinedFollowup(page, 'prompt', [
+  const messageCount = await openFollowup(page, 'prompt', [
     {
       title: 'Check offline safety',
       prompt:

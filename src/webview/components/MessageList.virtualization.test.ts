@@ -460,6 +460,7 @@ describe('bordered message projection', () => {
     for (const change of [
       { startsBordered: true },
       { endsBordered: true },
+      { endsWithCompactAction: true },
       { signature: 'changed' },
     ]) {
       expect(
@@ -499,24 +500,46 @@ describe('bordered message projection', () => {
       info: { ...userMessage('followup'), followupTitle: 'Fix parser failures' },
       parts: [textPart('followup-text', 'Fix only the reported parser failures.')],
     };
-    const boundaries = getMessageBlockBoundaryMap([message], new Map(), {
+    const messages = [
+      message,
+      { info: assistantMessage('empty'), parts: [] },
+      { info: assistantMessage('reply'), parts: [textPart('reply-text', 'Checking the parser.')] },
+    ];
+    const renderEmptyMessageIds = new Set(['empty']);
+    const boundaries = getMessageBlockBoundaryMap(messages, new Map(), {
       expandedActivityGroup: () => false,
-      renderEmptyMessageIds: new Set(),
+      renderEmptyMessageIds,
       showThinking: true,
     });
     expect(boundaries.get('followup')).toEqual({
       startsBordered: false,
       endsBordered: false,
+      endsWithCompactAction: true,
       signature: 'user:content:u:u',
     });
-    const expanded = getMessageBlockBoundaryMap([message], new Map(), {
+    const expanded = getMessageBlockBoundaryMap(messages, new Map(), {
       expandedActivityGroup: (key) => key === getFollowupExpansionKey('followup'),
-      renderEmptyMessageIds: new Set(),
+      renderEmptyMessageIds,
       showThinking: true,
     });
     // Re-measure the open panel without tightening the spacing above its header.
-    expect(expanded.get('followup')).toMatchObject({ startsBordered: false, endsBordered: false });
+    expect(expanded.get('followup')).toMatchObject({
+      startsBordered: false,
+      endsBordered: false,
+      endsWithCompactAction: false,
+    });
     expect(sameMessageBlockBoundaries(boundaries, expanded)).toBe(false);
+    const collapsedRows = getBorderedAdjacencyLayoutSignatures(
+      messages,
+      boundaries,
+      renderEmptyMessageIds
+    );
+    const expandedRows = getBorderedAdjacencyLayoutSignatures(
+      messages,
+      expanded,
+      renderEmptyMessageIds
+    );
+    expect(collapsedRows.get('reply')).not.toBe(expandedRows.get('reply'));
     expect(message.info.id).toBe('followup');
     expect(message.parts[0]?.id).toBe('followup-text');
     expect(message.parts[0]).toMatchObject({ text: 'Fix only the reported parser failures.' });
@@ -539,6 +562,7 @@ describe('bordered message projection', () => {
     expect(boundaries.get('user-1')).toEqual({
       startsBordered: false,
       endsBordered: true,
+      endsWithCompactAction: false,
       signature: 'user:content:u:b',
     });
     expect(boundaries.get('assistant-1')).toEqual({
@@ -618,6 +642,7 @@ describe('bordered message projection', () => {
     expect(boundary).toEqual({
       startsBordered: false,
       endsBordered: false,
+      endsWithCompactAction: true,
       signature: 'user:content:u:u',
     });
   });

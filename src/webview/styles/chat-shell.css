@@ -1119,9 +1119,13 @@ input:focus-visible {
 .followup-action-label,
 .stop-process-action-label,
 .manual-compaction-action-label {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.manual-compaction-action-label {
+  display: inline-flex;
 }
 
 .chat-turn-manual-compaction > .message-sent-time {
