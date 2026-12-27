@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { Message, SessionStatus, ToolPart } from '../../src/shared/opencode-types';
+import type { Message, Part, SessionStatus, ToolPart } from '../../src/shared/opencode-types';
 import { getListDistanceFromBottom, postWebviewMessage, waitForAnimationFrames } from './helpers';
 
 const SESSION_ID = 'session-cold-large-history';
 const SESSION_TITLE = 'Cold large paginated history';
+const AWAY_ID = 'session-cold-large-switch-target';
 const AWAY_TITLE = 'History switch target';
 const EDIT_MESSAGE_ID = 'message-session-return-edit';
 const RUNNING_MESSAGE_ID = 'message-session-return-running';
@@ -20,22 +21,22 @@ type ServerEventProperties = {
 
 type SessionReturnWindow = typeof window & {
   __varroE2E: {
+    transcriptReplyGate?: Promise<void>;
     getSessionMessages: (sessionId: string) => Array<{ info: Message }>;
     updateMessageInfo: (info: Message) => void;
-    updateMessagePart: (part: ToolPart) => void;
+    updateMessagePart: (part: Part) => void;
     updateSessionStatus: (sessionId: string, status: SessionStatus) => void;
   };
   sessionReturnPaint?: { frames: Frame[]; stop: () => void };
 };
 
-/** Posts the host configuration update that toggles inline file diff previews. */
-function setShowFileDiffs(page: Page, showFileDiffs: boolean) {
+function setChatConfig(page: Page, showFileDiffs: boolean, chatFontSize = 13) {
   return postWebviewMessage(page, {
     type: 'config/update',
     payload: {
       desktopSessionPaneSide: 'left',
       defaultPermissionMode: 'default',
-      chatFontSize: 13,
+      chatFontSize,
       chatEditorFontSize: 12,
       chatFontFamily: 'default',
       showFileDiffs,
@@ -172,7 +173,7 @@ type RunningToolWindow = SessionReturnWindow & {
 };
 
 /** Leaves the last assistant step of a busy session on a command that is still running. */
-async function streamRunningCommand(page: Page) {
+async function streamRunningCommand(page: Page, sessionId = SESSION_ID, id = RUNNING_MESSAGE_ID) {
   await page.evaluate(
     ({ sessionID, messageId }) => {
       // SAFETY: The cold-large-history harness installs these test hooks before the page settles.
@@ -202,7 +203,7 @@ async function streamRunningCommand(page: Page) {
       host.__varroE2E.updateMessagePart(part);
       event('message.part.updated', { part });
     },
-    { sessionID: SESSION_ID, messageId: RUNNING_MESSAGE_ID }
+    { sessionID: sessionId, messageId: id }
   );
 }
 
@@ -255,7 +256,74 @@ function stopRunningToolSampler(page: Page) {
   });
 }
 
+function expectStableRunningTool(frames: RunningToolFrame[]) {
+  expect(frames.filter((frame) => frame.thinking || !frame.tool)).toEqual([]);
+  const tops = frames.map((frame) => frame.toolTop!);
+  expect(Math.max(...tops) - Math.min(...tops), JSON.stringify(tops)).toBeLessThanOrEqual(1);
+  expect(frames.filter((frame) => frame.gap > 1)).toEqual([]);
+}
+
 test.describe('session return', () => {
+  test('keeps the command in place when switching between busy chats with delayed history', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 461, height: 984 });
+    await page.goto('/e2e/harness/index.html?scenario=cold-large-history');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await setChatConfig(page, false, 13.5);
+    await streamRunningCommand(page, SESSION_ID, 'first-command');
+    await expect(list.locator('.assistant-active-activity-item')).toBeVisible();
+
+    // Short steps put many fractional row heights in the opening virtual range.
+    await page.evaluate((sessionID) => {
+      // SAFETY: The harness keeps a separate transcript for the other running chat.
+      const { __varroE2E: harness } = window as SessionReturnWindow;
+      const source = harness.getSessionMessages(sessionID).at(-1)!.info;
+      if (source.role !== 'assistant') throw new Error('Missing assistant step');
+      const start = source.time.created + 2;
+      for (let i = 0; i < 65; i++) {
+        const id = `step-${i}`;
+        const created = start + 2 * i;
+        harness.updateMessageInfo({
+          ...source,
+          id,
+          time: { created, completed: created + 1 },
+          finish: 'tool-calls',
+        });
+        harness.updateMessagePart({
+          id: `${id}-text`,
+          sessionID,
+          messageID: id,
+          type: 'text',
+          text: `Step ${i}: Checked the latest test results and reviewed the logs.`,
+        });
+      }
+    }, AWAY_ID);
+    await streamRunningCommand(page, AWAY_ID);
+
+    // Hold the reply while the previous chat's busy indicator clears and the empty list settles.
+    const gate = await page.evaluateHandle(() => {
+      // SAFETY: The isolated harness awaits this gate before delivering message pages.
+      const host = window as SessionReturnWindow;
+      let release!: () => void;
+      host.__varroE2E.transcriptReplyGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
+    });
+    await startRunningToolSampler(page);
+    await page.getByRole('button', { name: '1 running session' }).click();
+    await expect(page.getByRole('status', { name: 'Loading messages' })).toBeVisible();
+    await waitForAnimationFrames(page, 5);
+    await gate.evaluate((release) => release());
+    await expect(list.locator(`[data-msg-id="${RUNNING_MESSAGE_ID}"]`)).toBeVisible();
+    await waitForAnimationFrames(page, 24);
+    const frames = await stopRunningToolSampler(page);
+    expect(frames.length).toBeGreaterThan(20);
+    expectStableRunningTool(frames);
+  });
+
   // AI-08 R1 step 1: the reloaded detail arrived in the frame after the reopened transcript
   // painted at the bottom. It pushed the last step 136px offscreen and follow eased for 680ms.
   for (const { busy, detailDelayMs } of [
@@ -273,7 +341,7 @@ test.describe('session return', () => {
       const list = page.locator('.interactive-list');
       await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
       await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
-      await setShowFileDiffs(page, true);
+      await setChatConfig(page, true);
       await streamCompletedPatch(page, busy);
 
       const row = page.locator(`[data-msg-id="${EDIT_MESSAGE_ID}"]`);
@@ -345,9 +413,6 @@ test.describe('session return', () => {
     });
 
     expect(frames.length).toBeGreaterThan(30);
-    expect(frames.filter((frame) => frame.thinking || !frame.tool)).toEqual([]);
-    expect(frames.filter((frame) => frame.gap > 1)).toEqual([]);
-    const toolTops = frames.map((frame) => frame.toolTop!);
-    expect(Math.max(...toolTops) - Math.min(...toolTops)).toBeLessThanOrEqual(1);
+    expectStableRunningTool(frames);
   });
 });

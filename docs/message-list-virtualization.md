@@ -799,6 +799,9 @@ Direct input acquires ownership only when it can affect the transcript:
   nested scroller cannot consume it. Suppress the rest of that fling after the jump.
 - Initial positioning also requires consecutive stable frames. Keep initial measurement corrections
   immediate until then, so row sizing delivered after the first frame does not start animated follow.
+  Leaving a busy chat can start the follower before the next transcript arrives. Do not count frames
+  of the empty list toward settlement. `scroll-session-return.spec.ts` delays the reply and checks
+  the running command's position on every visible frame.
 - Settlement compares against the position the browser can reach, not the one requested. At fractional
   zoom, `scrollHeight - clientHeight` can exceed the maximum `scrollTop` by more than the 1 px
   tolerance, which kept the loading cover up forever (#87). A clamped bottom write records that

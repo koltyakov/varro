@@ -5590,11 +5590,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         !!state.streamingText.length || !!state.streamingPartId || presentation.pending();
       const isWorking = !!visibleRunningToolPart() || activeSessionWorking();
       if (isStreaming) bottomFollowObservedStreaming = true;
-      // A prepend can restart the follower before the initial page walk has finished.
-      // Its completion positions the full snapshot and restarts the follower itself.
+      // Leaving a busy chat can start the follower on the next chat's empty list.
+      // The initial reply and any viewport-filling pages restart it with the actual rows.
       if (
         initialPositioningSessionId() === sessionId &&
-        activeOlderHistoryLoads.get(sessionId)?.initialFill
+        (state.messagesLoading ||
+          state.pendingSessionSelectionId ||
+          activeOlderHistoryLoads.get(sessionId)?.initialFill)
       ) {
         activeFollowLoopSessionId = null;
         return;
@@ -5611,7 +5613,6 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       // Give those measurements a frame before revealing even a live turn.
       if (
         initialPositioningSessionId() === sessionId &&
-        !state.messagesLoading &&
         shouldVirtualize() &&
         openingRange() !== 'buffer'
       ) {
