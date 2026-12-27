@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import {
   getE2EState,
   getVisibleMessageAnchor,
@@ -132,16 +133,14 @@ test('thinking visibility preserves a detached virtualized anchor', async ({ pag
   }
 });
 
-test('thinking visibility keeps a distant user-card anchor mounted across large invalidation', async ({
-  page,
-}) => {
+async function warmThinkingHistory(page: Page, thinkingLastAnswer = false) {
   await page.setViewportSize({ width: 1100, height: 800 });
   await page.goto(
-    '/e2e/harness/index.html?scenario=heterogeneous-large-transcript&expandedActivity=1&thinkingUnmountAnchor=1'
+    '/e2e/harness/index.html?scenario=heterogeneous-large-transcript&expandedActivity=1&thinkingUnmountAnchor=1' +
+      (thinkingLastAnswer ? '&thinkingLastAnswer=1' : '')
   );
 
   const list = page.locator('.interactive-list');
-  const anchor = page.locator('[data-msg-id="message-heterogeneous-user-101"] .user-message-card');
   // Warm exact heights above the destination. Unvisited virtual rows have provisional heights,
   // so hiding their reasoning alone cannot establish a large measured invalidation.
   for (const turn of [1, 11, 21, 31, 41, 51, 61, 71, 81, 91]) {
@@ -151,6 +150,167 @@ test('thinking visibility keeps a distant user-card anchor mounted across large 
       for (let frame = 0; frame < 4; frame += 1) await new Promise(requestAnimationFrame);
     });
   }
+}
+
+const arrivalCases = [
+  ...Array.from({ length: 7 }, (_, delay) => ({ delay, turn: 102, action: 'hold' as const })),
+  ...Array.from({ length: 7 }, (_, delay) => ({ delay, turn: 120, action: 'last turn' as const })),
+  { delay: 10, turn: 120, action: 'nearby jump' },
+  { delay: 0, turn: 120, action: 'last answer' },
+  { delay: 0, turn: 120, action: 'wheel up' },
+  { delay: 0, turn: 102, action: 'wheel' },
+  { delay: 0, turn: 102, action: 'jump' },
+  { delay: 0, turn: 102, action: 'show again' },
+] as const;
+for (const { delay, action, turn } of arrivalCases) {
+  test(`hiding thinking ${delay} frames after turn arrival: ${action}`, async ({ page }) => {
+    await warmThinkingHistory(page, action === 'last answer');
+    if (action === 'nearby jump') {
+      await selectConversationTurn(page, 119);
+      await expect(
+        page.locator('[data-msg-id="message-heterogeneous-user-119"] .user-message-card')
+      ).toBeAttached();
+    }
+    const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
+    await composer.fill('/thinking');
+    const wheel = action === 'wheel up' ? -90 : action === 'wheel' ? 90 : 0;
+    // Arm before the click. Round trips through Playwright can outlast navigation settlement.
+    const probe = await composer.evaluateHandle(
+      (input, { frames, action: nextAction, destinationTurn, deltaY }) => {
+        const list = document.querySelector<HTMLElement>('.interactive-list')!;
+        const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const arrival = new Promise<void>((resolve) => {
+          const select = (event: MouseEvent) => {
+            if (
+              !(event.target instanceof Element) ||
+              !event.target.closest(`[aria-label^="Go to turn ${destinationTurn}:"]`)
+            )
+              return;
+            document.removeEventListener('click', select, true);
+            resolve();
+          };
+          document.addEventListener('click', select, true);
+        });
+        const sample = async () => {
+          await arrival;
+          const top = (card: Element) =>
+            card.getBoundingClientRect().top - list.getBoundingClientRect().top;
+          for (let i = 0; i < 32; i++) {
+            const card = list.querySelector(
+              `[data-msg-id="message-heterogeneous-user-${destinationTurn - 1}"] .user-message-card`
+            );
+            const arrived =
+              card &&
+              (destinationTurn === 120
+                ? top(card) > 10 &&
+                  top(card) < list.clientHeight &&
+                  list.scrollHeight - list.scrollTop - list.clientHeight <= 1
+                : Math.abs(top(card) - 8) <= 1);
+            if (!arrived) {
+              await frame();
+              continue;
+            }
+            let marker = card;
+            if (nextAction === 'last answer') {
+              const response = list.querySelector(
+                '[data-msg-id="message-heterogeneous-assistant-119-a"]'
+              );
+              const answer = response?.querySelector('h2');
+              const thinking = response?.querySelector('.chat-thinking-box');
+              if (
+                !answer ||
+                !thinking ||
+                top(thinking) >= top(answer) ||
+                top(answer) >= list.clientHeight
+              )
+                throw new Error('Expected visible Markdown below the final Thinking box');
+              marker = answer;
+            }
+            const before = top(marker);
+            const height = list.scrollHeight;
+            const samples: Array<number | null> = [];
+            const enter = () => {
+              input.focus({ preventScroll: true });
+              input.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                  key: 'Enter',
+                  code: 'Enter',
+                  bubbles: true,
+                  cancelable: true,
+                })
+              );
+            };
+            let removed = 0;
+            for (let j = 0; j < frames + 16; j++) {
+              if (j === frames) enter();
+              await frame();
+              samples.push(card.isConnected && marker.isConnected ? top(marker) : null);
+              if (j !== frames) continue;
+              removed = height - list.scrollHeight;
+              if (deltaY) {
+                // A synthetic wheel has no default scroll. Apply its native movement separately.
+                list.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+                list.scrollTop += deltaY;
+              } else if (nextAction === 'jump') {
+                document
+                  .querySelector<HTMLButtonElement>('[aria-label^="Go to turn 101:"]')!
+                  .click();
+              } else if (nextAction === 'show again') {
+                input.focus({ preventScroll: true });
+                input.textContent = '/thinking';
+                input.dispatchEvent(
+                  new InputEvent('input', {
+                    bubbles: true,
+                    inputType: 'insertText',
+                    data: '/thinking',
+                  })
+                );
+                enter();
+              }
+            }
+            const destination = list.querySelector(
+              '[data-msg-id="message-heterogeneous-user-100"] .user-message-card'
+            );
+            return {
+              before,
+              samples,
+              removed,
+              scroll: list.scrollTop,
+              destination: destination && top(destination),
+              preference: localStorage.getItem('varro.showThinking'),
+            };
+          }
+          throw new Error(`Turn ${destinationTurn} never reached its destination`);
+        };
+        return { result: sample() };
+      },
+      { frames: delay, action, destinationTurn: turn, deltaY: wheel }
+    );
+    await selectConversationTurn(page, turn);
+    const result = await probe.evaluate((p) => p.result);
+    await probe.dispose();
+    expect(result.removed, JSON.stringify(result)).toBeGreaterThan(2_000);
+    expect(result.preference).toBe(action === 'show again' ? 'true' : 'false');
+    if (action === 'jump') {
+      expect(result.destination, JSON.stringify(result)).toBeCloseTo(8, 0);
+      return;
+    }
+    expect(
+      result.samples.every((y, i) => {
+        const target = result.before - (i > delay ? wheel : 0);
+        return y !== null && Math.abs(y - target) <= 1.5;
+      }),
+      JSON.stringify(result)
+    ).toBe(true);
+  });
+}
+
+test('thinking visibility keeps a distant user-card anchor mounted across large invalidation', async ({
+  page,
+}) => {
+  await warmThinkingHistory(page);
+  const list = page.locator('.interactive-list');
+  const anchor = page.locator('[data-msg-id="message-heterogeneous-user-101"] .user-message-card');
   await selectConversationTurn(page, 102);
   await expect(anchor).toBeInViewport();
   await page.evaluate(

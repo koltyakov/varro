@@ -3449,6 +3449,55 @@ test.describe('auto-scroll', () => {
   test('keeps a bottom-pinned Explored summary fixed while it expands downward', async ({
     page,
   }) => {
+    await page.addInitScript(() => {
+      const samples: ReturnType<typeof read>[] = [];
+      let first: Element | undefined;
+      function read(phase: string) {
+        const button = document.querySelector(
+          '[data-msg-id="message-tool-cards-assistant-69"] .assistant-activity-summary'
+        );
+        const list = button?.closest<HTMLElement>('.interactive-list');
+        if (!button || !list) return null;
+        const box = button.getBoundingClientRect();
+        const port = list.getBoundingClientRect();
+        const visible = button.contains(
+          document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        );
+        if (visible) first ??= button;
+        return {
+          phase,
+          visible,
+          same: first === button,
+          top: box.top - port.top,
+          viewport: list.clientHeight,
+          height: list.scrollHeight,
+          scroll: list.scrollTop,
+          below: list.scrollHeight - list.scrollTop - (box.bottom - port.top),
+          expanded: button.getAttribute('aria-expanded'),
+        };
+      }
+      const record = (phase: string) => samples.push(read(phase));
+      const tick = () => {
+        record('frame');
+        requestAnimationFrame(tick);
+      };
+      document.addEventListener(
+        'mousedown',
+        (event) => {
+          if (event.isTrusted && event.button === 0) record('press');
+        },
+        true
+      );
+      document.addEventListener(
+        'click',
+        (event) => {
+          if (event.isTrusted) record('click');
+        },
+        true
+      );
+      Object.assign(window, { disclosureTrace: { samples, record } });
+      requestAnimationFrame(tick);
+    });
     await page.goto('/e2e/harness/index.html?scenario=tool-cards-large-transcript');
     const summary = page.locator('.assistant-activity-summary').last();
     await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
@@ -3456,26 +3505,43 @@ test.describe('auto-scroll', () => {
     await expect(summary).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(2);
 
-    const topBefore = await summary.evaluate((element) => {
-      const container = element.closest<HTMLElement>('.interactive-list')!;
-      return element.getBoundingClientRect().top - container.getBoundingClientRect().top;
+    await summary.evaluate(() => {
+      (
+        window as typeof window & { disclosureTrace: { record(phase: string): void } }
+      ).disclosureTrace.record('before');
     });
     await summary.click();
     await expect(summary).toHaveAttribute('aria-expanded', 'true');
-
-    const samples = await summary.evaluate(async (element) => {
-      const container = element.closest<HTMLElement>('.interactive-list')!;
-      const tops: number[] = [];
-      for (let frame = 0; frame < 12; frame += 1) {
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-        tops.push(element.getBoundingClientRect().top - container.getBoundingClientRect().top);
-      }
-      return tops;
+    await waitForAnimationFrames(page, 12);
+    const samples = await page.evaluate(() => {
+      type Sample = { phase: string; visible: boolean; top: number; same: boolean };
+      return (window as typeof window & { disclosureTrace: { samples: Array<Sample | null> } })
+        .disclosureTrace.samples;
     });
-    expect(
-      samples.every((top) => Math.abs(top - topBefore) <= 1.5),
-      JSON.stringify({ topBefore, samples })
-    ).toBe(true);
+    const press = samples.findIndex((s) => s?.phase === 'press');
+    const first = samples.findIndex((s) => s?.visible);
+    const trace = JSON.stringify(samples.slice(Math.max(0, first - 2)));
+    expect(first, trace).toBeGreaterThanOrEqual(0);
+    expect(press, trace).toBeGreaterThanOrEqual(first);
+    expect
+      .soft(
+        samples.slice(first).every((s) => s?.visible),
+        `Visibility: ${trace}`
+      )
+      .toBe(true);
+    expect
+      .soft(
+        samples.slice(first).every((s) => s?.same),
+        `Node identity: ${trace}`
+      )
+      .toBe(true);
+    const stable = (start: number, end: number) =>
+      samples.slice(start, end).every((s) => s && Math.abs(s.top - samples[start]!.top) <= 1.5);
+    expect.soft(stable(first, press + 1), `Reveal to press: ${trace}`).toBe(true);
+    expect(stable(press, samples.length), `Press to expansion: ${trace}`).toBe(true);
+    const before = samples.findIndex((s) => s?.phase === 'before');
+    expect(before, trace).toBeGreaterThanOrEqual(0);
+    expect(stable(before, samples.length), `Before click through expansion: ${trace}`).toBe(true);
     expect((await getScrollMetrics(page, '.interactive-list')).distanceFromBottom).toBeGreaterThan(
       10
     );
@@ -3543,63 +3609,101 @@ test.describe('auto-scroll', () => {
     }
   });
 
-  test('preserves the first wheel destination when cold row mounts shorten the range', async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 486, height: 800 });
-    // Whether mounting shortens the range depends on font metrics. Fixed rows below the provisional
-    // height always do.
-    await page.addInitScript(() => {
-      addEventListener('DOMContentLoaded', () => {
-        const style = document.createElement('style');
-        style.textContent =
-          '.interactive-list [data-msg-id] { box-sizing: border-box; height: 60px; overflow: hidden; }';
-        document.head.append(style);
-      });
+  // The provisional height is 160px. Shorter rows shrink the range as they mount.
+  for (const [timing, rowHeight] of [
+    ['tail', 60],
+    ['tail', 160],
+    ['viewport', 60],
+    ['viewport', 160],
+    ['delayed scroll event', 60],
+    ['movement before wheel', 60],
+    ['revealed', 60],
+  ] as const) {
+    test(`preserves the first wheel destination on cold open: ${timing} (${rowHeight}px rows)`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 486, height: 800 });
+      type WheelProbe = Window & {
+        __varroE2E?: { pendingHistoryRequestCount(): number };
+        coldWheel?: Promise<{ hidden: boolean; drift: number[]; heightLost: number }>;
+      };
+      // Start in the page: a round trip to Playwright can miss the entire hidden phase.
+      await page.addInitScript(
+        ({ phase, height }) => {
+          const probe = window as WheelProbe;
+          probe.coldWheel = (async () => {
+            await new Promise((resolve) => addEventListener('DOMContentLoaded', resolve));
+            const style = document.createElement('style');
+            style.textContent = `.interactive-list [data-msg-id] { box-sizing: border-box; height: ${height}px; overflow: hidden; }`;
+            document.head.append(style);
+            const frame = () => new Promise(requestAnimationFrame);
+            const deadline = performance.now() + 15_000;
+            while (performance.now() < deadline) {
+              await frame();
+              const list = document.querySelector<HTMLElement>('.interactive-list');
+              if (
+                !list?.querySelector('.interactive-list-track.virtualized') ||
+                list.scrollHeight - list.clientHeight - list.scrollTop > 1 ||
+                probe.__varroE2E?.pendingHistoryRequestCount() !== 1
+              )
+                continue;
+              const visible = () => list.checkVisibility({ visibilityProperty: true });
+              if (phase === 'revealed' && !visible()) continue;
+              if (phase === 'viewport') await frame();
+              const hidden = !visible();
+              const viewport = list.getBoundingClientRect();
+              const rows = [...list.querySelectorAll('[data-msg-id]')];
+              if (phase !== 'revealed' && (phase === 'viewport') !== rows.length > 1)
+                throw new Error(`Unexpected ${phase} mount count: ${rows.length}`);
+              const anchor = rows.find((row) => {
+                const bounds = row.getBoundingClientRect();
+                return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+              });
+              if (!anchor) throw new Error('No mounted row at the cold wheel destination');
+              const oldTop = anchor.getBoundingClientRect().top;
+              const oldHeight = list.scrollHeight;
+              const oldScrollTop = list.scrollTop;
+              const deltaY = -96;
+              // Chromium can keep delivering an existing gesture while the new chat is covered.
+              const wheel = new WheelEvent('wheel', {
+                deltaY,
+                bubbles: true,
+                cancelable: phase === 'viewport',
+              });
+              // The native movement can already be visible to a passive listener.
+              // Give it a different size so replaying the wheel delta cannot pass.
+              const moved = phase === 'movement before wheel';
+              const movement = moved ? -64 : deltaY;
+              if (moved) list.scrollTop = oldScrollTop + movement;
+              if (list.dispatchEvent(wheel) && !moved) list.scrollTop = oldScrollTop + movement;
+              if (!moved && phase !== 'delayed scroll event')
+                list.dispatchEvent(new Event('scroll'));
+              const drift: number[] = [];
+              for (let j = 0; j < 16; j++) {
+                await frame();
+                if (!anchor.isConnected) throw new Error('Cold wheel anchor unmounted');
+                drift.push(anchor.getBoundingClientRect().top - oldTop + movement);
+              }
+              if (!visible()) throw new Error('Cold transcript was never revealed');
+              return { hidden, drift, heightLost: oldHeight - list.scrollHeight };
+            }
+            throw new Error('Missing cold transcript at bottom with deferred history');
+          })();
+        },
+        { phase: timing, height: rowHeight }
+      );
+      await page.goto(
+        '/e2e/harness/index.html?scenario=cold-large-history&windowed=1&deferHistory=1&omitReopenedLatestCursor=1'
+      );
+      const result = await page.evaluate(() => (window as WheelProbe).coldWheel!);
+      expect(result.hidden).toBe(timing !== 'revealed');
+      if (rowHeight === 60) expect(result.heightLost).toBeGreaterThan(0);
+      else expect(result.heightLost).toBe(0);
+      expect(Math.max(...result.drift.map(Math.abs)), JSON.stringify(result)).toBeLessThanOrEqual(
+        2
+      );
     });
-    await page.goto(
-      '/e2e/harness/index.html?scenario=cold-large-history&windowed=1&deferHistory=1&omitReopenedLatestCursor=1'
-    );
-    const list = page.locator('.interactive-list');
-    await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
-    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(15);
-    await expect
-      .poll(() =>
-        page.evaluate(() => {
-          const harness = window as Window & {
-            __varroE2E?: { pendingHistoryRequestCount?: () => number };
-          };
-          return harness.__varroE2E?.pendingHistoryRequestCount?.() ?? 0;
-        })
-      )
-      .toBe(1);
-
-    const result = await list.evaluate(async (element) => {
-      const viewport = element.getBoundingClientRect();
-      const anchor = [...element.querySelectorAll('[data-msg-id]')].find((row) => {
-        const bounds = row.getBoundingClientRect();
-        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
-      });
-      if (!anchor) throw new Error('No visible row at the cold wheel destination');
-      const oldTop = anchor.getBoundingClientRect().top;
-      const oldHeight = element.scrollHeight;
-      const oldScrollTop = element.scrollTop;
-      const delta = -96;
-      element.dispatchEvent(new WheelEvent('wheel', { deltaY: delta, bubbles: true }));
-      element.scrollTop = oldScrollTop + delta;
-      element.dispatchEvent(new Event('scroll'));
-
-      const drift: number[] = [];
-      for (let frame = 0; frame < 4; frame += 1) {
-        await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        if (!anchor.isConnected) throw new Error('Cold wheel anchor unmounted');
-        drift.push(anchor.getBoundingClientRect().top - oldTop + delta);
-      }
-      return { drift, heightLost: oldHeight - element.scrollHeight };
-    });
-    expect(result.heightLost).toBeGreaterThan(0);
-    expect(Math.max(...result.drift.map(Math.abs)), JSON.stringify(result)).toBeLessThanOrEqual(2);
-  });
+  }
 
   test('slowly scrolls a cold large session through every history page without jumps', async ({
     page,

@@ -576,7 +576,6 @@ export class StreamingPresentation {
   private advanceToolRotation(
     segment: ActivitySegment,
     now: number,
-    leavingTray: Set<string>,
     afterShow: Array<() => void>
   ): number {
     if (this.immediate) {
@@ -639,10 +638,9 @@ export class StreamingPresentation {
         );
     if (now < rotateAt) return rotateAt;
 
-    if (visible && visible !== next) {
-      leavingTray.add(visible.item.key);
-      visible.phase = 'paused';
-    }
+    // The replacement occupies the same tray slot in this update. Grouping the
+    // paused tool would restart the collapse scroll hold on every rotation.
+    if (visible && visible !== next) visible.phase = 'paused';
     next.phase = 'visible';
     next.admitted = true;
     next.visibleAt = now;
@@ -756,10 +754,7 @@ export class StreamingPresentation {
           if (!liveSegments.some((segment) => segment.key === key)) this.toolRotations.delete(key);
         }
         for (const segment of liveSegments) {
-          nextAt = Math.min(
-            nextAt,
-            this.advanceToolRotation(segment, now, directlyGrouped, afterShow)
-          );
+          nextAt = Math.min(nextAt, this.advanceToolRotation(segment, now, afterShow));
         }
         for (const [entry, segment] of segments) {
           if (entry.phase === 'visible' || entry.phase === 'exiting') segment.slots += 1;
@@ -830,10 +825,7 @@ export class StreamingPresentation {
                 entry.visibleAt = now;
                 burst.visibleAt ??= now;
                 // Hydrated tools can already exceed the threshold before their first admission.
-                nextAt = Math.min(
-                  nextAt,
-                  this.advanceToolRotation(segment, now, directlyGrouped, afterShow)
-                );
+                nextAt = Math.min(nextAt, this.advanceToolRotation(segment, now, afterShow));
                 if (entry.queuedActivity) {
                   burst.nextAdmissionAt = now + ACTIVITY_ADMISSION_MS;
                   if (this.callbacks.afterShow) {

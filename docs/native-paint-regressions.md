@@ -5,6 +5,7 @@ Run these checks in an isolated VS Code host, with no model or production databa
 ```sh
 npm run build && node scripts/ai-native-paint.mjs
 node scripts/ai-native-paint.mjs --fixture retained
+node scripts/ai-native-paint.mjs --fixture retained-control
 ```
 
 The default capture is generated, contains paginated history and multi-file edit metadata,
@@ -13,6 +14,14 @@ thumb stays at zero, that page can replace every visible paragraph and leave the
 text check `BLOCKED`. The second run keeps the same initial 200 messages and prepends
 one turn. This gives the pixel check a shared paragraph before and after pagination.
 Keep both results: the short prepend cannot clear a cold failure on the larger page.
+
+`retained` requests regular workbench presentations by moving a 4 px square above
+the webview at 20 steps per second. Each recording removes it on stop, with a 15 s
+limit on the animation. `retained-control` uses the same input without the square.
+An idle workbench can emit very few frames. Both runs use `Page.screencastFrame`
+only. The setup screenshot never contributes to the verdict. Extra presentations
+can reuse a webview surface, so do not use assisted capture for performance claims
+or as a count of independent transcript repaints.
 
 To replay an existing capture read-only against an already-built extension:
 
@@ -70,6 +79,29 @@ contain private text; do not commit these artifacts.
   comparisons after verified prepend decide the retained-text verdict.
   A pass requires comparisons in at least three distinct post-prepend compositor frames.
   Paragraph counts describe coverage within those frames and do not advance that threshold.
+- **One-turn prepend:** `anchor` tracks the original paragraph and first text node
+  through release. With the thumb held at zero, expect the two new row heights
+  minus the removed banner and margin. Report that movement separately from drift.
+  Require a webview commit-and-draw trace event and a subsequent comparison within
+  150 ms of prepend, plus a comparison after release. `webviewDraws` uses the PID
+  and clock of the webview's trace marker. Times are approximate. These events do
+  not identify every compositor update or prove which draw supplied a given frame.
+- **Reading during layout changes:** both short fixtures then expand the next
+  Explored group, widen the sidebar in two steps, and replay 12 text deltas below
+  a detached reader. The first two checks begin at the history top. A one-line
+  prompt lets the answer rewrap without moving its first line. The streaming check
+  uses a separate finished answer near the end. Each action needs a painted prefix
+  before input, stable original nodes and position within 2 CSS px, and evidence
+  of the change: a taller expanded row, fewer lines in the paragraph, or multiple
+  rendered text lengths during delivery. Resizing accounts for sidebar movement
+  on screen. `changingWidth` lists frames whose DOM samples disagree on width;
+  their pixels cannot be registered reliably. These cases do not check an expanding
+  row above the anchor, a wrapping prompt at the top, or every line of the answer.
+- **Sampling:** `anchor` and `readerActions[].paint` require at least three distinct
+  compositor timestamps and gaps of at most 150 ms, including the edges of the
+  observation window. Reader actions require another three samples after the
+  action finishes. Resize and streaming also require three during the action.
+  A synchronous click can finish before the first expansion paint.
 - **Top targeting:** distinguish reaching the currently loaded top from complete history.
   Use actual replay-server pagination response headers, cursor exhaustion, and the first
   message's viewport position. Numeric history compensation is valid. Allow at most one

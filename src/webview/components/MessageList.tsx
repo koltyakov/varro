@@ -6308,6 +6308,52 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   }
 
+  function preserveOpeningWheelDestination() {
+    const sessionId = state.activeSessionId;
+    if (
+      !containerRef ||
+      !sessionId ||
+      initialPositioningSessionId() !== sessionId ||
+      openingRange() === 'buffer' ||
+      !shouldVirtualize() ||
+      pointerScrollOwnershipActive ||
+      deferredLayoutInputAnchor
+    )
+      return;
+
+    // Until positioning reaches the bottom, the mounted tail can be far from
+    // the viewport. Passive delivery may already include the first upward step.
+    const movedUp = Math.max(0, lastObservedScrollTop - containerRef.scrollTop);
+    if (getDistanceFromBottom(containerRef) > movedUp + 1) return;
+    // The estimated first visible row can shrink when the buffer mounts. Use
+    // the mounted row even if the wheel just moved it below the viewport.
+    const id = messageIds()[visibleRange().coreStart];
+    const anchor = id && captureMessageScrollAnchor(id);
+    if (!anchor) return;
+    const destination = {
+      anchor,
+      scrollTop: containerRef.scrollTop,
+      inputEpoch: directScrollInputEpoch,
+      sessionId,
+    };
+    deferredLayoutInputAnchor = destination;
+    // Scroll notification can lag behind native movement. Process the actual
+    // movement before the pending mounts can clamp it to the new bottom.
+    queueMicrotask(() => {
+      if (deferredLayoutInputAnchor !== destination) return;
+      if (
+        !disposed &&
+        containerRef &&
+        state.activeSessionId === sessionId &&
+        directScrollInputEpoch === destination.inputEpoch &&
+        !followRequested &&
+        containerRef.scrollTop < lastObservedScrollTop - 0.5
+      )
+        onScroll();
+      else deferredLayoutInputAnchor = null;
+    });
+  }
+
   function onWheel(event: WheelEvent) {
     if (
       !wheelListenerPassive &&
@@ -6474,6 +6520,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         // add an already-submitted follow write to the native wheel destination afterward.
         const applyWheelMovement = !wheelListenerPassive && event.cancelable && !!containerRef;
         if (applyWheelMovement) event.preventDefault();
+        preserveOpeningWheelDestination();
         disengageBottomFollow();
         if (applyWheelMovement && containerRef) {
           containerRef.scrollTop = Math.max(0, containerRef.scrollTop + deltaY);
@@ -7439,11 +7486,22 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     );
     cleanups.push(unregisterPermissionRemoval);
     const stopCapturingThinkingAnchor = onBeforeShowThinkingPreferenceChange(() => {
+      // A turn can already be aligned while its navigation loop waits for stable heights.
+      // Hand it to the layout pass before invalidating the prefix can unmount the card.
+      const navigating = stickyNavigationOwnsScroll();
+      const targetId = navigating ? activeTurnNavigationTargetId() : null;
+      const arrived = targetId ? captureArrivedTurnAnchor(targetId) : null;
+      const readingTarget = arrived ? (captureThinkingResponseAnchor(arrived) ?? arrived) : null;
       const canPreserveAnchor =
         !autoScroll() &&
-        !stickyNavigationOwnsScroll() &&
+        (!navigating || !!arrived) &&
         !editingMessage() &&
         !pendingExpansionScrollAnchor;
+      if (canPreserveAnchor && arrived) {
+        animateTurnNavigationDestination(arrived.messageId);
+        cancelStickyNavigation();
+        rememberDetachedVisibleAnchor(readingTarget);
+      }
       const widthAnchorElement =
         canPreserveAnchor && widthResizeAnchor
           ? getMountedScrollAnchorElement(widthResizeAnchor)
@@ -7470,7 +7528,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         ) <= 1
       );
       const anchor: VisibleScrollAnchor | null = canPreserveAnchor
-        ? (captureThinkingVisibleScrollAnchor() ??
+        ? (readingTarget ??
+          captureThinkingVisibleScrollAnchor() ??
           (widthAnchorElement && !widthAnchorElement.closest('.chat-thinking-box')
             ? widthResizeAnchor
             : null) ??
@@ -8777,6 +8836,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let previousThinkingLayoutSignatures = new Map<string, string>();
   createEffect(thinkingLayoutSignatures, (current) => {
     const preferredAnchor = pendingThinkingLayoutAnchor;
+    const inputEpoch = directScrollInputEpoch;
+    const navigationEpoch = stickyJumpSettleEpoch;
+    const generation = activeSessionGeneration;
     scheduleChangedLayoutRowMeasurements(
       previousThinkingLayoutSignatures,
       current,
@@ -8791,7 +8853,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         ) {
           setWidthResizePinnedMessageId(null);
           // Releasing the pin can hydrate a different virtual range in this same frame.
-          restoreVisibleScrollAnchor(preferredAnchor);
+          // Always release it, but let newer input or navigation keep its destination.
+          if (
+            inputEpoch === directScrollInputEpoch &&
+            navigationEpoch === stickyJumpSettleEpoch &&
+            generation === activeSessionGeneration &&
+            !autoScroll()
+          ) {
+            restoreVisibleScrollAnchor(preferredAnchor);
+          }
         }
         pendingThinkingLayoutAnchor = null;
       }
@@ -9623,20 +9693,35 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function rememberTurnNavigationAnchor(messageId: string) {
+    rememberDetachedVisibleAnchor(captureTurnNavigationAnchor(messageId));
+  }
+
+  function captureArrivedTurnAnchor(messageId: string): VisibleScrollAnchor | null {
+    const target = captureTurnNavigationAnchor(messageId);
+    if (!containerRef || !target?.element?.classList.contains('user-message-card')) return null;
+    const offset = target.top - getMessageJumpTopInset();
+    if (Math.abs(offset) <= 1) return target;
+    // A short final answer can leave too little content to reach the inset.
+    return offset > 0 &&
+      target.top < containerRef.clientHeight &&
+      getDistanceFromBottom(containerRef) <= 1
+      ? target
+      : null;
+  }
+
+  function captureTurnNavigationAnchor(messageId: string): VisibleScrollAnchor | null {
     const target = getStickyUserMessageSourceElement(messageId);
     const row = mountedMessageRows.get(messageId);
     const containerRect = containerRef?.getBoundingClientRect();
-    rememberDetachedVisibleAnchor(
-      target && row && containerRect
-        ? {
-            messageId,
-            element: target,
-            top: target.getBoundingClientRect().top - containerRect.top,
-            messageTop: row.getBoundingClientRect().top - containerRect.top,
-            topPad: visibleRange().topPad,
-          }
-        : captureMessageScrollAnchor(messageId)
-    );
+    return target && row && containerRect
+      ? {
+          messageId,
+          element: target,
+          top: target.getBoundingClientRect().top - containerRect.top,
+          messageTop: row.getBoundingClientRect().top - containerRect.top,
+          topPad: visibleRange().topPad,
+        }
+      : captureMessageScrollAnchor(messageId);
   }
 
   function animateTurnNavigationDestination(messageId: string) {

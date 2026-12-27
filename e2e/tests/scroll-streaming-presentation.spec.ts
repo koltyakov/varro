@@ -600,6 +600,93 @@ test('keeps running tools in place after the view is hidden and restored', async
   expect(new Set(settled.map((frame) => frame.scrollTop)).size).toBe(1);
 });
 
+for (const count of [1, 3]) {
+  test(`bottom follow finishes across preview slots with ${count} running ${count === 1 ? 'tool' : 'tools'}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 504, height: 800 });
+    await page.clock.install();
+    await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+    await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+    await page.evaluate(
+      ({ sessionID, messageID, toolCount }) => {
+        // SAFETY: The isolated fixture exposes the server event replay transport.
+        const harness = (
+          window as typeof window & {
+            __varroE2E: { replayServerEvent: (event: ServerEvent) => void };
+          }
+        ).__varroE2E;
+        const start = Date.now();
+        for (let index = 0; index <= toolCount; index++) {
+          const id = `follow-${index}`;
+          const part: ToolPart = {
+            id,
+            callID: id,
+            type: 'tool',
+            tool: 'grep',
+            messageID,
+            sessionID,
+            state:
+              index === 0
+                ? {
+                    status: 'completed',
+                    input: { pattern: id },
+                    output: 'match',
+                    title: id,
+                    metadata: {},
+                    time: { start: start - 100, end: start },
+                  }
+                : { status: 'running', input: { pattern: id }, time: { start } },
+          };
+          harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+        }
+      },
+      { sessionID: SESSION, messageID: MESSAGE, toolCount: count }
+    );
+    await page.clock.runFor(2999);
+    const row = list.locator(ROW);
+    await expect(row.locator('.assistant-activity-summary')).toContainText('Explored');
+    const sample = () =>
+      list.evaluate((element) => ({
+        gap: element.scrollHeight - element.clientHeight - element.scrollTop,
+        id: element.querySelector<HTMLElement>('[data-activity-part-id^="follow-"]')?.dataset
+          .activityPartId,
+      }));
+    expect(await sample()).toEqual({ gap: 0, id: 'follow-1' });
+    // Grow the answer just before the first swap, while follow is eight pixels behind.
+    await row.locator('.rendered-markdown').evaluate(async (el) => {
+      el.style.paddingBottom = '8px';
+      await new Promise<void>((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(el);
+      });
+    });
+    expect((await sample()).gap).toBe(8);
+    await page.clock.runFor(1);
+    // Deliver fewer than 30 animation frames per slot. A collapse hold renewed by
+    // each swap would freeze the gap until the running tools finish.
+    const frames = [];
+    for (let i = 0; i < 40; i++) {
+      await page.clock.fastForward(100);
+      frames.push(await sample());
+    }
+    const slots = frames.filter((frame, i, all) => frame.id !== all[i - 1]?.id);
+    expect(slots.map((frame) => frame.id)).toEqual(
+      count === 1 ? ['follow-1'] : ['follow-2', 'follow-1', 'follow-3', 'follow-1']
+    );
+    expect(
+      Math.max(...frames.slice(20).map((frame) => frame.gap)),
+      JSON.stringify(frames.map(({ gap }) => gap))
+    ).toBeLessThanOrEqual(1);
+  });
+}
+
 test('keeps a single Explored summary across hidden tools, rotation, and completion', async ({
   page,
 }) => {

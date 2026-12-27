@@ -275,6 +275,7 @@ describe('StreamingPresentation', () => {
       expect([...queue.visibleActivity()]).toEqual([expected.key]);
       expect(queue.exitingActivity().size).toBe(0);
     }
+    expect(beforeGroup).not.toHaveBeenCalled();
     expect(exits.size).toBe(0);
   });
 

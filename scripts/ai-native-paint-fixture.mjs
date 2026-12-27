@@ -269,6 +269,43 @@ export function nativePaintFixture({ shortPrepend = false } = {}) {
   // The held thumb stays at zero during prepend. Keep the same 200-message
   // viewport history, but prepend just one turn so painted paragraphs overlap.
   const messages = shortPrepend ? initialMessages.slice(-202) : initialMessages;
+  const events = [];
+  if (shortPrepend) {
+    // At scrollTop zero a wrapping prompt would move the answer by a line
+    // with no remaining scroll range to compensate. Only reflow the answer.
+    messages[0].parts[0].text = 'Check the generated change.';
+    messages[1].parts.at(-1).text +=
+      ' Check that this paragraph wraps when the sidebar changes width.';
+  }
+  const finalMessages = structuredClone(messages);
+  if (shortPrepend) {
+    // Checkpoint zero keeps the tail identical during pagination. Resume only
+    // after moving the detached reader to a finished turn near the live answer.
+    const { info, parts } = finalMessages.at(-1);
+    const part = parts.at(-1);
+    const add = (offsetMs, type, properties) =>
+      events.push({ offsetMs, event: { type, properties } });
+    add(0, 'session.status', { sessionID, status: { type: 'busy' } });
+    const running = { ...info, time: { created: info.time.created } };
+    delete running.finish;
+    add(0, 'message.updated', { info: running });
+    for (let index = 1; index <= 12; index++) {
+      const delta = `\n\nStream ${index}. More text arrives below the reader's finished paragraph.`;
+      part.text += delta;
+      add(index * 100, 'message.part.delta', {
+        sessionID,
+        messageID: info.id,
+        partID: part.id,
+        field: 'text',
+        delta,
+      });
+    }
+    add(1300, 'message.updated', { info });
+  }
+  events.push({
+    offsetMs: shortPrepend ? 1400 : 0,
+    event: { type: 'session.idle', properties: { sessionID } },
+  });
   return {
     scenario: 'NATIVE-PAINT',
     session: {
@@ -280,7 +317,7 @@ export function nativePaintFixture({ shortPrepend = false } = {}) {
       time: { created: now, updated: now },
     },
     initialMessages: messages,
-    finalMessages: structuredClone(messages),
-    events: [{ offsetMs: 0, event: { type: 'session.idle', properties: { sessionID } } }],
+    finalMessages,
+    events,
   };
 }

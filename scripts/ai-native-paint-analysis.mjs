@@ -55,6 +55,194 @@ function uniqueMarker(sample, marker) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+// Include both edges so a cluster of terminal frames cannot cover a missed transition.
+export function frameCoverage(epochs, start, end) {
+  const times = [...new Set(epochs.filter((t) => t >= start && t <= end))].toSorted(
+    (a, b) => a - b
+  );
+  const bounds = [start, ...times, end];
+  const maxGapMs = Math.max(...bounds.slice(1).map((time, index) => time - bounds[index]));
+  return {
+    start,
+    end,
+    frames: times.length,
+    maxGapMs,
+    complete: times.length >= 3 && maxGapMs <= 150,
+  };
+}
+
+function anchorIssue(marker, original, sample, expectedY) {
+  if (!marker) return 'missing';
+  if (marker.node !== original.node || marker.textNode !== original.textNode) return 'replaced';
+  if (marker.text !== original.text) return 'text-changed';
+  if (Math.abs(marker.rect.y - expectedY) > 2 || Math.abs(marker.rect.x - original.rect.x) > 2)
+    return 'displaced';
+  if (!marker.hits?.[0]?.containsParagraph) return 'covered';
+  return markerPaintEligibility(marker, sample);
+}
+
+// The held thumb can pin scrollTop at zero, moving every old row down by
+// the prepended page less the history banner. Compute the expected shift
+// from the added row heights and removed banner, independently of row positions.
+export function paginationAnchor(samples, prepend, paint, draws) {
+  if (!prepend) return { verdict: 'BLOCKED', reason: 'no prepend' };
+  const before = samples.find((s) => s.epoch === prepend.referenceDeadline);
+  const after = samples.find((s) => s.epoch === prepend.epoch);
+  const referenceFor = (marker) =>
+    paint.retained.references.find(
+      ([, ref]) => ref.row === marker.row && ref.text === marker.text
+    )?.[1];
+  const original = before?.markers.find(
+    (m) => referenceFor(m) && !anchorIssue(m, m, before, m.rect.y)
+  );
+  if (!original?.textNode) return { verdict: 'BLOCKED', reason: 'no shared painted paragraph' };
+  const held = before.held && after.held && before.top === after.top;
+  const boundary = after.rows.findIndex((row) => row.id === before.firstLoadedMessageId);
+  if (held && (boundary !== 2 || after.rows[0].id !== after.firstLoadedMessageId))
+    return { verdict: 'BLOCKED', reason: 'missing one-turn prepend geometry' };
+  const shift = held
+    ? after.rows.slice(0, boundary).reduce((sum, row) => sum + row.height, 0) +
+      after.bannerHeight -
+      before.bannerHeight
+    : 0;
+  if (!Number.isFinite(shift)) return { verdict: 'BLOCKED', reason: 'missing boundary geometry' };
+  const window = samples.filter((s) => s.label === after.label && s.epoch >= after.epoch);
+  const failures = [];
+  const reference = referenceFor(original);
+  if (reference.node !== original.node || reference.textNode !== original.textNode)
+    failures.push({ epoch: before.epoch, reason: 'replaced-before-prepend' });
+  const expectedY = original.rect.y + shift;
+  for (const sample of window) {
+    const marker = uniqueMarker(sample, original);
+    const reason = anchorIssue(marker, original, sample, expectedY);
+    if (reason) failures.push({ epoch: sample.epoch, reason, y: marker?.rect.y });
+  }
+  const times = paint.inspected
+    .filter((frame) =>
+      frame.markers.some(
+        (m) =>
+          m.afterPrepend &&
+          m.row === original.row &&
+          m.node === original.node &&
+          m.textNode === original.textNode
+      )
+    )
+    .map((frame) => frame.epoch);
+  const coverage = frameCoverage(times, after.epoch, window.at(-1).epoch);
+  const release = window.find((s) => !s.held);
+  // A release-only draw is too late. Count renderer commits independently
+  // of workbench presentations, which can reuse the same sidebar surface.
+  const webviewDraws = draws.filter((t) => t >= coverage.start && t <= coverage.end);
+  const prependDraw = webviewDraws.find((t) => t <= coverage.start + 150);
+  return {
+    verdict: verdict(
+      failures,
+      coverage.complete &&
+        !!release &&
+        times.some((t) => t >= prependDraw && t < release.epoch && t <= coverage.start + 150) &&
+        times.some((t) => t >= release.epoch && t <= coverage.end)
+    ),
+    webviewDraws,
+    row: original.row,
+    node: original.node,
+    textNode: original.textNode,
+    beforeY: original.rect.y,
+    expectedY,
+    held,
+    shift,
+    samples: window.length,
+    coverage,
+    failures,
+  };
+}
+
+export async function analyzeReaderPaint(
+  frames,
+  samples,
+  action,
+  readImage,
+  decode = decodeNativeImage
+) {
+  const { start, finish, host, endHost, name } = action;
+  const original = samples[0]?.markers[0];
+  if (!original?.textNode || !endHost)
+    return { verdict: 'BLOCKED', reason: 'missing original text or host' };
+  const failures = [];
+  const checks = [];
+  const changingWidth = [];
+  let reference;
+  const rightAligned = Math.abs(host.x + host.width - endHost.x - endHost.width) <= 1;
+  const stableHost =
+    (rightAligned || host.x === endHost.x) &&
+    host.y === endHost.y &&
+    host.width === samples[0].width &&
+    endHost.width === samples.at(-1).width;
+  const cropAt = (sample) =>
+    markerCrop(original, {
+      x: host.x + (rightAligned ? host.width - sample.width : 0),
+      y: host.y,
+    });
+  for (const sample of samples) {
+    const reason = anchorIssue(uniqueMarker(sample, original), original, sample, original.rect.y);
+    if (reason) failures.push({ epoch: sample.epoch, reason, y: sample.markers[0]?.rect.y });
+  }
+  for (const { metadata, file } of frames) {
+    const epoch = metadata.timestamp * 1000;
+    const before = samples.findLast((s) => s.epoch <= epoch);
+    const after = samples.find((s) => s.epoch >= epoch);
+    if (!stableHost || !before || !after) continue;
+    if (before.width !== after.width) {
+      changingWidth.push(file);
+      continue;
+    }
+    const image = await decode(await readImage(file));
+    if (image.width !== metadata.deviceWidth || image.height !== metadata.deviceHeight)
+      throw new Error('Reader paint requires 1:1 compositor frames');
+    const crop = cropAt(before);
+    if (!reference && epoch < start) {
+      const points = brightPixels(image, crop);
+      if (isPaintedReference(points, crop)) reference = { file, points };
+    } else if (reference) {
+      const score = glyphContinuity(image, crop, reference.points);
+      const check = { file, epoch, crop, score, width: before.width };
+      checks.push(check);
+      if (score < GLYPH_MATCH_THRESHOLD) failures.push({ ...check, reason: 'glyphs' });
+    }
+  }
+  const times = checks.map((c) => c.epoch);
+  const coverage = frameCoverage(times, start, samples.at(-1).epoch);
+  const settled = frameCoverage(times, finish, samples.at(-1).epoch);
+  const during = frameCoverage(times, start, finish);
+  const streamLengths = new Set(
+    samples.filter((s) => s.epoch >= start && s.epoch <= finish).map((s) => s.streamLength)
+  );
+  const complete =
+    stableHost &&
+    action.changed &&
+    coverage.complete &&
+    settled.complete &&
+    (name !== 'stream' || (during.complete && streamLengths.size >= 3)) &&
+    (name !== 'resize' ||
+      (during.complete && checks.some((c) => c.width !== host.width && c.width !== endHost.width)));
+  return {
+    verdict: verdict(failures, complete),
+    stableHost,
+    reference: reference?.file,
+    row: original.row,
+    node: original.node,
+    textNode: original.textNode,
+    y: original.rect.y,
+    samples: samples.length,
+    streamLengths: name === 'stream' ? streamLengths.size : undefined,
+    coverage,
+    during,
+    settled,
+    changingWidth,
+    checks,
+    failures,
+  };
+}
+
 function oldHeldCrop(marker, before, after, host) {
   const old = uniqueMarker(after, marker);
   if (
@@ -272,6 +460,7 @@ export async function analyzeNativePaint(
         if (isPaintedReference(pixels, crop)) {
           references.set(key, {
             node: marker.node,
+            textNode: marker.textNode,
             text: marker.text,
             points: pixels,
             crop,
@@ -331,11 +520,13 @@ export async function analyzeNativePaint(
       }
     }
     for (const { key, marker, reference, crop, score } of comparisons) {
-      if (reference.node !== marker.node)
+      if (reference.node !== marker.node || reference.textNode !== marker.textNode)
         nodeChanges.set(key, {
           row: marker.row,
           from: reference.node,
           to: marker.node,
+          fromText: reference.textNode,
+          toText: marker.textNode,
           reference: reference.file,
         });
       continuityFrames.add(epoch);
@@ -346,6 +537,7 @@ export async function analyzeNativePaint(
       }
       const check = {
         node: marker.node,
+        textNode: marker.textNode,
         row: marker.row,
         crop,
         score,

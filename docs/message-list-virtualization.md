@@ -790,7 +790,10 @@ Direct input acquires ownership only when it can affect the transcript:
   change as well as for message loading. Chromium keeps an in-flight wheel gesture on the list it
   started in, even while that list is hidden, so the end of a trackpad scroll reaches the next
   session. Downward input must not cancel the initial positioning frame; upward input releases the
-  cover. A width reflow that ends early must restart the follower it suspended.
+  cover. If the opening buffer has yet to mount, translate a mounted row by the actual scroll
+  movement before shorter rows can clamp the destination. The scroll event can arrive after
+  measurement. `scroll-auto-scroll.spec.ts` covers both event orders with 60 px rows and a
+  160 px estimate. A width reflow that ends early must restart the follower it suspended.
 - Returning from a hidden editor catches bottom-follow up before paint, without easing through output
   accumulated while hidden. Keep late restoration measurements immediate until consecutive stable
   frames agree, then restore normal easing. A follow-frame gap of at least 1,000 ms also catches up
@@ -1193,6 +1196,9 @@ Direct input acquires ownership only when it can affect the transcript:
   group after their slot; already-previewed hidden tools group when they complete. Rotation preserves
   the one-item limit per segment and does not animate removal or replay the incoming tool's entrance.
   Reuse the mounted tray within the same activity segment so its content switches at full height and opacity.
+  Pausing a running tool for its replacement must skip the collapse reserve and summary hold.
+  With fewer than 30 frames between swaps, restarting that hold can stall bottom follow indefinitely.
+  `scroll-streaming-presentation.spec.ts` checks the same 8 px of growth with one and three running tools.
   Never rotate between segments: their trays paint on opposite sides of the content, so alternating
   moves that content every second. Running tools in different segments stay visible together.
   Inspecting a tool suspends its segment's rotation until closed;

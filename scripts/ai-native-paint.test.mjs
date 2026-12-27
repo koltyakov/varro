@@ -16,7 +16,13 @@ import {
 import { nativePaintFixture, nativeWheelFixture } from './ai-native-paint-fixture.mjs';
 import { createStreamingServer } from './ai-streaming-server.mjs';
 import { createBootstrapProxy } from './ai-streaming.mjs';
-import { analyzeNativePaint, analyzeWheelPaint } from './ai-native-paint-analysis.mjs';
+import {
+  analyzeNativePaint,
+  analyzeWheelPaint,
+  analyzeReaderPaint,
+  frameCoverage,
+  paginationAnchor,
+} from './ai-native-paint-analysis.mjs';
 import { startPaintTrace, PAINT_TRACE_CATEGORIES } from './ai-native-paint-trace.mjs';
 
 function image() {
@@ -729,7 +735,126 @@ test('retained text fixture keeps the full cold start and prepends one complete 
   const [user, assistant] = retained.initialMessages;
   assert.equal(user.info.role, 'user');
   assert.equal(assistant.info.parentID, user.info.id);
-  assert.deepEqual(retained.finalMessages, retained.initialMessages);
+  assert.deepEqual(retained.finalMessages.slice(0, -1), retained.initialMessages.slice(0, -1));
+  const deltas = retained.events.filter(({ event }) => event.type === 'message.part.delta');
+  assert.equal(deltas.length, 12);
+  assert.equal(
+    retained.finalMessages.at(-1).parts[0].text,
+    retained.initialMessages.at(-1).parts[0].text +
+      deltas.map(({ event }) => event.properties.delta).join('')
+  );
+});
+
+test('coverage requires distinct frames across the interval including both edges', () => {
+  assert.equal(frameCoverage([40, 40, 60], 0, 100).complete, false);
+  assert.equal(frameCoverage([310, 340, 380], 0, 400).complete, false);
+  assert.equal(frameCoverage([30, 50, 100], 0, 400).complete, false);
+  assert.equal(frameCoverage([10, 60, 250, 320], 0, 400).complete, false);
+  assert.equal(frameCoverage([300, 100, 200], 0, 400).complete, true);
+});
+
+test('a held prepend accounts for the page shift once and catches transient replacement or drift', () => {
+  const original = {
+    node: 1,
+    textNode: 2,
+    text: 'answer',
+    row: 'kept',
+    rect: { x: 20, y: 100, width: 120, height: 12 },
+    hits: [{ containsParagraph: true }],
+    styles: [],
+  };
+  const samples = [0, 50, 100, 150, 200].map((epoch) => ({
+    epoch,
+    label: 'first-top',
+    firstLoadedMessageId: epoch ? 'old' : 'current',
+    held: epoch < 150,
+    top: 0,
+    stickyOccluders: [],
+    viewport: { x: 0, y: 0, width: 400, height: 500 },
+    bannerHeight: epoch ? 0 : 20,
+    rows: epoch
+      ? [
+          { id: 'old', height: 40 },
+          { id: 'response', height: 60 },
+          { id: 'current', y: 90 },
+        ]
+      : [{ id: 'current', y: 10 }],
+    markers: [{ ...original, rect: { ...original.rect, y: epoch ? 180 : 100 } }],
+  }));
+  const check = (draws = [55]) =>
+    paginationAnchor(
+      samples,
+      { epoch: 50, referenceDeadline: 0 },
+      {
+        retained: { references: [[1, original]] },
+        inspected: [60, 120, 180].map((epoch) => ({
+          epoch,
+          markers: [{ ...original, afterPrepend: true }],
+        })),
+      },
+      draws
+    );
+  assert.equal(check().verdict, 'PASS');
+  assert.equal(check([160]).verdict, 'BLOCKED');
+  samples[1].rows[0].height += 10;
+  assert.equal(check().verdict, 'FAIL');
+  samples[1].rows[0].height -= 10;
+  samples[2].markers[0].rect.y += 3;
+  assert.equal(check().verdict, 'FAIL');
+  samples[2].markers[0].textNode++;
+  assert.equal(check().failures[0].reason, 'replaced');
+  samples[2].markers = [];
+  assert.equal(check().failures[0].reason, 'missing');
+});
+
+test('reader requires an actual change, painted reference, in-flight stream and surviving text node', async () => {
+  const { good, blank, width, height } = paragraphFrames();
+  const samples = Array.from({ length: 12 }, (_, i) => ({
+    epoch: i * 50,
+    streamLength: i * 10,
+    width,
+    viewport: { x: 0, y: 0, width, height },
+    stickyOccluders: [],
+    markers: [
+      {
+        node: 1,
+        textNode: 3,
+        row: 'answer',
+        text: 'visible',
+        hits: [{ containsParagraph: true }],
+        styles: [],
+        rect: { x: 20, y: 120, width: 100, height: 10 },
+      },
+    ],
+  }));
+  const frames = samples.slice(1).map((s) => ({
+    file: s.epoch,
+    metadata: {
+      timestamp: (s.epoch - 25) / 1000,
+      deviceWidth: width,
+      deviceHeight: height,
+    },
+  }));
+  const host = { x: 0, y: 0, width };
+  const action = { start: 100, finish: 350, host, endHost: host, name: 'stream', changed: true };
+  const analyze = (missing = []) =>
+    analyzeReaderPaint(
+      frames,
+      samples,
+      action,
+      (file) => (missing.includes(file) ? blank : good),
+      (decoded) => decoded
+    );
+  assert.equal((await analyze()).verdict, 'PASS');
+  assert.equal((await analyze([50, 100])).verdict, 'BLOCKED');
+  assert.equal((await analyze([200])).verdict, 'FAIL');
+  action.changed = false;
+  assert.equal((await analyze()).verdict, 'BLOCKED');
+  action.changed = true;
+  frames.splice(2, 5);
+  assert.equal((await analyze()).verdict, 'BLOCKED');
+  samples[4].markers[0].textNode++;
+  assert.equal((await analyze()).verdict, 'FAIL');
 });
 
 test('observes ordered page IDs before the bootstrap proxy streams the body', async () => {

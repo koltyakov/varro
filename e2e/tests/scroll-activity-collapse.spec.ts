@@ -302,12 +302,13 @@ for (const scenario of exitCases) {
       'The same logical summary must remain fixed through exit and Thinking handoff'
     ).toBeLessThanOrEqual(1);
     if (scenario.name === 'three simultaneous') {
+      const list = page.locator('.interactive-list');
       // Thinking fills part of the departed tray, so the reserve must not overshoot the bottom.
       await expect
         .poll(() =>
-          page
-            .locator('.interactive-list')
-            .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+          list.evaluate(
+            (element) => element.scrollHeight - element.clientHeight - element.scrollTop
+          )
         )
         .toBeLessThanOrEqual(1);
       const appendReserve = page.locator('.append-scroll-bottom-reserve');
@@ -319,15 +320,15 @@ for (const scenario of exitCases) {
         (await page
           .locator('.interactive-loading-row')
           .evaluate((element) => element.getBoundingClientRect().height));
-      const appendText = (text: string) =>
-        page.evaluate(
-          (payload) => {
+      const continuation = await list.evaluate(
+        async (element, { sessionID, messageID }) => {
+          const appendText = (text: string) => {
             const part: Part = {
               id: 'activity-replacement-text',
-              sessionID: payload.sessionId,
-              messageID: payload.messageID,
+              sessionID,
+              messageID,
               type: 'text',
-              text: payload.text,
+              text,
             };
             const harness = (
               window as typeof window & { __varroE2E: { updateMessagePart: (part: Part) => void } }
@@ -340,22 +341,24 @@ for (const scenario of exitCases) {
               },
               '*'
             );
-          },
-          { sessionId, messageID: targetMessageId, text }
-        );
-      // Small real growth must not move the preceding transcript or grow reserved space. A large
-      // all-at-once replacement only proves eventual cleanup and misses premature consumption.
-      const continuationGeometry = page
-        .locator('.interactive-list')
-        .evaluate(async (element, messageId) => {
+          };
+          // A fixed frame count can land on either side of Thinking's 600 ms delay.
+          // Start with the text event and sample through the return and bottom follow.
           const samples = [];
-          for (let frame = 0; frame < 30; frame += 1) {
+          let returnFrame = -1;
+          let settledFrames = 0;
+          const started = performance.now();
+          appendText('A short continuation.');
+          for (let frame = 0; performance.now() - started < 10_000; frame += 1) {
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-            const row = element.querySelector<HTMLElement>(`[data-msg-id="${messageId}"]`)!;
+            const row = element.querySelector<HTMLElement>(`[data-msg-id="${messageID}"]`)!;
             const summary = row.querySelector<HTMLElement>('.assistant-activity-summary')!;
-            const loading = element.querySelector<HTMLElement>('.interactive-loading-row');
-            samples.push({
+            const loading = element.querySelector<HTMLElement>(
+              '.interactive-loading-row:not(.trailing-assistant-summary-row)'
+            );
+            const sample = {
               frame,
+              elapsedMs: performance.now() - started,
               top: summary.getBoundingClientRect().top - element.getBoundingClientRect().top,
               scrollTop: element.scrollTop,
               scrollHeight: element.scrollHeight,
@@ -369,27 +372,26 @@ for (const scenario of exitCases) {
               text:
                 row.querySelector('[data-assistant-render-key="part:activity-replacement-text"]')
                   ?.textContent ?? '',
-            });
+            };
+            samples.push(sample);
+            if (sample.text && sample.loadingReserved === false && sample.loadingHeight > 0) {
+              if (returnFrame < 0) returnFrame = frame;
+              const distance = sample.scrollHeight - sample.viewport - sample.scrollTop;
+              settledFrames = Math.abs(distance) <= 1 ? settledFrames + 1 : 0;
+            } else {
+              settledFrames = 0;
+            }
+            if (settledFrames === 3) {
+              appendText(
+                Array.from({ length: 24 }, (_, i) => `Replacement paragraph ${i + 1}.`).join('\n\n')
+              );
+              break;
+            }
           }
-          return samples;
-        }, targetMessageId);
-      await appendText('A short continuation.');
-      await expect(page.locator('.interactive-list')).toContainText('A short continuation.');
-      await expect
-        .poll(() =>
-          page
-            .locator('.interactive-list')
-            .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
-        )
-        .toBeLessThanOrEqual(1);
-      const top = await page
-        .locator(`[data-msg-id="${targetMessageId}"] .assistant-activity-summary`)
-        .evaluate(
-          (element) =>
-            element.getBoundingClientRect().top -
-            element.closest('.interactive-list')!.getBoundingClientRect().top
-        );
-      const continuationSamples = await continuationGeometry;
+          return { samples, returnFrame, settledFrames };
+        },
+        { sessionID: sessionId, messageID: targetMessageId }
+      );
       const continuationGeometryPath = test.info().outputPath('continuation-geometry.json');
       await writeFile(
         continuationGeometryPath,
@@ -398,8 +400,7 @@ for (const scenario of exitCases) {
             before: result.before,
             originalReserve,
             replacementBudget,
-            top,
-            samples: continuationSamples,
+            ...continuation,
           },
           null,
           2
@@ -409,36 +410,62 @@ for (const scenario of exitCases) {
         path: continuationGeometryPath,
         contentType: 'application/json',
       });
-      // The hidden Thinking slot can transfer into the consumable spacer while text enters.
-      // Assert that combined replacement space never grows, then check the settled spacer too.
+      expect(
+        continuation.returnFrame,
+        'Thinking must return after the short continuation'
+      ).toBeGreaterThan(0);
+      const handoff = continuation.samples.slice(0, continuation.returnFrame);
+      const lastHidden = handoff.at(-1)!;
+      const follow = continuation.samples.slice(continuation.returnFrame);
+      const returned = follow[0]!;
+      expect(lastHidden.text).toContain('A short continuation.');
+      expect(lastHidden.loadingReserved).toBe(true);
+      expect(lastHidden.loadingHeight).toBe(0);
+      expect(returned.elapsedMs).toBeGreaterThanOrEqual(599);
+      // The hidden Thinking slot can transfer into the spacer without growing the total reserve.
       expect(
         Math.max(
-          ...continuationSamples.map(
+          ...continuation.samples.map(
             (sample) => sample.append + (sample.loadingReserved ? sample.loadingHeight : 0)
           )
         )
       ).toBeLessThanOrEqual(replacementBudget + 1);
-      // The continuation may consume the whole reserve, which removes its spacer.
+      expect(lastHidden.append).toBeLessThanOrEqual(originalReserve);
       expect(
-        await appendReserve.evaluateAll((elements) =>
-          elements.reduce((total, element) => total + element.getBoundingClientRect().height, 0)
-        )
-      ).toBeLessThanOrEqual(originalReserve);
-      expect(Math.abs(top - result.before)).toBeLessThanOrEqual(1);
-      expect(
-        Math.max(...continuationSamples.map((sample) => Math.abs(sample.top - result.before)))
+        Math.abs(lastHidden.scrollHeight - lastHidden.viewport - lastHidden.scrollTop)
       ).toBeLessThanOrEqual(1);
-      await appendText(
-        Array.from({ length: 24 }, (_, index) => `Replacement paragraph ${index + 1}.`).join('\n\n')
+      expect(
+        Math.max(...handoff.map((sample) => Math.abs(sample.top - result.before)))
+      ).toBeLessThanOrEqual(1);
+
+      // Only the portion of the returning row that exceeds the remaining spacer adds height.
+      const travel = Math.max(0, returned.loadingHeight - lastHidden.append);
+      let previous = lastHidden;
+      for (const sample of follow) {
+        const scrolled = sample.scrollTop - lastHidden.scrollTop;
+        expect(sample.scrollTop).toBeGreaterThanOrEqual(previous.scrollTop);
+        expect(scrolled).toBeLessThanOrEqual(travel + 1);
+        expect(Math.abs(result.before - sample.top - scrolled)).toBeLessThanOrEqual(1);
+        previous = sample;
+      }
+      expect(continuation.settledFrames, 'Bottom follow must settle after Thinking returns').toBe(
+        3
       );
+      expect(Math.abs(previous.scrollTop - lastHidden.scrollTop - travel)).toBeLessThanOrEqual(1);
+      expect(Math.abs(result.before - previous.top - travel)).toBeLessThanOrEqual(1);
+
+      await expect(list).toContainText('Replacement paragraph 24.');
       await expect(appendReserve).toHaveCount(0);
       await expect
         .poll(() =>
-          page
-            .locator('.interactive-list')
-            .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)
+          list.evaluate(
+            (element) => element.scrollHeight - element.clientHeight - element.scrollTop
+          )
         )
         .toBeLessThanOrEqual(2);
+      expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(
+        previous.scrollTop
+      );
     }
   });
 }

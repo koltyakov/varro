@@ -4817,6 +4817,8 @@ function createScenarioState(name: ScenarioName): ScenarioState {
       new URLSearchParams(window.location.search).get('tallThinkingAnchor') === '1';
     const thinkingUnmountAnchor =
       new URLSearchParams(window.location.search).get('thinkingUnmountAnchor') === '1';
+    const thinkingLastAnswer =
+      new URLSearchParams(window.location.search).get('thinkingLastAnswer') === '1';
     const session = makeSession(
       'session-heterogeneous-large-transcript',
       'Chat scroll jitter and e2e regression tests',
@@ -4889,7 +4891,11 @@ function createScenarioState(name: ScenarioName): ScenarioState {
                 : '- measured row height should include padding',
         ].join('\n'),
         [
-          ...((thinkingUnmountAnchor ? index <= 100 : index % 4 === 0)
+          ...((
+            thinkingUnmountAnchor
+              ? index <= 100 || (thinkingLastAnswer && index === 119)
+              : index % 4 === 0
+          )
             ? [
                 makeReasoningPart(
                   session.id,
@@ -4926,7 +4932,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
             : []),
         ]
       );
-      if (index === 60) {
+      if (index === 60 || (thinkingLastAnswer && index === 119)) {
         // Match live turns where completed reasoning precedes the final Markdown response.
         firstAssistant.parts = [...firstAssistant.parts.slice(1), firstAssistant.parts[0]!];
       }
