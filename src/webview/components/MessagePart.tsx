@@ -36,9 +36,10 @@ import {
   setMessageBlockHeight,
 } from '../lib/tool-call-expansion-state';
 import { AgentChip } from './message/AgentChip';
+import { compactionLabel } from './message/CompactionDivider';
 import { InlineMessageImage } from './InlineMessageImage';
 import { FileTypeIcon } from './FileTypeIcon';
-import { lightBulbIcon, navArrowRightIcon } from '../lib/ui-icons';
+import { compressIcon, lightBulbIcon, navArrowRightIcon } from '../lib/ui-icons';
 import { UiIcon } from './UiIcon';
 import { FormattedModelName } from './chat-input/ToolbarPickers';
 import { createDeferredPart, deferredFilePath } from '../lib/deferred-content';
@@ -89,9 +90,18 @@ export function MessagePart(props: {
       case 'retry':
         return <RetryNotice part={part} />;
       case 'compaction':
+        if (part.auto) {
+          if (part.status === 'running') return null;
+          return (
+            <div class="assistant-activity-compaction" role="note">
+              <UiIcon source={compressIcon} width={12} height={12} aria-hidden="true" />
+              {compactionLabel(part)}
+            </div>
+          );
+        }
         return (
           <div class="chat-compaction-notice">
-            - context compacted ({part.auto ? 'auto' : 'manual'})
+            - context compacted (manual)
             <Show when={part.overflow}> after overflow</Show>
           </div>
         );

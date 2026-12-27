@@ -908,8 +908,9 @@ describe('MessagePart', () => {
     });
     flushSolid();
 
-    expect(container?.textContent).toContain('context compacted (auto)');
-    expect(container?.textContent).toContain('after overflow');
+    expect(container?.querySelector('.assistant-activity-compaction')?.textContent).toBe(
+      'Context compacted (auto, after overflow)'
+    );
   });
 
   it('hides empty subtask agent metadata', () => {

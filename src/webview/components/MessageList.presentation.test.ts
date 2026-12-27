@@ -7,6 +7,7 @@ import type { SessionMessageAssistant } from '@opencode/client';
 import {
   replaceMessages,
   setMessagesIncremental,
+  setSessionCompacting,
   setShowFileDiffs,
   setState,
   state,
@@ -565,6 +566,7 @@ describe('streaming presentation handoff', () => {
     { boundary: 'compaction', delay: 0 },
     { boundary: 'compaction', delay: 600 },
     { boundary: 'compaction', delay: 1_400 },
+    { boundary: 'completed compaction', delay: 600 },
   ])(
     'groups the remaining burst immediately when $boundary arrives after $delay ms',
     async ({ boundary, delay }) => {
@@ -584,8 +586,8 @@ describe('streaming presentation handoff', () => {
         expect(container?.querySelectorAll('.assistant-active-activity-item')).toHaveLength(1);
       }
 
-      if (boundary === 'compaction') {
-        // Metadata can precede the divider part. It must not reset the active turn.
+      if (boundary === 'compaction' || boundary === 'completed compaction') {
+        // Metadata can precede the compaction part. It must not reset the active turn.
         setMessagesIncremental([...state.messages, { info: userMessage('compaction'), parts: [] }]);
         flushSolid();
         upsertPart({
@@ -594,10 +596,10 @@ describe('streaming presentation handoff', () => {
           sessionID: 'session-1',
           type: 'compaction',
           auto: true,
-          status: 'running',
+          status: boundary === 'completed compaction' ? 'completed' : 'running',
         });
         flushSolid();
-        expect(container?.textContent).toContain('Compacting context');
+        expect(container?.querySelector('.message-compaction-divider')).toBeNull();
       } else if (boundary === 'text') {
         upsertPart({ ...textPart('answer-text', 'The queue is ready.'), messageID: 'answer' });
         flushSolid();
@@ -728,6 +730,7 @@ describe('streaming presentation handoff', () => {
         info: userMessage('compaction'),
         parts: [compactionPart],
       };
+      setSessionCompacting('session-1', true);
       setMessagesIncremental([...state.messages, compaction]);
       flushSolid();
       for (let frame = 0; frame < 20; frame += 1) {
@@ -735,11 +738,31 @@ describe('streaming presentation handoff', () => {
         await vi.advanceTimersByTimeAsync(16);
         flushSolid();
       }
-      expect(container?.textContent).toContain('Compacting context');
+      if (auto) {
+        expect(
+          container?.querySelector(
+            '.interactive-loading-row:not(.is-reserved) .loading-indicator.is-compacting .loading-verb'
+          )?.textContent
+        ).toBe('Compacting');
+        expect(container?.querySelector('.message-compaction-divider')).toBeNull();
+        expect(container?.querySelector('.assistant-activity-compaction')).toBeNull();
+      } else {
+        expect(container?.querySelector('.manual-compaction-action')?.textContent).toContain(
+          'Compacting context'
+        );
+      }
 
+      setSessionCompacting('session-1', false);
       upsertPart({ ...compactionPart, status: 'completed' });
       flushSolid();
-      expect(container?.textContent).toContain('Context compacted');
+      expect(container?.querySelector('.loading-indicator.is-compacting')).toBeNull();
+      if (auto) {
+        expect(container?.textContent).not.toContain('Context compacted');
+      } else {
+        expect(container?.querySelector('.manual-compaction-action')?.textContent).toContain(
+          'Context compacted manually'
+        );
+      }
       setMessagesIncremental([
         ...state.messages,
         {

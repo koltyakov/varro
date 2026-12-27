@@ -8891,12 +8891,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     return compactActivityMessages().filter((message) => {
       const isTurnAssistant = turn?.assistantMessageIds.has(message.info.id) ?? false;
       if (message.info.id === turn?.userMessageId || isTurnAssistant) inTurn = true;
-      // Compaction paints outside assistant rows, but still ends preceding activity previews.
-      // Keep it in transcript order without replacing the real prompt's presentation identity.
+      // Even folded compactions end preceding previews without replacing the real prompt.
       return (
         isTurnAssistant ||
         (inTurn &&
-          message.info.role === 'user' &&
+          (message.info.role === 'user' || message.info.mode === 'automatic') &&
           message.parts.some((part) => part.type === 'compaction'))
       );
     });
@@ -9258,7 +9257,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             ).has(part.messageID),
             expanded: expandedActivityKeys.has(key),
           });
-        } else if (shouldShowAssistantPartInline(part)) {
+        } else if (part.type === 'compaction' || shouldShowAssistantPartInline(part)) {
           items.push({ key, partId: part.id, kind: 'instant' });
         }
       }

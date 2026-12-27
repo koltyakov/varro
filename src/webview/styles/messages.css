@@ -722,6 +722,16 @@
   margin-top: 8px;
 }
 
+.assistant-activity-compaction {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  color: var(--color-vscode-fg-muted);
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+
 .assistant-activity-detail {
   --assistant-activity-tint: var(--color-vscode-fg-muted);
 

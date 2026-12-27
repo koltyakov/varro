@@ -1,5 +1,5 @@
 import { isAbortedToolError } from '../../shared/error-classification';
-import type { Part, ToolPart } from '../types';
+import type { CompactionPart, Part, ToolPart } from '../types';
 import { getToolFileChange, getToolReadPath } from './tool-file-change';
 import { isReasoningPartVisible } from './reasoning-content';
 import { showThinking } from './state';
@@ -12,6 +12,23 @@ import {
 
 export function isWorkspaceDirectoryText(text: string) {
   return text.startsWith('[Working directory:');
+}
+
+// Legacy history has no status on completed compactions.
+export function isCompletedAutoCompaction(
+  part: Part
+): part is CompactionPart & { auto: true; status?: 'completed' } {
+  return (
+    part.type === 'compaction' &&
+    part.auto &&
+    (part.status === 'completed' || part.status === undefined)
+  );
+}
+
+export function showsCompactionDivider(
+  part: Part
+): part is CompactionPart & ({ auto: false } | { status: 'failed' }) {
+  return part.type === 'compaction' && (!part.auto || part.status === 'failed');
 }
 
 export function shouldShowAssistantPartInHighlightedCard(part: Part) {
@@ -80,9 +97,10 @@ export function shouldShowAssistantPartInline(part: Part, respectThinkingToggle 
       return part.text.trim().length > 0;
     case 'reasoning':
       return respectThinkingToggle ? showThinking() && isReasoningPartVisible(part) : true;
+    case 'compaction':
+      return showsCompactionDivider(part);
     case 'agent':
     case 'retry':
-    case 'compaction':
     case 'subtask':
     case 'file':
       return true;

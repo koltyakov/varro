@@ -25,7 +25,11 @@ import { editingMessageId, startEditingMessage } from '../lib/message-edit-state
 import { collapseLeadingDuplicateFileEvents } from '../lib/message-event-collapse';
 import { isAssistantMessage } from '../lib/message-metrics';
 import { formatMessageSentTime } from '../lib/message-time';
-import { isWorkspaceDirectoryText, shouldShowAssistantPartInline } from '../lib/part-utils';
+import {
+  isWorkspaceDirectoryText,
+  shouldShowAssistantPartInline,
+  showsCompactionDivider,
+} from '../lib/part-utils';
 import {
   markProviderAuthFailure,
   providerAuthRestoredForMessage,
@@ -521,15 +525,15 @@ export function Message(props: {
   };
   const compactionDivider = createMemo<CompactionPart | null>(() => {
     const parts = normalizedParts();
-    const compactions = parts.filter((part): part is CompactionPart => part.type === 'compaction');
-    if (compactions.length === 0) return null;
+    const divider = parts.findLast(showsCompactionDivider);
+    if (!divider) return null;
     const hasOtherVisibleContent = parts.some((part) => {
       if (part.type === 'compaction') return false;
       if (part.type === 'text') return (getEffectivePartText(part) || '').trim().length > 0;
       if (part.type === 'file') return true;
       return false;
     });
-    return hasOtherVisibleContent ? null : compactions[compactions.length - 1]!;
+    return hasOtherVisibleContent ? null : divider;
   });
   const shouldRender = () => {
     if (compactionDivider()) return true;

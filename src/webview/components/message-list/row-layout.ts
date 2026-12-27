@@ -6,7 +6,11 @@ import {
 } from '../../lib/assistant-activity';
 import { isAbortedAssistantError } from '../../../shared/error-classification';
 import { isAssistantMessage } from '../../lib/message-metrics';
-import { isWorkspaceDirectoryText, shouldShowAssistantPartInline } from '../../lib/part-utils';
+import {
+  isWorkspaceDirectoryText,
+  shouldShowAssistantPartInline,
+  showsCompactionDivider,
+} from '../../lib/part-utils';
 import { isReasoningPartVisible } from '../../lib/reasoning-content';
 import {
   getToolFileChangeSignature,
@@ -417,7 +421,17 @@ export function getCompactActivityDisclosureLayoutSignatures(
               (part) => `${part.messageID}\u0000${part.id}\u0000${getPartLayoutState?.(part) ?? ''}`
             )
             .join('\u0002');
-          const signature = `${group.key}\u0000${group.ownerMessageId}\u0000${group.ownerPartId}\u0000${isExpanded(group.key) ? 'expanded' : 'collapsed'}\u0000${partSignature}`;
+          const expanded = isExpanded(group.key);
+          const markers =
+            expanded && group.compactions
+              ? JSON.stringify(
+                  [...group.compactions].map(([key, parts]) => [
+                    key,
+                    parts.map((part) => [part.id, part.overflow]),
+                  ])
+                )
+              : '';
+          const signature = `${group.key}\u0000${group.ownerMessageId}\u0000${group.ownerPartId}\u0000${expanded ? 'expanded' : 'collapsed'}\u0000${partSignature}${markers}`;
           groupSignatures.set(group, signature);
           return signature;
         })
@@ -458,7 +472,7 @@ export function getRenderEmptyMessageIds(
       if (
         !hasUserMessageContent(parsed) &&
         parsed.automaticActions.length === 0 &&
-        !message.parts.some((part) => part.type === 'compaction') &&
+        !message.parts.some(showsCompactionDivider) &&
         message.info.summary?.diffsOmitted !== true
       ) {
         result.add(message.info.id);

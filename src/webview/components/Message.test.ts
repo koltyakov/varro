@@ -255,7 +255,7 @@ describe('V2 generated transcript rendering', () => {
     }
   );
 
-  it('renders a completed native summary as a context divider without a user card', () => {
+  it('keeps an isolated automatic compaction out of the transcript', () => {
     const projected = projectV2Message(
       {
         id: 'msg_compaction',
@@ -269,10 +269,9 @@ describe('V2 generated transcript rendering', () => {
     );
     mount(() => Message(fixture<MessageEntry>(projected)));
     expect(container?.querySelector('.user-message-card')).toBeNull();
-    expect(container?.querySelector('.message-compaction-divider')?.textContent).toContain(
-      'Context compacted (auto)'
-    );
-    expect(container?.textContent).not.toContain('Generated context');
+    expect(container?.querySelector('.message-compaction-divider')).toBeNull();
+    expect(container?.querySelector('.assistant-activity-summary')).toBeNull();
+    expect(container?.textContent).toBe('');
   });
 
   it.each([

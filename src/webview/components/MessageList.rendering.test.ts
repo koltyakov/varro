@@ -27,7 +27,15 @@ import {
   upsertMessage,
   upsertMessageInfo,
 } from '../lib/state';
-import type { MessageEntry, Part, Permission, QuestionRequest, TextPart, ToolPart } from '../types';
+import type {
+  CompactionPart,
+  MessageEntry,
+  Part,
+  Permission,
+  QuestionRequest,
+  TextPart,
+  ToolPart,
+} from '../types';
 import type { AssistantActivityGroupInfo } from '../lib/assistant-activity';
 import { MessageList, getNewlyAppendedMessageIds, getPromptNumberMap } from './MessageList';
 import { getRenderEmptyMessageIds } from './message-list/row-layout';
@@ -182,6 +190,167 @@ describe.each(['history', 'live'] as const)('subagent result notifications (%s)'
       expect(state.messages[1]?.parts[0]).toMatchObject(result);
     }
   );
+});
+
+describe('automatic compaction in Explored', () => {
+  const compact: CompactionPart = {
+    id: 'compact-part',
+    sessionID: 'session-1',
+    messageID: 'compact',
+    type: 'compaction',
+    auto: true,
+    status: 'completed',
+  };
+
+  function transcript(part: CompactionPart, role: 'user' | 'assistant'): MessageEntry[] {
+    const failed: ToolPart = {
+      ...toolPart('failed', 'after', 'failed-call'),
+      state: {
+        status: 'error',
+        input: { command: 'npm test' },
+        error: 'Tests failed',
+        time: { start: 4, end: 5 },
+      },
+    };
+    return [
+      { info: userMessage('prompt'), parts: [textPart('prompt-part', 'Check the tests')] },
+      {
+        info: assistantMessage('before', { parentID: 'prompt' }),
+        parts: [completedReadPart('read-1', 'before', 'call-1', { start: 1, end: 2 })],
+      },
+      {
+        info:
+          role === 'user'
+            ? userMessage('compact')
+            : assistantMessage('compact', { parentID: 'prompt' }),
+        parts: [part],
+      },
+      {
+        info: assistantMessage('after', { parentID: 'prompt' }),
+        parts: [completedReadPart('read-2', 'after', 'call-2', { start: 3, end: 4 }), failed],
+      },
+    ];
+  }
+
+  it.each(['user', 'assistant'] as const)(
+    'merges across a %s marker and only shows it in order on expansion',
+    (role) => {
+      openSession(transcript(compact, role));
+      const list = mountList();
+      const summaries = list.querySelectorAll<HTMLButtonElement>(
+        'button.assistant-activity-summary'
+      );
+      expect(summaries).toHaveLength(1);
+      const summary = summaries[0]!;
+      expect(summary.textContent).toBe('Explored: 2 files, 1 failed');
+      expect(summary.querySelector('.assistant-activity-summary-failed')?.textContent).toBe(
+        '1 failed'
+      );
+      expect(list.textContent).not.toContain('Context compacted');
+      expect(list.querySelector('[data-msg-id="compact"]')?.classList).toContain(
+        'interactive-item-render-empty'
+      );
+      summary.click();
+      flushSolid();
+      expect(
+        [...list.querySelectorAll<HTMLElement>('.assistant-activity-detail')].map(
+          (row) => row.dataset.toolKind
+        )
+      ).toEqual(['read', 'compaction', 'read', 'terminal']);
+      expect(list.querySelector('.assistant-activity-compaction')?.textContent).toBe(
+        'Context compacted (auto)'
+      );
+      expect(summary.textContent).toBe('Explored: 2 files, 1 failed');
+      summary.click();
+      flushSolid();
+      expect(list.textContent).not.toContain('Context compacted');
+      expect(list.querySelectorAll('.assistant-activity-detail')).toHaveLength(0);
+    }
+  );
+
+  it('merges on completion without closing an already expanded group or crossing prose', () => {
+    const messages = transcript({ ...compact, status: 'running' }, 'user');
+    openSession(messages);
+    const list = mountList();
+    const summary = list.querySelector<HTMLButtonElement>('button.assistant-activity-summary')!;
+    summary.click();
+    flushSolid();
+    expect(list.querySelector('.assistant-activity-compaction')).toBeNull();
+    upsertPart(compact);
+    flushSolid();
+    expect(list.querySelectorAll('button.assistant-activity-summary')).toHaveLength(1);
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    expect(summary.textContent).toBe('Explored: 2 files, 1 failed');
+    expect(list.querySelectorAll('.assistant-activity-compaction')).toHaveLength(1);
+
+    setMessagesIncremental([
+      ...state.messages,
+      {
+        info: assistantMessage('prose', { parentID: 'prompt' }),
+        parts: [{ ...textPart('answer', 'The tests failed.'), messageID: 'prose' }],
+      },
+      {
+        info: userMessage('isolated'),
+        parts: [{ ...compact, id: 'isolated-part', messageID: 'isolated' }],
+      },
+      { info: userMessage('next'), parts: [textPart('next-prompt', 'Try again')] },
+    ]);
+    flushSolid();
+    expect(list.querySelectorAll('.assistant-activity-compaction')).toHaveLength(1);
+    expect(list.querySelectorAll('button.assistant-activity-summary')).toHaveLength(1);
+  });
+
+  it('restores the failed divider and keeps groups separate when a running compaction fails', () => {
+    openSession(transcript({ ...compact, status: 'running' }, 'user'));
+    const list = mountList();
+    expect(list.querySelector('[data-msg-id="compact"]')?.classList).toContain(
+      'interactive-item-render-empty'
+    );
+    upsertPart({ ...compact, status: 'failed', error: 'Summary failed' });
+    flushSolid();
+    expect(list.querySelector('[data-msg-id="compact"]')?.classList).not.toContain(
+      'interactive-item-render-empty'
+    );
+    expect(list.querySelector('.message-compaction-divider')?.textContent).toContain(
+      'Context compaction failed (auto): Summary failed'
+    );
+    expect(
+      [...list.querySelectorAll('button.assistant-activity-summary')].map(
+        (button) => button.textContent
+      )
+    ).toEqual(['Explored: 1 file', 'Explored: 1 file, 1 failed']);
+  });
+
+  it('keeps consecutive markers in order and stops grouping at a manual compaction', () => {
+    const messages = transcript(compact, 'user');
+    messages.splice(
+      3,
+      0,
+      {
+        info: userMessage('overflow'),
+        parts: [
+          { ...compact, id: 'legacy', messageID: 'overflow', status: undefined, overflow: true },
+        ],
+      },
+      {
+        info: userMessage('manual'),
+        parts: [{ ...compact, id: 'manual-part', messageID: 'manual', auto: false }],
+      }
+    );
+    openSession(messages);
+    const list = mountList();
+    const summaries = list.querySelectorAll<HTMLButtonElement>('button.assistant-activity-summary');
+    expect(summaries).toHaveLength(2);
+    expect(summaries[0]?.textContent).toBe('Explored: 1 file');
+    expect(list.querySelector('.manual-compaction-action')?.textContent).toBe(
+      'Context compacted manually'
+    );
+    summaries[0]!.click();
+    flushSolid();
+    expect(
+      [...list.querySelectorAll('.assistant-activity-compaction')].map((note) => note.textContent)
+    ).toEqual(['Context compacted (auto)', 'Context compacted (auto, after overflow)']);
+  });
 });
 
 describe('manual compaction actions', () => {
@@ -1946,25 +2115,39 @@ describe('MessageList compact activity', () => {
     ]);
   });
 
-  it('keeps compaction dividers in virtual height accounting for both message roles', () => {
-    const messages: MessageEntry[] = [
-      userMessage('compact-user'),
-      assistantMessage('compact-assistant'),
-    ].map((info) => ({
-      info,
-      parts: [
-        {
-          id: `part-${info.id}`,
-          messageID: info.id,
-          sessionID: info.sessionID,
-          type: 'compaction',
-          auto: true,
-        },
-      ],
-    }));
+  it.each([
+    { auto: true, status: undefined, empty: true },
+    { auto: true, status: 'completed', empty: true },
+    { auto: true, status: 'running', empty: true },
+    { auto: true, status: 'failed', empty: false },
+    { auto: false, status: 'completed', empty: false },
+    { auto: false, status: 'running', empty: false },
+    { auto: false, status: 'failed', empty: false },
+  ] as const)(
+    'accounts for compaction height for both roles with auto=$auto status=$status',
+    ({ auto, status, empty }) => {
+      const messages: MessageEntry[] = [
+        userMessage('compact-user'),
+        assistantMessage('compact-assistant'),
+      ].map((info) => ({
+        info,
+        parts: [
+          {
+            id: `part-${info.id}`,
+            messageID: info.id,
+            sessionID: info.sessionID,
+            type: 'compaction',
+            auto,
+            status,
+          },
+        ],
+      }));
 
-    expect([...getRenderEmptyMessageIds(messages, new Map(), () => false)]).toEqual([]);
-  });
+      expect([...getRenderEmptyMessageIds(messages, new Map(), () => false)]).toEqual(
+        empty ? ['compact-user', 'compact-assistant'] : []
+      );
+    }
+  );
 
   it('derives bordered adjacency from collapsed file-edit rows', async () => {
     const firstEdit = toolPart('edit-1', 'assistant-1', 'call-edit-1');

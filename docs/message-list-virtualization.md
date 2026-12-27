@@ -211,10 +211,12 @@ the shared invariants below remain true.
 - Removing a semantic zero-height classification makes any cached zero provisional. Delete the stale
   measurement, dirty the prefix from that row, and force bounded hydration so newly visible content
   cannot remain trapped behind a zero-height virtual range.
-- Compaction-only user messages paint an automatic divider or a manual action and must have a measured
-  nonzero height. Keep the preceding turn's summary before a manual compaction action, in its measured
-  message row rather than the trailing summary slot. Treating compaction rows as empty makes virtual
-  unmounts briefly shrink the scroll range and clamp bottom follow.
+- Manual compaction actions and failed automatic compactions have a measured nonzero height. Keep the
+  preceding turn's summary in its measured message row before a manual action. Running automatic
+  compaction uses the live status slot. A successful automatic compaction joins adjacent Explored
+  activity without adding a count or a standalone row. Its marker belongs to the preceding activity,
+  or the start of the following group if it comes first. Include markers in expanded row measurements
+  only. An isolated marker has no disclosure and takes no space.
 - Synthetic user-role text uses expandable tool-style automatic actions, never editable user cards.
   Mixed messages keep these actions outside the real prompt. Action-only messages join adjacent
   Explored groups through a presentation-only projection preserving message and part IDs. Non-owner
@@ -1314,9 +1316,9 @@ Direct input acquires ownership only when it can affect the transcript:
   Each newly queued part has a 2,000 ms maximum admission wait. For overlapping open text
   streams in one message, count from the last update of the waiting part.
   Subsequent standalone parts wait for preceding text to catch up so edits do not overtake prose.
-- Compaction-only user records paint dividers but do not replace the active prompt identity. Keep
+- Compaction-only user records do not replace the active prompt identity. Keep
   presentation and active-turn activity attached to the real prompt through compaction and continuation,
-  so already-visible assistant content never re-enters the streaming queue. Include their dividers as
+  so already-visible assistant content never re-enters the streaming queue. Include even folded markers as
   ordered presentation boundaries so preceding completed previews, queued tools, and exits group
   immediately and never replay below compaction.
 - Automatic user-role notices, including background command completion, also retain the real prompt

@@ -2,8 +2,8 @@ import {
   isAbortedToolError,
   isPermissionRejectedToolError,
 } from '../../shared/error-classification';
-import type { AssistantMessage, MessageEntry, Part } from '../types';
-import { isFileEditPart, isFileReadPart } from './part-utils';
+import type { AssistantMessage, CompactionPart, MessageEntry, Part } from '../types';
+import { isCompletedAutoCompaction, isFileEditPart, isFileReadPart } from './part-utils';
 import { getStepFileChanges, getToolFileChanges } from './tool-file-change';
 import { getToolKind, isApplyPatchTool, isStepFilesTool } from './tool-normalization';
 
@@ -14,6 +14,8 @@ export type AssistantActivityGroupInfo = {
   ownerMessageId: string;
   ownerPartId: string;
   parts: AssistantActivityPart[];
+  /** Details after each activity key, or before the first activity for a null key. */
+  compactions?: ReadonlyMap<string | null, readonly CompactionPart[]>;
 };
 
 export type AssistantActivityKind =
@@ -166,6 +168,7 @@ export function getAssistantActivityGroupMap(
 ) {
   const result = new Map<string, AssistantActivityGroupInfo[]>();
   let turnUserMessageId: string | null = null;
+  let compactions: Map<string | null, CompactionPart[]> | undefined;
   let groupEntries: Array<{
     messageId: string;
     parentId: string;
@@ -173,6 +176,8 @@ export function getAssistantActivityGroupMap(
   }> = [];
 
   const flush = () => {
+    const markers = compactions;
+    compactions = undefined;
     const owner = groupEntries[0];
     const ownerPart = owner?.parts[0];
     if (!owner || !ownerPart) {
@@ -185,6 +190,7 @@ export function getAssistantActivityGroupMap(
       ownerMessageId: owner.messageId,
       ownerPartId: ownerPart.id,
       parts: groupEntries.flatMap((entry) => entry.parts),
+      compactions: markers,
     };
     for (const entry of groupEntries) {
       const groups = result.get(entry.messageId);
@@ -207,6 +213,17 @@ export function getAssistantActivityGroupMap(
       continue;
     }
     for (const part of entry.parts) {
+      // Only real activity can own a disclosure or contribute to its counts. With no
+      // adjacent activity, flush discards the markers instead of creating an empty row.
+      if (isCompletedAutoCompaction(part)) {
+        const previous = groupEntries.at(-1)?.parts.at(-1);
+        const key = previous ? getAssistantActivityPartKey(previous) : null;
+        compactions ??= new Map();
+        const markers = compactions.get(key);
+        if (markers) markers.push(part);
+        else compactions.set(key, [part]);
+        continue;
+      }
       if (isAssistantActivityPart(part) && includePart(part)) {
         const previous = groupEntries.at(-1);
         if (previous?.messageId === entry.info.id) previous.parts.push(part);

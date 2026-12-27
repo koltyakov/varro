@@ -34,15 +34,25 @@ for (const history of [false, true]) {
         else await expect(shell).toHaveClass(/interactive-item-render-empty/);
       };
       await expectCollapsedNotice();
-      const compaction = page.locator('.message-compaction-divider');
-      await expect(compaction).toContainText('Context compacted (auto)');
-      const compactionBox = await compaction.boundingBox();
-      const summaryBox = await summary.boundingBox();
-      expect(compactionBox!.y + compactionBox!.height).toBeLessThanOrEqual(summaryBox!.y);
+      const compaction = owner.locator(
+        '.assistant-activity-details .assistant-activity-compaction'
+      );
+      await expect(page.locator('.message-compaction-divider')).toHaveCount(0);
+      await expect(compaction).toHaveCount(0);
+      const markerRow = page.locator('[data-msg-id="automatic-compaction"]');
+      await expect(markerRow).toHaveCSS('height', '0px');
 
       await summary.click();
+      await expect(compaction).toHaveText('Context compacted (auto)');
       const headers = page.locator('[data-msg-id^="automatic-"] .tool-invocation-header');
       await expect(headers).toHaveCount(9);
+      const compactionBox = await compaction.boundingBox();
+      const summaryBox = await summary.boundingBox();
+      const firstHeaderBox = await headers.first().boundingBox();
+      expect(compactionBox!.y).toBeGreaterThanOrEqual(summaryBox!.y + summaryBox!.height);
+      expect(compactionBox!.y + compactionBox!.height).toBeLessThanOrEqual(firstHeaderBox!.y);
+      await expect(markerRow).toHaveCSS('height', '0px');
+      await page.screenshot({ path: testInfo.outputPath('automatic-activity-expanded.png') });
       const gaps = await headers.evaluateAll((elements) =>
         elements.slice(1).map((element, index) => {
           const previous = elements[index]!.getBoundingClientRect();
@@ -75,6 +85,7 @@ for (const history of [false, true]) {
       }
       await summary.click();
       await expectCollapsedNotice();
+      await expect(compaction).toHaveCount(0);
       await expect(page.locator('.interactive-list')).not.toContainText('Long test output');
       await page.screenshot({ path: testInfo.outputPath('automatic-activity.png') });
     });

@@ -64,7 +64,14 @@ import {
   setMessageBlockExpanded,
   trackMessageBlockExpansionState,
 } from '../../lib/tool-call-expansion-state';
-import type { AssistantMessage, Part, QuestionRequest, TextPart, ToolPart } from '../../types';
+import type {
+  AssistantMessage,
+  CompactionPart,
+  Part,
+  QuestionRequest,
+  TextPart,
+  ToolPart,
+} from '../../types';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { MessagePart } from '../MessagePart';
 import { PermissionPrompt } from '../PermissionPrompt';
@@ -946,7 +953,7 @@ export function AssistantMessageContent(props: {
                     info={props.info}
                     parts={item().parts}
                     summaryParts={active().summaryParts}
-                    expansionKey={active().group.key}
+                    group={active().group}
                     showSummary={true}
                     textForPart={props.textForPart}
                     isPartStreaming={props.isPartStreaming}
@@ -1066,7 +1073,7 @@ export function AssistantMessageContent(props: {
                   isActivityGroupExpanded(activityGroup().key))
               );
             })}
-            expansionKey={activityGroup().key}
+            group={activityGroup()}
             showSummary={showSummary()}
             textForPart={props.textForPart}
             isPartStreaming={props.isPartStreaming}
@@ -1424,7 +1431,7 @@ function AssistantActivityGroup(props: {
   info: AssistantMessage;
   parts: AssistantActivityPart[];
   summaryParts: AssistantActivityPart[];
-  expansionKey: string;
+  group: AssistantActivityGroupInfo;
   showSummary: boolean;
   textForPart: (part: Part) => string | null;
   isPartStreaming?: (part: Part) => boolean;
@@ -1433,7 +1440,19 @@ function AssistantActivityGroup(props: {
   permissionMatchForTool?: (part: ToolPart) => ToolCallPermissionMatch | null;
   onSummaryShown?: () => void;
 }) {
-  const expanded = () => isActivityGroupExpanded(props.expansionKey);
+  const expanded = () => isActivityGroupExpanded(props.group.key);
+  const details = () => {
+    const markers = props.group.compactions;
+    if (!markers) return props.parts;
+    const parts: (AssistantActivityPart | CompactionPart)[] = [];
+    if (props.showSummary) parts.push(...(markers.get(null) ?? []));
+    for (const part of props.parts) {
+      parts.push(part);
+      const after = markers.get(getAssistantActivityPartKey(part));
+      if (after) parts.push(...after);
+    }
+    return parts;
+  };
   const activityStatus = createMemo(() => getAssistantActivityStatus(props.summaryParts));
   const activityItems = createMemo(() => getAssistantActivityCountItems(props.summaryParts), {
     equals: (previous, next) =>
@@ -1456,7 +1475,7 @@ function AssistantActivityGroup(props: {
 
   const toggleExpanded = () => {
     const nextExpanded = !expanded();
-    setMessageBlockExpanded(props.expansionKey, nextExpanded);
+    setMessageBlockExpanded(props.group.key, nextExpanded);
   };
 
   const handleClick = (event: MouseEvent) => {
@@ -1471,7 +1490,7 @@ function AssistantActivityGroup(props: {
         <button
           type="button"
           class="assistant-activity-summary"
-          data-activity-summary-group-key={encodeURIComponent(props.expansionKey)}
+          data-activity-summary-group-key={encodeURIComponent(props.group.key)}
           aria-expanded={ariaBoolean(expanded())}
           onMouseDown={activateButtonOnPrimaryMouseDown}
           onClick={handleClick}
@@ -1488,7 +1507,7 @@ function AssistantActivityGroup(props: {
       </Show>
       <Show when={expanded()}>
         <div class="assistant-activity-details">
-          <For each={props.parts}>
+          <For each={details()}>
             {(part) => (
               <div
                 class="assistant-activity-detail"
@@ -1497,7 +1516,7 @@ function AssistantActivityGroup(props: {
                     ? isStepFilesTool(part.tool) && isFileEditPart(part)
                       ? 'edit'
                       : getToolKind(part.tool)
-                    : 'reasoning'
+                    : part.type
                 }
               >
                 <MessagePart

@@ -7,6 +7,16 @@ import { UiIcon } from '../UiIcon';
 
 const HOVER_INTENT_DELAY_MS = 300;
 
+export function compactionLabel(part: CompactionPart) {
+  if (part.status === 'running')
+    return part.auto ? 'Compacting context (auto)' : 'Compacting context';
+  if (part.status === 'failed') {
+    return `Context compaction failed${part.auto ? ' (auto)' : ''}${part.error ? `: ${part.error}` : ''}`;
+  }
+  if (!part.auto) return 'Context compacted manually';
+  return part.overflow ? 'Context compacted (auto, after overflow)' : 'Context compacted (auto)';
+}
+
 export function CompactionDivider(props: {
   part: CompactionPart;
   timestamp: number;
@@ -15,23 +25,7 @@ export function CompactionDivider(props: {
 }) {
   let hoverIntentTimer: ReturnType<typeof setTimeout> | undefined;
   const [isHoverIntentActive, setIsHoverIntentActive] = createSignal(false);
-  const label = () => {
-    if (!props.part.auto) {
-      if (props.part.status === 'running') return 'Compacting context';
-      if (props.part.status === 'failed') {
-        return `Context compaction failed${props.part.error ? `: ${props.part.error}` : ''}`;
-      }
-      return 'Context compacted manually';
-    }
-    const kind = props.part.auto ? 'auto' : 'manual';
-    if (props.part.status === 'running') return `Compacting context (${kind})`;
-    if (props.part.status === 'failed') {
-      return `Context compaction failed (${kind})${props.part.error ? `: ${props.part.error}` : ''}`;
-    }
-    return props.part.overflow
-      ? `Context compacted (${kind}, after overflow)`
-      : `Context compacted (${kind})`;
-  };
+  const label = () => compactionLabel(props.part);
   const setHovering = (hovering: boolean) => {
     if (hoverIntentTimer) {
       clearTimeout(hoverIntentTimer);

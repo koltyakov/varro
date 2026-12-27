@@ -97,6 +97,7 @@ import {
 import { ProblemsIcon } from '../ProblemsIcon';
 import { ProblemsTooltip } from '../ProblemsTooltip';
 import { deferredFilePath, loadFileContent } from '../../lib/deferred-content';
+import { isCompletedAutoCompaction } from '../../lib/part-utils';
 import type { MessageAttachment, ParsedUserMessageContent } from '../../lib/user-message-content';
 import {
   parseUserMessageContent,
@@ -279,9 +280,7 @@ export function getUserMessageMarkupSuffix(text: string): UserMessageMarkupSuffi
 export function projectAutomaticActionMessage(message: MessageEntry): MessageEntry {
   if (message.info.role !== 'user') return message;
   const parsed = parseUserMessageContent(message.parts);
-  return keepsUserMessage(message.info, message.parts, parsed)
-    ? message
-    : toAutomaticActionMessage(message.info, parsed);
+  return projectUserActivity(message.info, message.parts, parsed) ?? message;
 }
 
 type AutomaticActionProjection = {
@@ -299,24 +298,22 @@ export function projectAutomaticActionMessageWithContent(
 ): AutomaticActionProjection {
   if (message.info.role !== 'user') return { message, content: null };
   const parsed = parseUserMessageContent(message.parts);
-  return keepsUserMessage(message.info, message.parts, parsed)
-    ? { message, content: parsed }
-    : { message: toAutomaticActionMessage(message.info, parsed), content: null };
+  const activity = projectUserActivity(message.info, message.parts, parsed);
+  return activity ? { message: activity, content: null } : { message, content: parsed };
 }
 
-function keepsUserMessage(info: UserMessage, parts: Part[], parsed: ParsedUserMessageContent) {
-  return (
-    !parsed.automaticParts.length ||
-    hasUserMessageContent(parsed) ||
-    !!info.summary?.diffsOmitted ||
-    parts.some((part) => part.type === 'compaction')
-  );
-}
-
-function toAutomaticActionMessage(
+function projectUserActivity(
   info: UserMessage,
+  parts: Part[],
   parsed: ParsedUserMessageContent
-): MessageEntry {
+): MessageEntry | null {
+  if (info.summary?.diffsOmitted || hasUserMessageContent(parsed)) return null;
+  // Keep the native markers in order, without starting a new activity/history segment.
+  if (parts.length && parts.every(isCompletedAutoCompaction)) {
+    return { info: getAutomaticActionInfo(info), parts };
+  }
+  if (!parsed.automaticParts.length || parts.some((part) => part.type === 'compaction'))
+    return null;
   return { info: getAutomaticActionInfo(info), parts: parsed.automaticParts };
 }
 

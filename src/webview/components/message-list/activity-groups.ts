@@ -1,4 +1,4 @@
-import { createRenderEffect, createEffect, createMemo, type Accessor } from 'solid-js';
+import { createRenderEffect, createEffect, createMemo, untrack, type Accessor } from 'solid-js';
 import {
   getAssistantActivityPartKey,
   getAssistantActivityGroupMap,
@@ -254,7 +254,8 @@ export function createActivityGroups(host: ActivityGroupsOptions) {
       return { history, tail, combined: current, disappearedKeys };
     },
     ({ disappearedKeys, ...maps }) => {
-      reserveCollapsedActivityGroupSpace(disappearedKeys);
+      // Sample scroll ownership once at the merge, before the old summaries unmount.
+      if (disappearedKeys.size) untrack(() => reserveCollapsedActivityGroupSpace(disappearedKeys));
       previousActivityGroupMaps = maps;
     }
   );
