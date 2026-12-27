@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { MessageEntry } from '../../src/webview/types';
 import type { ServerEvent } from '../../src/shared/protocol';
-import { waitForAnimationFrames } from './helpers';
+import { getListDistanceFromBottom, waitForAnimationFrames } from './helpers';
 
 // Capture first-attempt startup failures even when the local run has no retries.
 test.use({ trace: 'retain-on-failure', screenshot: 'only-on-failure' });
@@ -19,6 +19,85 @@ type RetryGapSamples = {
   rowCorrections: number[];
   showedWorked: boolean;
 };
+
+test('keeps visible text fixed when the next attempt removes Retry after a WebSocket error', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 799 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const paragraph = page.locator(
+    '[data-msg-id="message-large-assistant-239"] .rendered-markdown p'
+  );
+  await expect(paragraph).toBeInViewport();
+  await page.evaluate(() => {
+    // SAFETY: The local E2E harness installs these fixture-only methods.
+    const harness = (window as RetryHarness).__varroE2E!;
+    const sessionID = 'session-large-transcript';
+    const info = harness.getSessionMessages(sessionID).at(-1)!.info;
+    if (info.role !== 'assistant') throw new Error('Expected an assistant fixture');
+    harness.replayServerEvent({
+      type: 'session.status',
+      properties: { sessionID, status: { type: 'busy' } },
+    });
+    // Both recorded failures lacked retry metadata, so the ordinary action stayed visible.
+    harness.replayServerEvent({
+      type: 'message.updated',
+      properties: {
+        info: {
+          ...info,
+          id: 'websocket-failure',
+          time: { created: Date.now(), completed: Date.now() },
+          finish: 'error',
+          error: {
+            name: 'provider.transport',
+            data: { message: 'WebSocket closed with code 1012' },
+          },
+        },
+      },
+    });
+  });
+  const failure = page.locator(
+    '[data-msg-id="websocket-failure"] .assistant-message-flow-item-error'
+  );
+  const retry = failure.getByRole('button', { name: 'Retry', exact: true });
+  await expect(retry).toBeInViewport();
+  await expect(retry).toBeDisabled();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await expect(paragraph).toBeInViewport();
+
+  const positions = await paragraph.evaluate(async (anchor) => {
+    // SAFETY: The local E2E harness installs these fixture-only methods.
+    const harness = (window as RetryHarness).__varroE2E!;
+    const info = harness.getSessionMessages('session-large-transcript').at(-1)!.info;
+    if (info.role !== 'assistant') throw new Error('Expected an assistant failure');
+    const tops = [anchor.getBoundingClientRect().top];
+    harness.replayServerEvent({
+      type: 'message.updated',
+      properties: {
+        info: {
+          ...info,
+          id: 'websocket-next-attempt',
+          time: { created: Date.now() },
+          finish: undefined,
+          error: undefined,
+        },
+      },
+    });
+    // A settled position misses the brief clamp and animated return.
+    for (let frame = 0; frame < 30; frame++) {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (!anchor.isConnected) throw new Error('The visible paragraph was replaced');
+      tops.push(anchor.getBoundingClientRect().top);
+    }
+    return tops;
+  });
+  await expect(retry).toHaveCount(0);
+  await expect(failure).toBeInViewport();
+  expect(
+    Math.max(...positions) - Math.min(...positions),
+    JSON.stringify(positions)
+  ).toBeLessThanOrEqual(1);
+});
 
 for (const width of [441, 494]) {
   test(`keeps Thinking adjacent through retry and recovery at ${width}px`, async ({ page }) => {

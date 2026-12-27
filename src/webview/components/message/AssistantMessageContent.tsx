@@ -1224,6 +1224,51 @@ export function AssistantMessageContent(props: {
     );
   };
 
+  const renderErrorActions = () => {
+    let actions: HTMLDivElement | undefined;
+    const hasAction = () => !!(props.errorAction || props.onRetry);
+    const [visible, setVisible] = createSignal(untrack(hasAction));
+    createEffect(hasAction, (show) => {
+      // Publish the reserve and hide Retry in the same update. Waiting for
+      // cleanup lets the browser clamp the transcript for one frame.
+      if (!show) {
+        if (actions?.isConnected) prepareForMessageBlockRemoval(actions);
+        actions = undefined;
+      }
+      setVisible(show);
+    });
+    return (
+      <Show when={visible()}>
+        <div
+          class="assistant-message-flow-item-error-actions"
+          ref={(element) => {
+            actions = element;
+          }}
+        >
+          <button
+            type="button"
+            class="assistant-message-flow-item-error-action"
+            disabled={isLoading() || props.errorRetryAt !== undefined}
+            onClick={() => (props.errorAction ? props.errorAction.run() : props.onRetry?.())}
+          >
+            <Show when={!props.errorAction || props.errorAction.label === 'Retry'}>
+              <UiIcon source={undoIcon} width="13" height="13" aria-hidden="true" />
+            </Show>
+            <Show when={props.errorAction?.label === 'Re-authenticate'}>
+              <UiIcon source={fingerprintCircleIcon} width="13" height="13" aria-hidden="true" />
+            </Show>
+            <span class="assistant-message-flow-item-error-action-label">
+              {props.errorAction?.label || 'Retry'}
+            </span>
+            <Show when={retrySeconds() !== undefined}>
+              <span class="assistant-message-flow-item-error-countdown">({retrySeconds()}s)</span>
+            </Show>
+          </button>
+        </div>
+      </Show>
+    );
+  };
+
   return (
     <div class="assistant-message-flow">
       <For each={renderItems()} keyed={(item) => item.key}>
@@ -1309,36 +1354,7 @@ export function AssistantMessageContent(props: {
               </div>
             </Show>
           </div>
-          <Show when={props.errorAction || props.onRetry}>
-            <div class="assistant-message-flow-item-error-actions">
-              <button
-                type="button"
-                class="assistant-message-flow-item-error-action"
-                disabled={isLoading() || props.errorRetryAt !== undefined}
-                onClick={() => (props.errorAction ? props.errorAction.run() : props.onRetry?.())}
-              >
-                <Show when={!props.errorAction || props.errorAction.label === 'Retry'}>
-                  <UiIcon source={undoIcon} width="13" height="13" aria-hidden="true" />
-                </Show>
-                <Show when={props.errorAction?.label === 'Re-authenticate'}>
-                  <UiIcon
-                    source={fingerprintCircleIcon}
-                    width="13"
-                    height="13"
-                    aria-hidden="true"
-                  />
-                </Show>
-                <span class="assistant-message-flow-item-error-action-label">
-                  {props.errorAction?.label || 'Retry'}
-                </span>
-                <Show when={retrySeconds() !== undefined}>
-                  <span class="assistant-message-flow-item-error-countdown">
-                    ({retrySeconds()}s)
-                  </span>
-                </Show>
-              </button>
-            </div>
-          </Show>
+          {renderErrorActions()}
         </div>
       </Show>
       <Show when={readModeOpen() && finalTextContent().trim().length > 0}>

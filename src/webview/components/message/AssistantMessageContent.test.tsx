@@ -1771,6 +1771,12 @@ describe('AssistantMessageContent', () => {
     flushSolid();
 
     expect(onRetry).not.toHaveBeenCalled();
+
+    setIsLoading(false);
+    flushSolid();
+    expect(button?.disabled).toBe(false);
+    button?.click();
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the active last assistant message fully rendered even when it has many parts', () => {
