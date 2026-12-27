@@ -69,7 +69,7 @@ test('keeps a child question still while a parent command appears and finishes',
       },
     },
   });
-  const form = list.getByRole('form', { name: 'Questions' });
+  const form = list.getByRole('form', { name: 'Which checks should I run?' });
   const submit = form.getByRole('button', { name: 'Submit' });
   await expect(submit).toBeInViewport();
   const choice = form.getByRole('radio').first();

@@ -161,7 +161,9 @@ for (const width of [480, 1100]) {
     await checkGrowingInput(
       page.getByRole('textbox', { name: 'Restore actual limits: custom answer', exact: true })
     );
-    await expect(page.getByRole('form', { name: 'Questions', exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('form', { name: 'Restore actual limits', exact: true })
+    ).toBeVisible();
   });
 
   test(`adds editable custom checkbox rows automatically at ${width}px`, async ({
@@ -429,13 +431,61 @@ test('restores pending form answers after reload without submitting them', async
   expect(noReply).toBe(true);
 });
 
+test('moves a single question title between the header and body as the form resizes', async ({
+  page,
+}) => {
+  const title = 'Windows CI verification for hidden prompts and Vault approval after Ctrl-C';
+  await page.setViewportSize({ width: 380, height: 900 });
+  await page.goto(
+    `/e2e/harness/index.html?scenario=native-question-prompt&questionTitle=${encodeURIComponent(title)}`
+  );
+  const form = page.locator('form.native-form');
+  const header = form.locator('.question-prompt-title');
+  const heading = form.locator('.native-form-field-heading');
+  const field = form.getByRole('group', { name: title, exact: true });
+  await expect(header).toHaveText('Question');
+  await expect(form).toHaveAccessibleName('Question');
+  await expect(heading).toHaveText(title);
+  await expect(field).toBeVisible();
+  const input = field.getByRole('textbox');
+  await input.fill('Keep my draft');
+
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect(header).toHaveText(title);
+  await expect(form).toHaveAccessibleName(title);
+  await expect(heading).toHaveCount(0);
+  await expect(input).toBeFocused();
+  expect(
+    await header.evaluate(
+      (el) => el.clientHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))
+    )
+  ).toBe(true);
+
+  // The editor pane can shrink independently of the window.
+  await form.evaluate((el) => {
+    el.style.width = '340px';
+  });
+  await expect(header).toHaveText('Question');
+  await expect(heading).toHaveText(title);
+  await expect(input).toHaveValue('Keep my draft');
+  await expect(input).toBeFocused();
+});
+
+test('keeps individual titles under Questions for multiple questions', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=native-question-inputs');
+  const form = page.getByRole('form', { name: 'Questions', exact: true });
+  await expect(form.locator('.question-prompt-title')).toHaveText('Questions');
+  await expect(form.locator('.native-form-field-heading')).toHaveText(['Notes', 'Capabilities']);
+});
+
 test('shows native question choices, descriptions and custom input without opening a dropdown', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 480, height: 900 });
   await page.goto('/e2e/harness/index.html?scenario=native-question-prompt');
-  const form = page.getByRole('form', { name: 'Questions', exact: true });
+  const form = page.getByRole('form', { name: 'Restore actual limits', exact: true });
   await expect(form).toBeVisible();
+  await expect(form.locator('.question-prompt-title')).toHaveText('Restore actual limits');
   await expect(form.getByRole('combobox')).toHaveCount(0);
   await expect(form.getByRole('radio')).toHaveCount(3);
   const separate = form.getByRole('radio', { name: 'Use separate Codex login', exact: true });
@@ -473,12 +523,14 @@ test('shows native question choices, descriptions and custom input without openi
   });
   expect(alignment).toBeLessThanOrEqual(1);
   const field = form.locator('[data-field-key="q0"]');
-  const headingBox = await field.locator('.native-form-field-heading').boundingBox();
+  await expect(field.locator('.native-form-field-heading')).toHaveCount(0);
+  await expect(field).toHaveAccessibleName('Restore actual limits');
+  const headingBox = await form.locator('.question-prompt-header').boundingBox();
   const questionBox = await field.locator(':scope > .question-prompt-hint').boundingBox();
   const answersBox = await field.locator('.native-form-answer').boundingBox();
   const aboveQuestion = questionBox!.y - headingBox!.y - headingBox!.height;
   const belowQuestion = answersBox!.y - questionBox!.y - questionBox!.height;
-  expect(aboveQuestion).toBeCloseTo(4, 0);
+  expect(aboveQuestion).toBeCloseTo(12, 0);
   expect(belowQuestion).toBeCloseTo(8, 0);
   await page.screenshot({ path: testInfo.outputPath('question-radio-choices.png') });
   await separate.focus();
@@ -577,7 +629,7 @@ test('retains a native question custom answer on reload and submits multiline te
     'Keep the current chat account\nand restore usage separately'
   );
   await customInput.press('Enter');
-  await expect(page.getByRole('form', { name: 'Questions', exact: true })).toHaveCount(0);
+  await expect(page.locator('form.native-form')).toHaveCount(0);
   const reply = await getE2EState(page, () => {
     // SAFETY: The harness owns this recorded API request list.
     const harness = (

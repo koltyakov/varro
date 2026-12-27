@@ -38,6 +38,10 @@ import { NativeMultiSelect } from './NativeMultiSelect';
 
 const [pendingReplies, setPendingReplies] = createSignal<ReadonlySet<string>>(new Set());
 
+function isRequired(field: NativeFormField | undefined): boolean {
+  return !!field && (field.type === 'external' || ('required' in field && field.required === true));
+}
+
 export function NativeFormPrompt(props: { form: NativeForm }) {
   const draftKey = () => `${props.form.sessionID}/${props.form.id}`;
   const isQuestion = () => props.form.metadata?.kind === 'question';
@@ -127,6 +131,44 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
   const [checkpointed, setCheckpointed] = createSignal(true);
   const [serverInvalidKey, setServerInvalidKey] = createSignal<string>();
   const fields = createMemo(() => activeNativeFormFields(props.form, answers()));
+  const singleQuestion = createMemo(() =>
+    isQuestion() && fields().length === 1 ? fields()[0] : undefined
+  );
+  const candidate = () => singleQuestion()?.title?.trim();
+  const titleID = createUniqueId();
+  const [fits, setFits] = createSignal(false);
+  const promoted = () => fits() && !!candidate();
+  const formTitle = () => {
+    if (!isQuestion()) return props.form.title;
+    if (!singleQuestion()) return 'Questions';
+    return promoted() ? candidate() : 'Question';
+  };
+  let titleSlot: HTMLSpanElement | undefined;
+  let titleMeasure: HTMLSpanElement | undefined;
+  createEffect(candidate, (title) => {
+    const slot = titleSlot;
+    const measure = titleMeasure;
+    if (!title || !slot || !measure) return;
+    // Measure the same one-line candidate even while the visible header says "Question".
+    const check = () => {
+      const width = measure.getBoundingClientRect().width;
+      setFits(width > 0 && width <= slot.getBoundingClientRect().width);
+    };
+    check();
+    if (globalThis.ResizeObserver === undefined) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      // Changing the heading also resizes the enclosing transcript row.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(check);
+    });
+    observer.observe(slot);
+    observer.observe(measure);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  });
   const answerValue = (key: string) => (Object.hasOwn(answers(), key) ? answers()[key] : undefined);
   const unsupported = () => props.form.fields.some((field) => field.type === 'unsupported');
   let element: HTMLFormElement | undefined;
@@ -230,7 +272,7 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
           element = el;
         }}
         novalidate
-        aria-label={props.form.title}
+        aria-labelledby={titleID}
         aria-busy={ariaBoolean(submitting())}
         onSubmit={(event) => {
           event.preventDefault();
@@ -238,7 +280,24 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
         }}
       >
         <div class="question-prompt-header">
-          <span class="question-prompt-title">{props.form.title}</span>
+          <span class="question-prompt-title" id={titleID} ref={(el) => (titleSlot = el)}>
+            {formTitle()}
+            <Show when={promoted() && isRequired(singleQuestion())}>
+              <span class="native-form-required" aria-hidden="true">
+                {' '}
+                *
+              </span>
+            </Show>
+            <Show when={candidate()}>
+              <span
+                ref={(el) => (titleMeasure = el)}
+                class="native-question-title-measure"
+                aria-hidden="true"
+                data-title={candidate()}
+                data-required={isRequired(singleQuestion()) ? ' *' : ''}
+              />
+            </Show>
+          </span>
         </div>
         <Show when={unsupported()}>
           <p role="alert">
@@ -263,49 +322,49 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
                 class={['native-form-field', { 'native-question-field': isQuestion() }]}
                 disabled={submitting()}
                 data-field-key={field.key}
-                aria-labelledby={`${fieldID}-label`}
+                aria-labelledby={promoted() ? titleID : `${fieldID}-label`}
               >
-                <div class="native-form-field-heading">
-                  <span id={`${fieldID}-label`}>
-                    {field.title ?? field.key}
+                <Show when={!promoted()}>
+                  <div class="native-form-field-heading">
+                    <span id={`${fieldID}-label`}>
+                      {field.title ?? field.key}
+                      <Show when={isRequired(field)}>
+                        <span class="native-form-required" aria-hidden="true">
+                          {' '}
+                          *
+                        </span>
+                      </Show>
+                    </span>
                     <Show
-                      when={field.type === 'external' || ('required' in field && field.required)}
+                      when={
+                        !isQuestion() &&
+                        field.type !== 'external' &&
+                        field.type !== 'unsupported' &&
+                        !field.required &&
+                        (Object.hasOwn(draft(), field.key) || !!customValue(field.key))
+                      }
                     >
-                      <span class="native-form-required" aria-hidden="true">
-                        {' '}
-                        *
-                      </span>
+                      <button
+                        type="button"
+                        class="native-form-clear"
+                        aria-label={`Clear ${field.title ?? field.key}`}
+                        onClick={() => {
+                          update(field.key, undefined);
+                          setCustomValues((previous) => ({ ...previous, [field.key]: '' }));
+                          if (field.type === 'multiselect')
+                            setMultiselectRows((previous) => ({
+                              ...previous,
+                              [field.key]: field.custom
+                                ? [{ id: createUniqueId(), value: '', selected: false }]
+                                : [],
+                            }));
+                        }}
+                      >
+                        Clear
+                      </button>
                     </Show>
-                  </span>
-                  <Show
-                    when={
-                      !isQuestion() &&
-                      field.type !== 'external' &&
-                      field.type !== 'unsupported' &&
-                      !field.required &&
-                      (Object.hasOwn(draft(), field.key) || !!customValue(field.key))
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="native-form-clear"
-                      aria-label={`Clear ${field.title ?? field.key}`}
-                      onClick={() => {
-                        update(field.key, undefined);
-                        setCustomValues((previous) => ({ ...previous, [field.key]: '' }));
-                        if (field.type === 'multiselect')
-                          setMultiselectRows((previous) => ({
-                            ...previous,
-                            [field.key]: field.custom
-                              ? [{ id: createUniqueId(), value: '', selected: false }]
-                              : [],
-                          }));
-                      }}
-                    >
-                      Clear
-                    </button>
-                  </Show>
-                </div>
+                  </div>
+                </Show>
                 <Show when={field.description}>
                   <div id={`${fieldID}-description`} class="question-prompt-hint">
                     <Show when={isQuestion()} fallback={field.description}>
@@ -409,8 +468,7 @@ function NativeFieldControl(props: {
   );
   const label = () => props.field.title ?? props.field.key;
   const booleanSelectValue = () => (props.value === undefined ? '' : String(props.value));
-  const required = () =>
-    props.field.type === 'external' || ('required' in props.field && props.field.required === true);
+  const required = () => isRequired(props.field);
   const attributes = () => ({
     'aria-label': label(),
     'aria-invalid': ariaBoolean(props.invalid),

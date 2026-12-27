@@ -1429,6 +1429,38 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   }
 }
 
+.native-form .question-prompt-title {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.native-question-title-measure {
+  position: absolute;
+  visibility: hidden;
+  width: max-content;
+  white-space: nowrap;
+}
+
+.native-question-title-measure::before {
+  content: attr(data-title);
+}
+
+.native-question-title-measure::after {
+  content: attr(data-required);
+  font-weight: 400;
+}
+
+.native-question-field:has(> .question-prompt-hint:first-child) {
+  margin-top: 12px;
+}
+
+.native-question-field .native-form-field-heading {
+  overflow-wrap: anywhere;
+}
+
 .native-form-field {
   min-width: 0;
   border: 0;

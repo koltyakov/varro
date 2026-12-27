@@ -84,6 +84,39 @@ describe('native QuestionPrompt', () => {
     await Promise.resolve();
   }
 
+  it('counts only active questions and keeps an untitled question key in the body', () => {
+    renderQuestionPrompt(
+      nativeRequest(
+        [
+          { key: 'scope', type: 'string' },
+          {
+            key: 'checks',
+            title: 'Verification',
+            type: 'string',
+            when: [{ key: 'scope', op: 'eq', value: 'Windows' }],
+          },
+        ],
+        true
+      )
+    );
+    flushSolid();
+    const header = container!.querySelector('.question-prompt-title')!;
+    expect(header.textContent).toBe('Question');
+    expect(container!.querySelector('.native-form-field-heading')!.textContent).toBe('scope');
+    change('scope', 'Windows');
+    expect(header.textContent).toBe('Questions');
+    expect(container!.querySelectorAll('.native-form-field-heading')).toHaveLength(2);
+    change('scope', '');
+    expect(header.textContent).toBe('Question');
+  });
+
+  it('preserves the supplied title and field label for ordinary single-field forms', () => {
+    renderQuestionPrompt(nativeRequest([{ key: 'region', type: 'string', title: 'Region' }]));
+    flushSolid();
+    expect(container!.querySelector('.question-prompt-title')!.textContent).toBe('Native input');
+    expect(container!.querySelector('.native-form-field-heading')!.textContent).toBe('Region');
+  });
+
   it('opens a Markdown reference in the question session without choosing an answer', () => {
     const path = 'work/content-feeder/objective.result.md';
     const checks = vi.spyOn(citationPathChecks, 'peek').mockReturnValue(`/repo/${path}`);

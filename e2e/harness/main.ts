@@ -3020,7 +3020,9 @@ function createScenarioState(name: ScenarioName): ScenarioState {
                   {
                     key: 'q0',
                     type: 'string',
-                    title: 'Restore actual limits',
+                    title:
+                      new URLSearchParams(window.location.search).get('questionTitle') ??
+                      'Restore actual limits',
                     description:
                       'Should I use your separate Codex login for actual quota and reset-credit polling, while leaving token sharing enabled for chat?',
                     custom: true,
