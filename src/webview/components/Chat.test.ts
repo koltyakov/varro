@@ -1507,7 +1507,7 @@ describe('header status badges', () => {
     expect(container?.querySelector('.chat-header-running-count')?.textContent).toBe('2');
   });
 
-  it('shows an hourglass beside the active title even when desktop header actions are hidden', () => {
+  it('marks the active title only when its background process may be stuck', () => {
     const now = Date.now();
     desktopMediaQueryMatches = true;
     applyState(storePath('sessions', [session('waiting', now)]));
@@ -1520,13 +1520,9 @@ describe('header status badges', () => {
     setShowSessionPicker(false);
     flushSolid();
     renderChat();
-    const marker = container?.querySelector(
-      '.chat-header-chat-desktop .chat-header-pending-marker'
-    );
-    expect(marker?.getAttribute('aria-label')).toBe('Pending background task');
-    expect(marker?.textContent).toBe('');
-    expect(marker?.querySelector('.ui-icon')).not.toBeNull();
-    expect(marker?.classList.contains('is-stuck')).toBe(false);
+    const title = container?.querySelector('.chat-header-chat-desktop .chat-header-session-title');
+    expect(title?.textContent).toBe('waiting');
+    expect(title?.querySelector('.ui-icon')).toBeNull();
     applyState(
       storePath('sessionStatus', 'waiting', {
         type: 'busy',
@@ -1536,7 +1532,7 @@ describe('header status badges', () => {
       })
     );
     flushSolid();
-    expect(marker?.classList.contains('is-stuck')).toBe(true);
+    const marker = title?.querySelector('.chat-header-stuck-marker');
     expect(marker?.getAttribute('aria-label')).toBe(
       'Background process may be stuck: gofmt waits on stdin.'
     );

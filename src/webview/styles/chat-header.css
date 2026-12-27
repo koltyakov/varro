@@ -226,13 +226,9 @@ span.chat-header-location {
   color: var(--color-vscode-muted);
 }
 
-.chat-header-pending-marker {
+.chat-header-stuck-marker {
   display: inline-flex;
   align-self: center;
-  color: var(--color-vscode-muted);
-}
-
-.chat-header-pending-marker.is-stuck {
   color: var(--color-vscode-orange);
 }
 

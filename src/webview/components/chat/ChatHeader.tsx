@@ -20,7 +20,6 @@ import {
   alignRightIcon,
   cableTagIcon,
   gitIcon,
-  hourglassIcon,
   alignJustifyIcon,
   pinIcon,
   warningCircleIcon,
@@ -688,16 +687,16 @@ export function ActiveChatHeader(props: {
     };
   });
   // Pending rolls up from subagents, so a stuck process anywhere in the tree marks the chat.
-  const activeStuck = createMemo(() => {
+  // An ordinary wait has no title marker: the transcript already shows it with its elapsed time.
+  const activeStuckLabel = createMemo(() => {
     const sessionId = state.activeSessionId;
-    return sessionId
-      ? findStuckBackgroundReason([sessionId, ...getSessionTreeIds(sessionId)], state.sessionStatus)
-      : undefined;
+    if (!sessionId || !props.activePending) return undefined;
+    const reason = findStuckBackgroundReason(
+      [sessionId, ...getSessionTreeIds(sessionId)],
+      state.sessionStatus
+    );
+    return reason ? `Background process may be stuck: ${reason}` : undefined;
   });
-  const pendingMarkerLabel = () => {
-    const stuck = activeStuck();
-    return stuck ? `Background process may be stuck: ${stuck}` : 'Pending background task';
-  };
 
   return (
     <>
@@ -721,19 +720,14 @@ export function ActiveChatHeader(props: {
             onContextMenu={openActions}
           >
             <span class="chat-header-title-text">{props.title}</span>
-            <Show when={props.activePending}>
-              <Tooltip content={pendingMarkerLabel()}>
-                <span
-                  class={['chat-header-pending-marker', { 'is-stuck': !!activeStuck() }]}
-                  aria-label={pendingMarkerLabel()}
-                >
-                  <UiIcon
-                    source={activeStuck() ? warningCircleIcon : hourglassIcon}
-                    width={14}
-                    height={14}
-                  />
-                </span>
-              </Tooltip>
+            <Show when={activeStuckLabel()}>
+              {(label) => (
+                <Tooltip content={label()}>
+                  <span class="chat-header-stuck-marker" aria-label={label()}>
+                    <UiIcon source={warningCircleIcon} width={14} height={14} />
+                  </span>
+                </Tooltip>
+              )}
             </Show>
             <Show when={isActiveSessionPinned()}>
               <Tooltip content="Pinned session">
