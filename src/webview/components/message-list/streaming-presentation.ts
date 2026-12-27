@@ -30,6 +30,8 @@ export type PresentationItem = ItemIdentity &
         running: boolean;
         active: boolean;
         expanded: boolean;
+        /** The provider may keep reasoning open while the answer is already streaming. */
+        groupOnContent?: boolean;
         animateExit: boolean;
         /** Finished before it became compactable, so it groups without a preview. */
         settled?: boolean;
@@ -714,7 +716,7 @@ export class StreamingPresentation {
                 !this.inspectedActivities.has(item.key) &&
                 now >= slotPreviewDeadline(entry, segments.get(entry), now)) ||
               (index < lastContentIndex &&
-                !item.running &&
+                (!item.running || item.groupOnContent) &&
                 !this.inspectedActivities.has(item.key)))
           ) {
             directlyGrouped.add(item.key);

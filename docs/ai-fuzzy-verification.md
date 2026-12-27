@@ -1004,7 +1004,10 @@ Pass invariants:
 
 - The marked user prompt appears in exactly one user row in every sampled frame after it first appears.
 - The response occupies exactly one assistant row in every sampled frame.
-- Every required token appears, and no token appears more than once in any sampled frame.
+- Every required token appears in the new assistant's answer text. No token appears more than once
+  across its answer parts in any sampled frame. Reasoning mentions neither satisfy nor fail this check.
+  Count answer text during entrance animations and while clipped. The first violation records message
+  IDs, render keys, available part IDs, and part and marker visibility for diagnosis.
 - The stream enters busy state, settles, and does not modify the repository fixture.
 - Canonical session history contains exactly one marked user and exactly one assistant whose
   `parentID` is that user. The assistant has `finish: stop`, a completion time, and no error.

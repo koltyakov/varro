@@ -1581,6 +1581,48 @@ test('retries diff expansion against fresh active-stream geometry', async (t) =>
   assert.equal(results[0].executed, true);
 });
 
+test('retries an unavailable scoped diff button and verifies expansion', async (t) => {
+  const scope = { messageIds: ['current-turn'] };
+  let attempts = 0;
+  const cdp = {
+    click: async (selector, target) => {
+      assert.equal(selector, '[aria-label^="Expand changes in"]');
+      assert.equal(target, scope);
+      return ++attempts === 2;
+    },
+    captureActionState: async () => ({ expandedDiffCount: attempts === 2 ? 1 : 0 }),
+  };
+  const [result] = await withFakeClock(t, () =>
+    executeActionPlan(cdp, [{ step: 11, action: 'open file card and diff' }], 'session', 0, {
+      scope,
+      isActive: async () => true,
+    })
+  );
+  assert.equal(result.executed, true);
+  assert.deepEqual(result.targetingAttempts, [{ dispatched: false }, { dispatched: true }]);
+});
+
+test('never credits an unavailable diff button or retries after the stream ends', async (t) => {
+  for (const limit of [1, 3]) {
+    let attempts = 0;
+    const cdp = {
+      click: async () => {
+        attempts++;
+        return false;
+      },
+      captureActionState: async () => ({ expandedDiffCount: 0 }),
+    };
+    const [result] = await withFakeClock(t, () =>
+      executeActionPlan(cdp, [{ step: 11, action: 'open file card and diff' }], 'session', 0, {
+        isActive: async () => limit === 3 || attempts === 0,
+      })
+    );
+    assert.equal(attempts, limit);
+    assert.equal(result.executed, false);
+    assert.equal(result.reason, 'input was not dispatched');
+  }
+});
+
 test('retries a nested handoff only when live tray geometry changed', () => {
   const handoff = {
     passed: false,
@@ -1732,6 +1774,151 @@ test('builds valid JavaScript for the duplicate-delivery frame observer', () => 
 
   assert.doesNotThrow(() => new vm.Script(expression));
   assert.match(expression, /join\('\\n'\)/);
+});
+
+function deliveryFrames(t) {
+  const dom = new JSDOM(`<div data-msg-id="previous" class="chat-turn-assistant">
+    <div class="assistant-message-flow-item"><div class="rendered-markdown">VFZ-DUP-01</div></div>
+  </div>`);
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  let nextFrame;
+  const world = vm.createContext({
+    document,
+    requestAnimationFrame(callback) {
+      nextFrame = callback;
+    },
+  });
+  const controller = Object.create(CdpController.prototype);
+  controller.evaluate = (expression) => structuredClone(vm.runInContext(expression, world));
+  controller.startDuplicateDeliveryObservation('[VFZ:abc:DUP]', ['VFZ-DUP-01', 'VFZ-DUP-END']);
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    `<div data-msg-id="user" class="chat-turn-user">[VFZ:abc:DUP]</div>
+     <div data-msg-id="assistant"><div class="chat-turn-assistant">
+       <div data-assistant-render-key="active-activity-tray:slot:start">
+         <div data-activity-part-id="thought"><div class="chat-thinking-box">
+           <span class="thinking-label-text"></span>
+           <div class="rendered-markdown thinking-text"></div>
+         </div></div>
+       </div>
+       <div class="assistant-message-flow-item assistant-message-flow-item-streamed"
+            data-assistant-render-key="part:reply"><div class="rendered-markdown"></div></div>
+     </div></div>`
+  );
+  return {
+    document,
+    label: document.querySelector('.thinking-label-text'),
+    reasoning: document.querySelector('.thinking-text'),
+    answer: document.querySelector('[data-assistant-render-key="part:reply"] > .rendered-markdown'),
+    sample: () => nextFrame(),
+    finish: () => controller.finishDuplicateDeliveryObservation(),
+  };
+}
+
+for (const [name, label, reasoning] of [
+  ['normal reasoning', 'Checking order', 'One item per line.'],
+  ['repeated markers in reasoning', 'VFZ-DUP-01, VFZ-DUP-END, VFZ-DUP-01', ''],
+  ['single marker references in reasoning', 'Checking order', 'VFZ-DUP-01 then VFZ-DUP-END'],
+]) {
+  test(`AI-17 counts only streamed answer markers with ${name}`, (t) => {
+    const frames = deliveryFrames(t);
+    frames.label.textContent = label;
+    frames.reasoning.textContent = reasoning;
+    frames.sample();
+    frames.answer.textContent = 'VFZ-DUP-01';
+    frames.sample();
+    frames.answer.parentElement.classList.add('assistant-message-flow-item-final');
+    frames.answer.textContent += '\nVFZ-DUP-END';
+    frames.sample();
+    const result = frames.finish();
+    assert.equal(result.firstViolation, null);
+    assert.deepEqual(result.maxTokenCounts, [1, 1]);
+    assert.deepEqual(duplicateDeliveryFailures(result, true), []);
+  });
+}
+
+test('AI-17 does not credit missing answer tokens seen only in reasoning', (t) => {
+  const frames = deliveryFrames(t);
+  frames.reasoning.textContent = 'VFZ-DUP-END';
+  frames.answer.textContent = 'VFZ-DUP-01';
+  frames.sample();
+  const result = frames.finish();
+  assert.deepEqual(result.tokenSeen, [true, false]);
+  assert.deepEqual(duplicateDeliveryFailures(result, true), [
+    'not every required stream token was observed',
+  ]);
+});
+
+test('AI-17 retains part identity and marker visibility for a transient duplicate answer', (t) => {
+  const { document, label, answer, sample, finish } = deliveryFrames(t);
+  const view = document.defaultView;
+  const bounds = { left: 0, right: 300, top: 0, bottom: 80 };
+  view.Element.prototype.getBoundingClientRect = () => bounds;
+  view.Range.prototype.getClientRects = function () {
+    assert.equal(this.toString(), 'VFZ-DUP-01');
+    return [
+      this.startContainer.parentElement === label ? { ...bounds, left: 310, right: 400 } : bounds,
+    ];
+  };
+  label.style.overflowX = 'hidden';
+  label.textContent = 'Checking VFZ-DUP-01';
+  sample();
+  answer.innerHTML = '<p>VFZ-DUP-01</p><p style="opacity:0">VFZ-<span>DUP-01</span></p>';
+  sample();
+  answer.textContent = 'VFZ-DUP-01\nVFZ-DUP-END';
+  label.remove();
+  sample();
+  const result = finish();
+  assert.deepEqual(duplicateDeliveryFailures(result, true), [
+    'a streamed token rendered more than once',
+  ]);
+  assert.deepEqual(result.maxTokenCounts, [2, 1]);
+  assert.equal(result.firstViolation.frame, 3);
+  assert.deepEqual(result.firstViolation.tokenCounts, [2, 0]);
+  assert.deepEqual(result.firstViolation.parts, [
+    {
+      messageId: 'assistant',
+      renderKey: 'active-activity-tray:slot:start',
+      partId: 'thought',
+      kind: 'reasoning',
+      visible: true,
+      markers: [{ token: 'VFZ-DUP-01', visible: false }],
+    },
+    {
+      messageId: 'assistant',
+      renderKey: 'part:reply',
+      partId: 'reply',
+      kind: 'answer',
+      visible: true,
+      markers: [
+        { token: 'VFZ-DUP-01', visible: true },
+        { token: 'VFZ-DUP-01', visible: false },
+      ],
+    },
+  ]);
+});
+
+test('AI-17 detects duplicate rows before answer tokens arrive and keeps the first violation', (t) => {
+  const { document, answer, sample, finish } = deliveryFrames(t);
+  const user = document.querySelector('.chat-turn-user');
+  const assistant = document.querySelector('[data-msg-id="assistant"]');
+  const duplicate = assistant.cloneNode(true);
+  document.body.append(user.cloneNode(true), duplicate);
+  sample();
+  answer.textContent = 'VFZ-DUP-01';
+  duplicate.querySelector('.assistant-message-flow-item > .rendered-markdown').textContent =
+    'VFZ-DUP-END';
+  sample();
+  const result = finish();
+  assert.deepEqual(result.firstViolation.userMessageIds, ['user', 'user']);
+  assert.deepEqual(result.firstViolation.rawAssistantMessageIds, ['assistant', 'assistant']);
+  assert.equal(result.firstViolation.assistantRows, 0);
+  assert.deepEqual(duplicateDeliveryFailures(result, true), [
+    'sent user prompt rendered more than once',
+    'assistant response rendered in multiple rows',
+    'assistant response occupied multiple raw rows',
+  ]);
 });
 
 test('rejects transient duplicate user rows, assistant rows, and stream tokens', () => {

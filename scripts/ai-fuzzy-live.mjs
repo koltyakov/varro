@@ -351,11 +351,82 @@ export function promptModelFailures(messages, markers, requestedModel) {
   return { observations, failures };
 }
 
+// Serialized into the webview. Only the first violation pays for layout reads.
+function describeDeliveryPart(element, tokens) {
+  const view = element.ownerDocument.defaultView;
+  const visible = (target, rect) => {
+    let left = Math.max(0, rect.left);
+    let right = Math.min(view.innerWidth, rect.right);
+    let top = Math.max(0, rect.top);
+    let bottom = Math.min(view.innerHeight, rect.bottom);
+    for (let parent = target; parent; parent = parent.parentElement) {
+      const style = view.getComputedStyle(parent);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')
+        return false;
+      if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const bounds = parent.getBoundingClientRect();
+      if (style.overflowX !== 'visible') {
+        left = Math.max(left, bounds.left);
+        right = Math.min(right, bounds.right);
+      }
+      if (style.overflowY !== 'visible') {
+        top = Math.max(top, bounds.top);
+        bottom = Math.min(bottom, bounds.bottom);
+      }
+    }
+    return right > left && bottom > top;
+  };
+
+  // A thinking label can be visible while its markers are past the ellipsis.
+  // Map textContent offsets back to ranges, including markers split across inline nodes.
+  const walker = element.ownerDocument.createTreeWalker(element, view.NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let offset = 0;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    nodes.push({ node, start: offset, end: offset + node.length });
+    offset += node.length;
+  }
+  const text = element.textContent;
+  const markers = [];
+  for (const token of tokens) {
+    if (!token) continue;
+    for (let i = text.indexOf(token); i >= 0; i = text.indexOf(token, i + token.length)) {
+      const first = nodes.find((entry) => entry.end > i);
+      const last = nodes.find((entry) => entry.end >= i + token.length);
+      const range = element.ownerDocument.createRange();
+      range.setStart(first.node, i - first.start);
+      range.setEnd(last.node, i + token.length - last.start);
+      markers.push({
+        token,
+        visible: [...range.getClientRects()].some((rect) =>
+          visible(first.node.parentElement, rect)
+        ),
+      });
+    }
+  }
+  const renderKey =
+    element.closest('[data-assistant-render-key]')?.dataset.assistantRenderKey ?? null;
+  return {
+    messageId: element.closest('[data-msg-id]')?.dataset.msgId ?? null,
+    renderKey,
+    partId:
+      element.closest('[data-activity-part-id]')?.dataset.activityPartId ??
+      (renderKey?.startsWith('part:') ? renderKey.slice(5) : null),
+    kind: element.matches('.chat-thinking-box') ? 'reasoning' : 'answer',
+    visible: visible(element, element.getBoundingClientRect()),
+    markers,
+  };
+}
+
 export function buildDuplicateDeliveryObserverExpression(marker, tokens) {
   return `(() => {
     globalThis.__varroDuplicateDeliveryObserver?.stop();
     const marker = ${JSON.stringify(marker)};
     const tokens = ${JSON.stringify(tokens)};
+    const describePart = ${describeDeliveryPart.toString()};
+    // Both streaming and final text render here. Expanded reasoning and tool
+    // details have their own nested Markdown renderers.
+    const answerSelector = '.assistant-message-flow-item > .rendered-markdown';
     const rowId = (row) => row.closest('[data-msg-id]')?.getAttribute('data-msg-id') ?? null;
     const baselineAssistantIds = new Set(
       [...document.querySelectorAll('.chat-turn-assistant')].map(rowId).filter(Boolean)
@@ -380,14 +451,16 @@ export function buildDuplicateDeliveryObserverExpression(marker, tokens) {
       const userRows = [...document.querySelectorAll('.chat-turn-user')].filter((row) =>
         row.textContent?.includes(marker)
       );
-      const assistantRows = [...document.querySelectorAll('.chat-turn-assistant')].filter((row) =>
-        tokens.some((token) => row.textContent?.includes(token))
-      );
-      const rawAssistantRows = [...document.querySelectorAll('.chat-turn-assistant')].filter((row) => {
+      const rows = [];
+      for (const row of document.querySelectorAll('.chat-turn-assistant')) {
         const id = rowId(row);
-        return id && !baselineAssistantIds.has(id);
-      });
-      const assistantText = assistantRows.map((row) => row.textContent ?? '').join('\\n');
+        if (baselineAssistantIds.has(id)) continue;
+        const text = [...row.querySelectorAll(answerSelector)].map((part) => part.textContent).join('\\n');
+        rows.push({ row, id, text });
+      }
+      const rawAssistantRows = rows.filter(({ id }) => id);
+      const assistantRows = rows.filter(({ text }) => tokens.some((token) => text.includes(token)));
+      const assistantText = assistantRows.map(({ text }) => text).join('\\n');
       const tokenCounts = tokens.map((token) => assistantText.split(token).length - 1);
       observation.userSeen ||= userRows.length > 0;
       observation.assistantSeen ||= assistantRows.length > 0;
@@ -395,10 +468,9 @@ export function buildDuplicateDeliveryObserverExpression(marker, tokens) {
       observation.maxUserRows = Math.max(observation.maxUserRows, userRows.length);
       observation.maxAssistantRows = Math.max(observation.maxAssistantRows, assistantRows.length);
       observation.maxRawAssistantRows = Math.max(observation.maxRawAssistantRows, rawAssistantRows.length);
-      for (const row of rawAssistantRows) {
-        const id = rowId(row);
+      for (const { id, text } of rawAssistantRows) {
         if (observation.rawAssistantSamples.some((sample) => sample.id === id)) continue;
-        observation.rawAssistantSamples.push({ id, text: (row.textContent ?? '').slice(0, 1000) });
+        observation.rawAssistantSamples.push({ id, text: text.slice(0, 1000) });
       }
       tokenCounts.forEach((count, index) => {
         observation.maxTokenCounts[index] = Math.max(observation.maxTokenCounts[index], count);
@@ -416,6 +488,12 @@ export function buildDuplicateDeliveryObserverExpression(marker, tokens) {
           assistantRows: assistantRows.length,
           rawAssistantRows: rawAssistantRows.length,
           tokenCounts,
+          userMessageIds: userRows.map(rowId),
+          rawAssistantMessageIds: rawAssistantRows.map(({ id }) => id),
+          parts: rows.flatMap(({ row }) =>
+            [...row.querySelectorAll(answerSelector + ', .chat-thinking-box')]
+              .map((part) => describePart(part, tokens))
+          ),
         };
       }
       requestAnimationFrame(sample);
@@ -2611,11 +2689,15 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
         break;
       }
     } else if (action.action === 'open file card and diff') {
+      details.targetingAttempts = [];
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        dispatched =
-          (await cdp.click('[aria-label^="Expand changes in"]', options.scope)) || dispatched;
-        if (!dispatched) break;
+        if (attempt > 0 && options.isActive && !(await options.isActive())) break;
+        const clicked = await cdp.click('[aria-label^="Expand changes in"]', options.scope);
+        details.targetingAttempts.push({ dispatched: clicked });
+        dispatched ||= clicked;
+        // A disclosure collapse can leave the mounted button briefly outside the hit-test area.
         await new Promise((resolve) => setTimeout(resolve, 100));
+        if (!dispatched) continue;
         const state = await cdp.captureActionState(options.scope);
         if ((state.expandedDiffCount ?? 0) > (before.expandedDiffCount ?? 0)) {
           details.after = state;
@@ -3550,9 +3632,14 @@ async function runMultiWebviewScenario({
     let childEditSent = false;
     let childEditError = null;
     try {
+      // An edit that matches only the last line's text leaves its terminator in place.
+      const newlineHint =
+        childEdit.original.at(-1) === 10
+          ? ' When matching the final lines without their trailing newline, leave the trailing newline out of the replacement too. The original newline will follow the comment.'
+          : '';
       await client.send(
         child.id,
-        `${childEditTurn.promptMarker} Work only in the current OpenCode repository. Read ${childEdit.relativePath}. Use the edit tool once to append exactly this string at the end of the file: ${JSON.stringify(childEdit.appendText)}. Preserve all existing bytes and line endings. Add no extra blank line before or after that string. Leave it in place; the test controller will restore the recorded original after your turn. Do not change any other content, spawn subagents, or delegate work. Finish with ${childEditTurn.responseMarker}.`,
+        `${childEditTurn.promptMarker} Work only in the current OpenCode repository. Read ${childEdit.relativePath}. Use the edit tool once to append exactly this string at the end of the file: ${JSON.stringify(childEdit.appendText)}. Preserve all existing bytes and line endings. Add no extra blank line before or after that string.${newlineHint} Leave it in place; the test controller will restore the recorded original after your turn. Do not change any other content, spawn subagents, or delegate work. Finish with ${childEditTurn.responseMarker}.`,
         parseModel(requestedModel)
       );
       childEditSent = true;
@@ -4608,7 +4695,8 @@ async function runLive(options) {
           await cdp.rebind();
         }
       }
-      if (scenario === 'AI-18') {
+      // Both multi-view scenarios can inherit a root still routed to a previous editor.
+      if (scenario === 'AI-18' || scenario === 'AI-19') {
         await openAi18SidebarSession(
           cdp,
           tracked.id,

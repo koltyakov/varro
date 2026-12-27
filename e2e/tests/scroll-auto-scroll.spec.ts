@@ -3604,7 +3604,11 @@ test.describe('auto-scroll', () => {
   test('slowly scrolls a cold large session through every history page without jumps', async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    // Up to 4,800 frame waits take 160 seconds at 30 Hz, before the reopen checks.
+    test.setTimeout(240_000);
+    await page.exposeFunction('reportColdHistory', (progress: string) => {
+      process.stdout.write(`Cold history: ${progress}\n`);
+    });
     await page.setViewportSize({ width: 486, height: 800 });
     await page.addInitScript(() => {
       const originalAddEventListener = EventTarget.prototype.addEventListener;
@@ -3641,15 +3645,24 @@ test.describe('auto-scroll', () => {
       .toBe(1);
 
     const result = await list.evaluate(async (element) => {
-      const harness = window as Window & {
+      const harness = window as typeof window & {
+        reportColdHistory: (progress: string) => Promise<void>;
         __varroE2E?: {
           pendingHistoryRequestCount?: () => number;
           releaseNextHistoryRequest?: () => boolean;
           requests?: Array<{ path: string }>;
         };
       };
+      let lastFrame: number | undefined;
+      const intervals: number[] = [];
       const waitForFrame = () =>
-        new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(() => resolve(), 0)));
+        new Promise<void>((resolve) =>
+          requestAnimationFrame((at) => {
+            if (lastFrame !== undefined) intervals.push(at - lastFrame);
+            lastFrame = at;
+            setTimeout(resolve, 0);
+          })
+        );
       const getRequestCount = () =>
         (harness.__varroE2E?.requests ?? []).filter((request) =>
           request.path.includes('/session/session-cold-large-history/message')
@@ -3693,8 +3706,31 @@ test.describe('auto-scroll', () => {
       let pendingSince: number | undefined;
       const releasePositions: number[] = [];
       let steps = 0;
+      const started = performance.now();
+      let lastProgress = started;
+      const report = (reason: string) => {
+        const now = performance.now();
+        const progress = {
+          reason,
+          steps,
+          elapsedMs: Math.round(now - started),
+          idleMs: Math.round(now - lastProgress),
+          releasedPages,
+          requests: getRequestCount(),
+          pending: harness.__varroE2E?.pendingHistoryRequestCount?.() ?? 0,
+          scrollTop: element.scrollTop,
+          scrollHeight: element.scrollHeight,
+          meanFrameMs: Math.round(
+            intervals.reduce((sum, ms) => sum + ms, 0) / Math.max(1, intervals.length)
+          ),
+          maxFrameMs: Math.round(Math.max(0, ...intervals)),
+        };
+        intervals.length = 0;
+        return harness.reportColdHistory(JSON.stringify(progress));
+      };
 
-      while (steps < 1_200) {
+      const maxSteps = 1_200;
+      while (steps < maxSteps) {
         steps += 1;
         const row = getVisibleRow();
         const messageId = row?.dataset.msgId;
@@ -3735,6 +3771,7 @@ test.describe('auto-scroll', () => {
             if (harness.__varroE2E?.releaseNextHistoryRequest?.()) {
               releasedPages += 1;
               releasePositions.push(element.scrollTop);
+              lastProgress = performance.now();
             }
             pendingSince = undefined;
           }
@@ -3785,6 +3822,17 @@ test.describe('auto-scroll', () => {
           violations.push({ step: steps, reason: 'viewport-uncovered' });
           break;
         }
+        const now = performance.now();
+        if (element.scrollTop < previousScrollTop) lastProgress = now;
+        // Allow the fixture's 10 s deferral. A stationary reader waiting at the
+        // boundary is different from a long traversal that keeps making progress.
+        if (now - lastProgress >= 15_000 || now - started >= 210_000) {
+          violations.push({
+            step: steps,
+            reason: now - lastProgress >= 15_000 ? 'stalled' : 'traversal-deadline',
+          });
+          break;
+        }
         if (
           element.scrollTop <= 1 &&
           releasedPages === 2 &&
@@ -3793,9 +3841,14 @@ test.describe('auto-scroll', () => {
         ) {
           break;
         }
+        if (steps === maxSteps) violations.push({ step: steps, reason: 'step-limit' });
+        else if (steps % 50 === 0) await report('progress');
       }
 
       mountObserver.disconnect();
+      await report(
+        String(violations[0]?.reason ?? (violations.length ? 'anchor-drift' : 'finished'))
+      );
       return {
         violations,
         releasePositions,

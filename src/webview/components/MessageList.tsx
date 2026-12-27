@@ -9235,6 +9235,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             partId: part.id,
             kind: 'activity',
             running: isAssistantActivityPartRunning(part),
+            groupOnContent: part.type === 'reasoning',
             animateExit: part.type === 'reasoning',
             settled: settledEditKeys.has(key),
             // Parallel edits in one step share a tray block instead of replacing each other.

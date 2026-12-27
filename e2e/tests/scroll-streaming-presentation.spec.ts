@@ -101,15 +101,18 @@ test('a tool arriving mid-append does not inherit the elapsed reveal progress', 
   expect(frames.at(-1)!.gap).toBeLessThanOrEqual(1);
 });
 
-for (const { width, toolCount } of [
+// Live previews share a 1,200 ms deadline. Exercise both sides of it even on slow frames.
+const previewDeadlineMs = 1_200;
+for (const { width, toolCount, afterDeadline = false } of [
   { width: 390, toolCount: 3 },
   { width: 1280, toolCount: 3 },
   { width: 390, toolCount: 32 },
   { width: 1280, toolCount: 32 },
   { width: 390, toolCount: 128 },
   { width: 1280, toolCount: 128 },
+  { width: 1280, toolCount: 3, afterDeadline: true },
 ]) {
-  test(`queues ${toolCount} tools, then streams and follows smoothly at ${width}px`, async ({
+  test(`queues ${toolCount} tools, then streams and follows smoothly at ${width}px${afterDeadline ? ' after the preview deadline' : ''}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 800 });
@@ -117,7 +120,7 @@ for (const { width, toolCount } of [
     await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
     await page.waitForTimeout(300);
     const recording = page.evaluate(
-      async ({ sessionID, messageID, count }) => {
+      async ({ sessionID, messageID, count, delayMs }) => {
         // SAFETY: The isolated browser fixture installs this event transport and canonical mock store.
         const harness = (
           window as typeof window & {
@@ -150,6 +153,7 @@ for (const { width, toolCount } of [
             `Readable paragraph ${index}. This answer arrives in one burst and should grow in paced chunks while the viewport follows.`
         ).join('\n\n');
         const started = performance.now();
+        let firstPreviewAt: number | undefined;
         let contentAt = 0;
         const result = [];
         // A speed-limited follow can take longer than the text queue. Record its full
@@ -179,7 +183,11 @@ for (const { width, toolCount } of [
               });
             }
           }
-          if (frame === 45) {
+          if (
+            !contentAt &&
+            firstPreviewAt !== undefined &&
+            performance.now() - started >= firstPreviewAt + delayMs
+          ) {
             contentAt = performance.now() - started;
             harness.replayServerEvent({
               type: 'message.part.updated',
@@ -215,8 +223,13 @@ for (const { width, toolCount } of [
           const answer = document.querySelector(
             `[data-assistant-render-key="part:preview-answer"] .rendered-markdown`
           );
+          const at = performance.now() - started;
+          if (firstPreviewAt === undefined && items[0]?.getBoundingClientRect().height) {
+            firstPreviewAt = at;
+          }
           result.push({
-            at: performance.now() - started,
+            at,
+            firstPreviewAt,
             top: list.scrollTop,
             height: list.scrollHeight,
             mountedRows: list.querySelectorAll('[data-msg-id]').length,
@@ -239,7 +252,13 @@ for (const { width, toolCount } of [
         }
         return result;
       },
-      { sessionID: SESSION, messageID: MESSAGE, count: toolCount }
+      {
+        sessionID: SESSION,
+        messageID: MESSAGE,
+        count: toolCount,
+        // Leave room for 20+ preview samples on slower hosts before the early answer.
+        delayMs: afterDeadline ? 1_500 : 1_050,
+      }
     );
     await expect(page.locator('[data-activity-part-id^="preview-tool-"]').first()).toBeVisible();
     await page
@@ -271,7 +290,18 @@ for (const { width, toolCount } of [
       for (const id of entering) seen.set(id, sample.at);
     }
     const admissions = [...seen.values()];
-    expect(admissions.length).toBe(1);
+    const { contentAt, firstPreviewAt } = samples.at(-1)!;
+    expect(firstPreviewAt).toBeDefined();
+    expect(contentAt).toBeGreaterThan(0);
+    const elapsed = contentAt - firstPreviewAt!;
+    if (afterDeadline) {
+      expect(elapsed).toBeGreaterThan(previewDeadlineMs);
+      expect(admissions).toHaveLength(2);
+      expect(admissions[1]!).toBeLessThan(contentAt);
+    } else {
+      expect(elapsed).toBeLessThan(previewDeadlineMs);
+      expect(admissions).toHaveLength(1);
+    }
     expect(
       admissions.every((at, index) => index === 0 || at - admissions[index - 1]! >= 90),
       JSON.stringify(admissions)

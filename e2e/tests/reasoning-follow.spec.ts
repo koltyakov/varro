@@ -167,8 +167,8 @@ test('opens completed reasoning at its first line', async ({ page }) => {
   ).toEqual({ top: 0, overflows: true });
 });
 
-async function startLiveReasoning(page: Page, history = 0) {
-  await page.setViewportSize({ width: 500, height: 700 });
+async function startLiveReasoning(page: Page, history = 0, width = 500) {
+  await page.setViewportSize({ width, height: 700 });
   const created = Date.now() - 60_000;
   const session: Session = {
     id: 'session-reasoning-refresh',
@@ -604,10 +604,8 @@ function sampleTops(locator: Locator, frames = 150) {
   }, frames);
 }
 
-test('finishing a thought above a long streaming answer keeps its painted position', async ({
-  page,
-}) => {
-  const { session, assistant, replay, reasoning } = await startLiveReasoning(page, 120);
+async function startAnswerBeforeReasoningEnds(page: Page, text: string, width = 500) {
+  const { session, assistant, replay, reasoning } = await startLiveReasoning(page, 120, width);
   const info = assistant(2);
   const owner = { sessionID: session.id, assistantMessageID: info.id };
   const thought = { ...reasoning, id: 'second-thought', messageID: info.id };
@@ -647,7 +645,7 @@ test('finishing a thought above a long streaming answer keeps its painted positi
     sessionID: session.id,
     messageID: info.id,
     type: 'text' as const,
-    text: paragraphs(75),
+    text,
   };
   await replay({
     type: 'message.part.updated',
@@ -669,7 +667,29 @@ test('finishing a thought above a long streaming answer keeps its painted positi
     { info, parts: [thought] }
   );
   await waitForAnimationFrames(page, 45);
+  await expect(
+    page.locator('[data-activity-part-id="second-thought"] .chat-thinking-box')
+  ).toBeVisible();
   await replay({ type: 'message.part.updated', properties: { part: answer } });
+  return async () => {
+    const delta = ' Final check.';
+    const updated = { ...thought, text: thought.text + delta };
+    await replay(
+      { type: 'session.next.reasoning.delta', properties: { ...native, delta } },
+      { info, parts: [updated, answer] }
+    );
+    await waitForAnimationFrames(page, 3);
+    await replay(
+      { type: 'session.next.reasoning.ended', properties: { ...native, text: updated.text } },
+      { info, parts: [{ ...updated, time: { ...updated.time, end: Date.now() } }, answer] }
+    );
+  };
+}
+
+test('finishing a thought above a long streaming answer keeps its painted position', async ({
+  page,
+}) => {
+  const finishReasoning = await startAnswerBeforeReasoningEnds(page, paragraphs(75));
   const marker = page.getByText('Reasoning paragraph 74 explains the next implementation step.', {
     exact: true,
   });
@@ -682,10 +702,7 @@ test('finishing a thought above a long streaming answer keeps its painted positi
   await expect(page.locator('[data-msg-id="assistant-1"]')).toHaveCount(0);
   const samples = sampleTops(marker, 50);
   await waitForAnimationFrames(page, 3);
-  await replay(
-    { type: 'session.next.reasoning.ended', properties: { ...native, text: thought.text } },
-    { info, parts: [{ ...thought, time: { ...thought.time, end: Date.now() } }, answer] }
-  );
+  await finishReasoning();
   const tops = await samples;
   expect(
     tops.every((top, index) => !index || Math.abs(top - tops[index - 1]!) <= 2),
@@ -693,6 +710,41 @@ test('finishing a thought above a long streaming answer keeps its painted positi
   ).toBe(true);
   await expect(marker).toBeInViewport();
   await expect.poll(gap).toBeLessThanOrEqual(1);
+});
+
+test('late reasoning completion keeps the answer at the wheel destination', async ({ page }) => {
+  const finishReasoning = await startAnswerBeforeReasoningEnds(
+    page,
+    'Diff reviewed. ' + 'The focused checks cover the boundary cases in this change. '.repeat(5),
+    430
+  );
+  const list = page.locator('.interactive-list');
+  const previous = list.getByText('Checking.', { exact: true });
+  const marker = list.locator('[data-msg-id="assistant-2"] .rendered-markdown p').filter({
+    hasText: 'Diff reviewed.',
+  });
+  await expect(marker).toBeInViewport();
+  const gap = () => list.evaluate((l) => l.scrollHeight - l.clientHeight - l.scrollTop);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await list.hover({ position: { x: 15, y: 150 } });
+  await page.mouse.wheel(0, -96);
+  await expect.poll(gap).toBeGreaterThan(90);
+  await expect(marker).toBeInViewport();
+  await expect(previous).toBeInViewport();
+  // Compensating with scrollTop would move the previous paragraph instead.
+  const samples = Promise.all([sampleTops(previous, 50), sampleTops(marker, 50)]);
+  await waitForAnimationFrames(page, 3);
+  await finishReasoning();
+  for (const tops of await samples) {
+    expect(
+      Math.max(...tops) - Math.min(...tops),
+      JSON.stringify([...new Set(tops)])
+    ).toBeLessThanOrEqual(2);
+  }
+  await expect(marker).toBeInViewport();
+  await expect(
+    list.locator('[data-activity-part-id="second-thought"] .chat-thinking-box')
+  ).toHaveCount(0);
 });
 
 // Fragments arrive in separate frames, so each prefix is painted.

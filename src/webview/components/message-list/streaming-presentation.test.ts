@@ -692,6 +692,42 @@ describe('StreamingPresentation', () => {
     expect(queue.textForPart(part())).toBe('Ready');
   });
 
+  it('groups an open thought before the answer paints and keeps later activity separate', async () => {
+    const thought = { ...activity('thought', true), groupOnContent: true };
+    const next = { ...activity('next', true), groupOnContent: true };
+    update([thought, text('  ')]);
+    flushSolid();
+    expect([...queue.visibleActivity()]).toEqual([thought.key]);
+    update([thought, text('Ready'), next]);
+    flushSolid();
+    expect(queue.isGroupedActivity(thought.key)).toBe(true);
+    expect(queue.textForPart(part())).toBe('Ready');
+    expect(beforeGroup).toHaveBeenCalledWith(new Set([thought.key]));
+    await vi.advanceTimersByTimeAsync(150);
+    flushSolid();
+    expect([...queue.visibleActivity()]).toEqual([next.key]);
+    update([{ ...thought, running: false }, text('Ready'), next]);
+    flushSolid();
+    expect([...queue.visibleActivity()]).toEqual([next.key]);
+    expect(queue.retainedActivity().size).toBe(0);
+    expect(queue.exitingActivity().size).toBe(0);
+    expect(beforeGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an inspected thought open across following content until closed', async () => {
+    const thought = { ...activity('thought', true), groupOnContent: true };
+    update([thought]);
+    queue.inspectActivity(thought.key, true);
+    update([thought, text('Ready')]);
+    await vi.advanceTimersByTimeAsync(32);
+    flushSolid();
+    expect([...queue.visibleActivity()]).toEqual([thought.key]);
+    expect(queue.textForPart(part())).toBe('Ready');
+    queue.inspectActivity(thought.key, false);
+    flushSolid();
+    expect(queue.isGroupedActivity(thought.key)).toBe(true);
+  });
+
   it('shows loaded history immediately and paces only subsequent additions', async () => {
     update([activity('old'), text('Already here')]);
     flushSolid();

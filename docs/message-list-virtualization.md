@@ -1306,9 +1306,11 @@ Direct input acquires ownership only when it can affect the transcript:
   16 ms. Apply every event in order within one Solid batch, preserving IDs and durable sequences.
   Flush before any other message, so permissions, questions, completion, and RPC replies remain
   immediate ordering barriers. Cleanup discards buffered events.
-- Text and standalone parts bypass preceding activity previews and their exits. Their arrival groups
-  completed activity immediately; running tools keep their actual state within the one-item limit of
-  their segment.
+- Nonempty text and standalone parts group preceding completed activity and compact reasoning before
+  the new content paints. Some providers end reasoning after the answer has started. Waiting for that
+  event removes the Thinking box and gap above already painted prose, moving it even when the row
+  and scroll position stay fixed. Keep inspected thoughts open and running tools in their own segment.
+  `reasoning-follow.spec.ts` checks both sides of this handoff after a native wheel gesture.
   Each newly queued part has a 2,000 ms maximum admission wait. For overlapping open text
   streams in one message, count from the last update of the waiting part.
   Subsequent standalone parts wait for preceding text to catch up so edits do not overtake prose.
