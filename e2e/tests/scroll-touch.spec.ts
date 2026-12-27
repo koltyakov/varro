@@ -453,7 +453,11 @@ test.describe('Android virtual history', () => {
       return row ? row.top - before.get(row.id)! : 0;
     });
     const last = moved.findLastIndex((step) => step > 2);
-    expect(last).toBeGreaterThan(20);
+    // A fling lasts for a time, not for a number of frames. Slow frames can outlast it.
+    const elapsed = (frame: (typeof frames)[number]) => frame.at - frames[0]!.at;
+    expect(elapsed(frames[last + 1]!)).toBeGreaterThan(
+      Math.min(600, elapsed(frames.at(-1)!) * 0.85)
+    );
     let still = 0;
     const longest = moved.slice(0, last).reduce((most, step) => {
       still = step > 0.5 ? 0 : still + 1;

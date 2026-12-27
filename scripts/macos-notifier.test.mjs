@@ -5,7 +5,7 @@ import { watch } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -59,6 +59,13 @@ before(async () => {
   ]);
 });
 
+// A helper that times out cannot retract its marker. Without this, every later test fails too.
+afterEach(async () => {
+  if (directory) {
+    await rm(join(directory, 'notification-clicks', key), { recursive: true, force: true });
+  }
+});
+
 after(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
@@ -104,12 +111,42 @@ test(
   }
 );
 
+test(
+  'a helper that times out leaves its marker',
+  { skip: process.platform !== 'darwin' },
+  async () => {
+    await assert.rejects(
+      run(executable, ['default', callback, 'success', '1', '200'], { timeout: 5000 }),
+      { code: 99 }
+    );
+    assert.deepEqual(await readdir(join(directory, 'notification-clicks')), [key]);
+  }
+);
+
+test(
+  'the next test starts without that marker',
+  { skip: process.platform !== 'darwin' },
+  async () => {
+    assert.deepEqual(await readdir(join(directory, 'notification-clicks')), []);
+  }
+);
+
 for (const scenario of [
   {
     name: 'retracts an unclaimed click and hands the original callback to VS Code',
     action: 'default',
     url: callback,
     result: 'success',
+    events: ['open', 'complete'],
+    code: 0,
+  },
+  {
+    // Forty polls at this length take four seconds, longer than the harness allows.
+    name: 'hands off an unclaimed click after a second even if every poll is slow',
+    action: 'default',
+    url: callback,
+    result: 'success',
+    sleepScale: '4',
     events: ['open', 'complete'],
     code: 0,
   },
@@ -239,7 +276,7 @@ for (const scenario of [
     const result = await new Promise((accept, reject) => {
       execFile(
         executable,
-        [scenario.action, scenario.url, scenario.result],
+        [scenario.action, scenario.url, scenario.result, scenario.sleepScale ?? '1'],
         { timeout: 5000 },
         (error, stdout) => {
           if (error && error.code !== scenario.code) reject(error);

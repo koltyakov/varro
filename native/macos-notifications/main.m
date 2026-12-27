@@ -126,10 +126,12 @@ static void editorWindows(const char *argument) {
 
   // The sender claims the click by removing the directory. Retract an unclaimed signal
   // atomically before using the URL, so a late watcher cannot open a second chat.
-  for (int attempt = 0; attempt < 40; attempt++) {
+  // macOS can stretch each short sleep several times over. Bound the wait by time, not by polls.
+  uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + NSEC_PER_SEC;
+  do {
     usleep(25000);
     if (access(marker.fileSystemRepresentation, F_OK) != 0 && errno == ENOENT) return YES;
-  }
+  } while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline);
   return rmdir(marker.fileSystemRepresentation) != 0 && errno == ENOENT;
 }
 
@@ -144,7 +146,7 @@ static void editorWindows(const char *argument) {
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   (void)notification;
   NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
-  os_log(OS_LOG_DEFAULT, "Varro helper launch: version=7 argumentCount=%{public}lu", (unsigned long)args.count);
+  os_log(OS_LOG_DEFAULT, "Varro helper launch: version=8 argumentCount=%{public}lu", (unsigned long)args.count);
   if (args.count == 1) {
     // Notification Center may relaunch the app after its banner is clicked.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ exit(0); });
@@ -152,7 +154,7 @@ static void editorWindows(const char *argument) {
   }
   UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
   if (args.count == 2 && [args[1] isEqualToString:@"--version"]) {
-    output(@{ @"name": @"Varro", @"version": @"7", @"bundleId": NSBundle.mainBundle.bundleIdentifier }, 0);
+    output(@{ @"name": @"Varro", @"version": @"8", @"bundleId": NSBundle.mainBundle.bundleIdentifier }, 0);
   } else if (args.count == 2 && [args[1] isEqualToString:@"--diagnose"]) {
     [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
       output(@{

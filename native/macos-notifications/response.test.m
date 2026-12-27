@@ -3,17 +3,22 @@
 #import <UserNotifications/UserNotifications.h>
 #import <os/log.h>
 #import <objc/runtime.h>
+#import <unistd.h>
 
 static void responseTestExit(int code);
+static int responseTestSleep(useconds_t duration);
 #define exit responseTestExit
+#define usleep responseTestSleep
 #define main notifierMain
 #import "main.m"
 #undef main
+#undef usleep
 #undef exit
 
 static NSMutableArray<NSString *> *events;
 static NSString *openedURL;
 static BOOL openResult;
+static useconds_t sleepScale = 1;
 
 static BOOL recordOpen(id workspace, SEL selector, NSURL *url) {
   (void)workspace;
@@ -21,6 +26,11 @@ static BOOL recordOpen(id workspace, SEL selector, NSURL *url) {
   [events addObject:@"open"];
   openedURL = url.absoluteString;
   return openResult;
+}
+
+// Stretches each poll as macOS timer throttling does, without needing a throttled machine.
+static int responseTestSleep(useconds_t duration) {
+  return usleep(duration * sleepScale);
 }
 
 static void responseTestExit(int code) {
@@ -49,7 +59,10 @@ static void responseTestExit(int code) {
 
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
-    if (argc != 4) return 2;
+    // ACTION URL RESULT [SLEEP_SCALE [TIMEOUT_MS]]
+    if (argc < 4 || argc > 6) return 2;
+    if (argc > 4) sleepScale = (useconds_t)atoi(argv[4]);
+    int64_t timeout = argc > 5 ? atoi(argv[5]) : 3000;
     events = [NSMutableArray array];
     openResult = strcmp(argv[3], "success") == 0;
     Method openMethod = class_getInstanceMethod(NSWorkspace.class, @selector(openURL:));
@@ -65,7 +78,7 @@ int main(int argc, const char *argv[]) {
     [delegate userNotificationCenter:nil didReceiveNotificationResponse:(UNNotificationResponse *)response withCompletionHandler:^{
       [events addObject:@"complete"];
     }];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ responseTestExit(99); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, timeout * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ responseTestExit(99); });
     dispatch_main();
   }
 }
