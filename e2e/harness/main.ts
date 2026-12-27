@@ -3241,6 +3241,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
   }
 
   if (name === 'completed-tool-question') {
+    const questionTitle = new URLSearchParams(window.location.search).get('questionTitle');
     const session = makeSession(
       'session-completed-question',
       'Completed tool question',
@@ -3270,29 +3271,40 @@ function createScenarioState(name: ScenarioName): ScenarioState {
         state: {
           status: 'completed',
           input: {
-            questions: [
-              { question: 'Which sessions should the report include?' },
-              { question: 'How should daily, weekly, and monthly periods be defined?' },
-              {
-                question: 'How should API cost estimates use the selected composer model?',
-              },
-              { question: 'Where should the generated Markdown file be written?' },
-            ],
+            questions: questionTitle
+              ? [{ header: questionTitle, question: 'Which sessions should the report include?' }]
+              : [
+                  { header: 'Scope', question: 'Which sessions should the report include?' },
+                  {
+                    header: 'Periods',
+                    question: 'How should daily, weekly, and monthly periods be defined?',
+                  },
+                  {
+                    header: 'Costs',
+                    question: 'How should API cost estimates use the selected composer model?',
+                  },
+                  {
+                    header: 'Output',
+                    question: 'Where should the generated Markdown file be written?',
+                  },
+                ],
           },
           output: 'User has answered your questions.',
-          title: 'Asked 4 questions',
+          title: questionTitle ? 'Question' : 'Asked 4 questions',
           metadata: {
-            answers: [
-              ['All OpenCode projects'],
-              ['Today, Last 7 days, Last 30 days, plus all time'],
-              [
-                // Overflow three lines at wide widths even with narrower Linux font metrics.
-                'Token stats by provider and model are calculated to the API cost. The current model can fetch the prices. Include input, output, and cached tokens separately for each provider and model. Keep the original token counts alongside estimated costs so the calculation can be checked. Record the price source and retrieval date, and flag models whose prices are unavailable. Do not treat missing prices as zero-cost usage. Include the full reporting period and project scope in the generated report. '.repeat(
-                  2
-                ),
-              ],
-              ['Untitled Markdown'],
-            ],
+            answers: questionTitle
+              ? [['All OpenCode projects']]
+              : [
+                  ['All OpenCode projects'],
+                  ['Today, Last 7 days, Last 30 days, plus all time'],
+                  [
+                    // Overflow three lines at wide widths even with narrower Linux font metrics.
+                    'Token stats by provider and model are calculated to the API cost. The current model can fetch the prices. Include input, output, and cached tokens separately for each provider and model. Keep the original token counts alongside estimated costs so the calculation can be checked. Record the price source and retrieval date, and flag models whose prices are unavailable. Do not treat missing prices as zero-cost usage. Include the full reporting period and project scope in the generated report. '.repeat(
+                      2
+                    ),
+                  ],
+                  ['Untitled Markdown'],
+                ],
           },
           time: { start: BASE_TIME - 4_000, end: BASE_TIME - 3_000 },
         },

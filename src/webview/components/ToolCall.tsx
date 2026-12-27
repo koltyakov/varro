@@ -84,6 +84,7 @@ import type { ToolKind } from '../lib/tool-normalization';
 import { rememberDirectSessionReturn } from '../lib/session-navigation';
 import { selectSession } from '../hooks/useOpenCode';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { createQuestionTitle } from './AdaptiveQuestionTitle';
 import { QuestionPrompt } from './QuestionPrompt';
 import { PermissionPrompt } from './PermissionPrompt';
 import { DiffView } from './DiffView';
@@ -210,6 +211,7 @@ function isQuestionToolName(toolName: string) {
 }
 
 type QuestionSummaryItem = {
+  header: string;
   question: string;
   answers: string[];
 };
@@ -224,12 +226,15 @@ function getQuestionSummaryItems(state: ToolPart['state']): QuestionSummaryItem[
       : [];
 
   return questions.flatMap((value, index) => {
-    const question = asRecord(value)?.question;
+    const input = asRecord(value);
+    const question = input?.question;
+    const header = input?.header;
     if (!isString(question) || !question.trim()) return [];
 
     const answer = answers[index];
     return [
       {
+        header: isString(header) ? header.trim() : '',
         question: question.trim(),
         answers: Array.isArray(answer)
           ? answer.flatMap((item) => (isString(item) && item.trim() ? [item.trim()] : []))
@@ -790,7 +795,7 @@ export function ToolCall(props: {
       const skipped = kind === 'skipped-question';
       return (
         <QuestionToolSummary
-          title={skipped ? 'Question skipped' : title()}
+          title={title()}
           items={questionSummaryItems()}
           sessionID={tool().sessionID}
           lightweight={props.lightweight}
@@ -981,6 +986,15 @@ function QuestionToolSummary(props: {
   lightweight?: boolean;
   skipped: boolean;
 }) {
+  const { Title, promoted } = createQuestionTitle(() =>
+    !props.skipped && props.items.length === 1 ? props.items[0]?.header : undefined
+  );
+  const fallback = () => {
+    const plural = props.items.length > 1;
+    if (props.skipped) return plural ? 'Questions skipped' : 'Question skipped';
+    if (!props.items.some((item) => item.header) && props.title !== 'Question') return props.title;
+    return plural ? 'Questions' : 'Question';
+  };
   return (
     <div
       class={`chat-tool-invocation-part question-summary-card${props.skipped ? ' is-skipped' : ''}`}
@@ -992,12 +1006,15 @@ function QuestionToolSummary(props: {
           class="question-summary-icon"
           size={16}
         />
-        <span class="question-summary-title">{props.title}</span>
+        <Title class="question-summary-title" fallback={fallback()} />
       </div>
       <div class="question-summary-list">
         <For each={props.items}>
           {(item) => (
             <div class="question-summary-item">
+              <Show when={!promoted() && item.header}>
+                <div class="question-summary-label">{item.header}</div>
+              </Show>
               <div class="question-summary-question">
                 <MarkdownRenderer
                   content={item.question}

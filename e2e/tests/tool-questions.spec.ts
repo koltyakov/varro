@@ -61,6 +61,34 @@ test('skips linked tool questions inline', async ({ page }) => {
   expect(rejectRequest).toMatchObject({ method: 'POST' });
 });
 
+test('keeps the question title after submission and moves it below the header when space runs out', async ({
+  page,
+}) => {
+  const title = 'Session scope for the weekly activity report';
+  await page.goto(
+    `/e2e/harness/index.html?scenario=completed-tool-question&questionTitle=${encodeURIComponent(title)}`
+  );
+  const summary = page.locator('.question-summary-card');
+  const header = summary.locator('.question-summary-title');
+  const label = summary.locator('.question-summary-label');
+  await expect(header).toHaveText(title);
+  await expect(label).toHaveCount(0);
+  await summary.evaluate((el) => {
+    el.style.width = '200px';
+  });
+  await expect(header).toHaveText('Question');
+  await expect(label).toHaveText(title);
+  await expect(summary.locator('.question-summary-question')).toHaveText(
+    'Which sessions should the report include?'
+  );
+  await expect(summary.locator('.question-summary-answer')).toHaveText('All OpenCode projects');
+  await summary.evaluate((el) => {
+    el.style.removeProperty('width');
+  });
+  await expect(header).toHaveText(title);
+  await expect(label).toHaveCount(0);
+});
+
 for (const fontFamily of ['system-ui', 'Arial, sans-serif']) {
   test(`keeps completed question answers stacked and clamped to three lines at wide and narrow widths with ${fontFamily}`, async ({
     page,
@@ -77,6 +105,13 @@ for (const fontFamily of ['system-ui', 'Arial, sans-serif']) {
 
       const summary = page.locator('.question-summary-card');
       await expect(summary).toBeVisible();
+      await expect(summary.locator('.question-summary-title')).toHaveText('Questions');
+      await expect(summary.locator('.question-summary-label')).toHaveText([
+        'Scope',
+        'Periods',
+        'Costs',
+        'Output',
+      ]);
       await expect(summary.locator('.question-summary-item')).toHaveCount(4);
 
       const layout = await summary.evaluate((element) => {

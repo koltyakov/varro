@@ -3607,6 +3607,7 @@ describe('ToolCall', () => {
 
     const summary = container?.querySelector('.question-summary-card.is-skipped');
     expect(summary?.querySelector('.question-summary-title')?.textContent).toBe('Question skipped');
+    expect(summary?.querySelector('.question-summary-label')?.textContent).toBe('Machine identity');
     expect(summary?.querySelector('.question-summary-question')?.textContent?.trimEnd()).toBe(
       'Which machine identifier should be used?'
     );

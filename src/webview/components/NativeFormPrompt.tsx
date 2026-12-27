@@ -31,6 +31,7 @@ import { postMessage } from '../lib/bridge';
 import { prepareForMessageBlockRemoval } from '../lib/message-list-layout';
 import { nativeFormDrafts } from '../lib/native-form-drafts';
 import type { NativeMultiSelectDraftRow } from '../lib/native-form-drafts';
+import { createQuestionTitle } from './AdaptiveQuestionTitle';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { NativeFormSelect } from './NativeFormSelect';
 import { NativeQuestionChoices } from './NativeQuestionChoices';
@@ -134,41 +135,8 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
   const singleQuestion = createMemo(() =>
     isQuestion() && fields().length === 1 ? fields()[0] : undefined
   );
-  const candidate = () => singleQuestion()?.title?.trim();
   const titleID = createUniqueId();
-  const [fits, setFits] = createSignal(false);
-  const promoted = () => fits() && !!candidate();
-  const formTitle = () => {
-    if (!isQuestion()) return props.form.title;
-    if (!singleQuestion()) return 'Questions';
-    return promoted() ? candidate() : 'Question';
-  };
-  let titleSlot: HTMLSpanElement | undefined;
-  let titleMeasure: HTMLSpanElement | undefined;
-  createEffect(candidate, (title) => {
-    const slot = titleSlot;
-    const measure = titleMeasure;
-    if (!title || !slot || !measure) return;
-    // Measure the same one-line candidate even while the visible header says "Question".
-    const check = () => {
-      const width = measure.getBoundingClientRect().width;
-      setFits(width > 0 && width <= slot.getBoundingClientRect().width);
-    };
-    check();
-    if (globalThis.ResizeObserver === undefined) return;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      // Changing the heading also resizes the enclosing transcript row.
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(check);
-    });
-    observer.observe(slot);
-    observer.observe(measure);
-    return () => {
-      observer.disconnect();
-      cancelAnimationFrame(frame);
-    };
-  });
+  const { Title, promoted } = createQuestionTitle(() => singleQuestion()?.title?.trim());
   const answerValue = (key: string) => (Object.hasOwn(answers(), key) ? answers()[key] : undefined);
   const unsupported = () => props.form.fields.some((field) => field.type === 'unsupported');
   let element: HTMLFormElement | undefined;
@@ -280,24 +248,14 @@ export function NativeFormPrompt(props: { form: NativeForm }) {
         }}
       >
         <div class="question-prompt-header">
-          <span class="question-prompt-title" id={titleID} ref={(el) => (titleSlot = el)}>
-            {formTitle()}
-            <Show when={promoted() && isRequired(singleQuestion())}>
-              <span class="native-form-required" aria-hidden="true">
-                {' '}
-                *
-              </span>
-            </Show>
-            <Show when={candidate()}>
-              <span
-                ref={(el) => (titleMeasure = el)}
-                class="native-question-title-measure"
-                aria-hidden="true"
-                data-title={candidate()}
-                data-required={isRequired(singleQuestion()) ? ' *' : ''}
-              />
-            </Show>
-          </span>
+          <Title
+            class="question-prompt-title"
+            id={titleID}
+            fallback={
+              !isQuestion() ? props.form.title : singleQuestion() ? 'Question' : 'Questions'
+            }
+            required={isRequired(singleQuestion())}
+          />
         </div>
         <Show when={unsupported()}>
           <p role="alert">
