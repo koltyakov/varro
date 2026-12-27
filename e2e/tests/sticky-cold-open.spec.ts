@@ -185,3 +185,62 @@ for (const width of [480, 1280]) {
     expect(messageRequests.filter((request) => request.path.includes('before='))).toHaveLength(2);
   });
 }
+
+test.describe('a finger that is already down', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('scrolls a running chat that opens under it', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installPlaybackCapture(page, {
+      session: {
+        id: sessionId,
+        projectID: 'test',
+        directory: '/workspace',
+        title: 'Active turn',
+        version: '1',
+        time: { created, updated: created },
+      },
+      status: { type: 'busy' },
+      initialMessages: history(true),
+    });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback&windowed=1&deferHistory=1');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+    await waitForAnimationFrames(page, 4);
+    await expect(list).toHaveClass(/is-session-hydrating/);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove', y: number) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 185, y }] });
+    await touch('touchStart', 200);
+    const release = () =>
+      page.evaluate(() =>
+        // SAFETY: The session-playback harness holds each older page until this test releases it.
+        (
+          window as typeof window & { __varroE2E: { releaseNextHistoryRequest(): boolean } }
+        ).__varroE2E.releaseNextHistoryRequest()
+      );
+    await expect
+      .poll(async () => {
+        await release();
+        return list.evaluate((element) => element.classList.contains('is-session-hydrating'));
+      })
+      .toBe(false);
+    const gaps: number[] = [];
+    for (let step = 1; step <= 12; step++) {
+      await touch('touchMove', 200 + step * 20);
+      await waitForAnimationFrames(page, 3);
+      gaps.push(
+        await list.evaluate(
+          (element) => element.scrollHeight - element.clientHeight - element.scrollTop
+        )
+      );
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await waitForAnimationFrames(page, 30);
+    const left = await list.evaluate(
+      (element) => element.scrollHeight - element.clientHeight - element.scrollTop
+    );
+    expect(left, JSON.stringify(gaps)).toBeGreaterThan(150);
+    await cdp.detach();
+  });
+});

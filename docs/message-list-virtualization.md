@@ -749,6 +749,11 @@ Direct input acquires ownership only when it can affect the transcript:
   fling reversals, detached streaming, and return to latest.
   When retained placeholders hydrate after release, measure them together. If the shorter content
   clamps the viewport, compensate from the pre-clamp destination for that input epoch.
+- A finger can move the transcript without a registered press: it came down while the opening
+  transcript was empty or covered, the `pointerdown` was lost, or it was not the primary pointer. Take
+  touch ownership from the first movement or scroll event of that finger, before follow can write
+  over it. If the browser does not pan with such a finger, keep following. `scroll-touch.spec.ts`
+  covers the lost and non-primary press, `sticky-cold-open.spec.ts` the opening transcript.
 - Nested wheel input still cancels sticky settling because the user has interacted with the
   destination, even when it does not own the outer transcript.
 

@@ -538,8 +538,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   } | null = null;
   let pointerScrollOwnershipActive = false;
   let nativeScrollbarActive = false;
-  let scrollTouch: { identifier: number; x: number; y: number; listeners: AbortController } | null =
-    null;
+  let scrollTouch: {
+    identifier: number;
+    x: number;
+    y: number;
+    /** Its press was not registered: the transcript could not scroll yet, or the event got lost. */
+    early: boolean;
+    listeners: AbortController;
+  } | null = null;
   let pointerScrollRange = 0;
   let coldPrefixReserve = 0;
   let trackStartPadding = 0;
@@ -5823,6 +5829,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function onScroll() {
     if (!containerRef) return;
+    claimEarlyTouch();
     applyPendingScrollFloor();
     if (
       coldPrefixReserve &&
@@ -6652,9 +6659,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           ? event.clientX >= rect.left && event.clientX <= rect.left + gutterWidth
           : event.clientX >= rect.right - gutterWidth && event.clientX <= rect.right;
       if (!inScrollbarGutter) return;
-    } else {
-      releaseColdPrefixReserve();
     }
+    beginPointerScroll(event.pointerType === 'touch');
+  }
+
+  function beginPointerScroll(touch: boolean) {
+    if (!containerRef) return;
+    if (touch) releaseColdPrefixReserve();
     if (widthResizeActive) {
       publishPendingWidthMeasurements({ preserveVisibleAnchor: false });
       widthResizeAnchor = null;
@@ -6668,7 +6679,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (activityCollapseSettleRafId) cancelAnimationFrame(activityCollapseSettleRafId);
     activityCollapseSettleRafId = 0;
     pointerScrollOwnershipActive = true;
-    nativeScrollbarActive = event.pointerType !== 'touch';
+    nativeScrollbarActive = !touch;
     holdScrollFloor();
     pointerScrollRange = bottomScrollTop();
     containerRef.dataset.pointerScrollOwned = '';
@@ -6679,25 +6690,54 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // The measured append animation writes directly, bypassing performScroll's pointer guard.
     cancelAppendScrollTransition();
     // Touch contact alone is not vertical movement. handleTouchMove records that input.
-    if (event.pointerType !== 'touch') lastScrollInputAt = performance.now();
+    if (!touch) lastScrollInputAt = performance.now();
     directScrollInputEpoch += 1;
     // A second finger-down can stop a fling before the first reverse touchmove.
     // Keep the previous rows available across that handoff.
-    if (event.pointerType === 'touch') touchScrollEpoch = directScrollInputEpoch;
+    if (touch) touchScrollEpoch = directScrollInputEpoch;
     cancelDeferredLayoutAnchor();
     virtualPlaceholderReleaseBlockedUntil = lastScrollInputAt + USER_SCROLL_IDLE_MS;
   }
 
+  /**
+   * An opening transcript is empty at first and then covered until it is at its end. A finger that
+   * comes down meanwhile has nothing to scroll, but the browser pans the transcript with it as soon
+   * as it can. A press can also be lost or not count as the primary pointer. Let the finger own the
+   * movement in each case, or following pulls the transcript back under it.
+   */
+  function claimEarlyTouch() {
+    if (
+      !scrollTouch?.early ||
+      pointerScrollOwnershipActive ||
+      !containerRef ||
+      hydratingSession() ||
+      containerRef.scrollHeight <= containerRef.clientHeight
+    )
+      return;
+    pendingExpansionScrollAnchor = null;
+    directMovementAnchor = null;
+    pendingWheelResizeAnchor = null;
+    beginPointerScroll(true);
+  }
+
   function handleTouchStart(event: TouchEvent) {
-    if (!pointerScrollOwnershipActive || event.touches.length !== 1) return;
+    if (event.touches.length !== 1) return;
     const touch = event.touches[0];
     const target = event.target;
-    if (!touch || !target) return;
+    if (!touch || !(target instanceof Node)) return;
+    // The covered transcript is hidden, so the shell around it gets the touch.
+    if (target !== event.currentTarget && !containerRef?.contains(target)) return;
     // Touch events stay on the starting element. If a row or sticky preview unmounts
     // mid-pan, even touchend no longer bubbles to the list or document.
     scrollTouch?.listeners.abort();
     const listeners = new AbortController();
-    scrollTouch = { identifier: touch.identifier, x: touch.clientX, y: touch.clientY, listeners };
+    scrollTouch = {
+      identifier: touch.identifier,
+      x: touch.clientX,
+      y: touch.clientY,
+      early: !pointerScrollOwnershipActive,
+      listeners,
+    };
     const options = { passive: true, signal: listeners.signal };
     target.addEventListener('touchmove', handleTouchMove, options);
     target.addEventListener('touchend', handleTouchEnd, options);
@@ -6712,6 +6752,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const deltaY = scrollTouch.y - touch.clientY;
     scrollTouch.x = touch.clientX;
     scrollTouch.y = touch.clientY;
+    claimEarlyTouch();
+    if (scrollTouch.early && !pointerScrollOwnershipActive) return;
     if (
       Math.abs(deltaY) <= Math.abs(deltaX) ||
       nestedScrollerWillConsumeMovement(event.target, deltaY, deltaX)
@@ -6726,7 +6768,9 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // hands the gesture to native scrolling. Momentum must remain detached after touchend.
     if (deltaY < 0) {
       resumeAutoScrollAfterDiffFocus = false;
-      disengageBottomFollow();
+      // The browser may not pan with an early finger. Then the transcript stays at its end and keeps
+      // following. Otherwise its first scroll event releases it.
+      if (!scrollTouch.early) disengageBottomFollow();
     }
   }
 
@@ -7448,7 +7492,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     containerRef.addEventListener('focusin', handleFocusIn);
     containerRef.addEventListener('focusout', handleFocusOut);
     containerRef.addEventListener('pointerdown', handlePointerDown);
-    containerRef.addEventListener('touchstart', handleTouchStart, { passive: true });
+    const shell = containerRef.parentElement ?? containerRef;
+    shell.addEventListener('touchstart', handleTouchStart, { passive: true });
     document.addEventListener('click', handleExternalLayoutClickCapture, true);
     document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('keydown', handleKeyDownCapture, true);
@@ -7667,7 +7712,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       diffFocusResumeRafId = 0;
       containerRef?.removeEventListener('pointerdown', handlePointerDown);
       scrollFloor.disconnect();
-      containerRef?.removeEventListener('touchstart', handleTouchStart);
+      shell.removeEventListener('touchstart', handleTouchStart);
       scrollTouch?.listeners.abort();
       scrollTouch = null;
       document.removeEventListener('click', handleExternalLayoutClickCapture, true);

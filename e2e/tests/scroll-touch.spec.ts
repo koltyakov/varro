@@ -471,3 +471,57 @@ test('native touch scrolling releases streaming follow and preserves older conte
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   await cdp.detach();
 });
+
+for (const press of ['lost', 'not primary'] as const) {
+  test(`a finger scrolls away from the end when its press is ${press}`, async ({ page }) => {
+    await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible();
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    await page.evaluate((lost) => {
+      window.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (!event.isTrusted) return;
+          event.stopImmediatePropagation();
+          if (lost) return;
+          const { pointerId, pointerType, button, clientX, clientY } = event;
+          event.target?.dispatchEvent(
+            new PointerEvent('pointerdown', {
+              bubbles: true,
+              cancelable: true,
+              isPrimary: false,
+              pointerId,
+              pointerType,
+              button,
+              clientX,
+              clientY,
+            })
+          );
+        },
+        true
+      );
+    }, press === 'lost');
+    const bounds = await list.boundingBox();
+    if (!bounds) throw new Error('Missing transcript viewport');
+    const cdp = await page.context().newCDPSession(page);
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + 60;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    for (let step = 1; step <= 8; step++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x, y: y + step * 25 }],
+      });
+      await waitForAnimationFrames(page, 2);
+    }
+    await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+    await waitForAnimationFrames(page, 20);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
+    await appendDeltaToRapidStreaming(page, `\n\nAfter touch: ${'More output. '.repeat(80)}`);
+    await waitForAnimationFrames(page, 30);
+    expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+    await cdp.detach();
+  });
+}
