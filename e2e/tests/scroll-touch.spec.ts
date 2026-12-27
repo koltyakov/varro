@@ -472,6 +472,62 @@ test('native touch scrolling releases streaming follow and preserves older conte
   await cdp.detach();
 });
 
+test('the remaining finger can pan after the first finger lifts', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  const list = page.locator('.interactive-list');
+  await expect(list).toBeVisible();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const cdp = await page.context().newCDPSession(page);
+  const first = { x: 165, y: 180, id: 1 };
+  const second = { x: 200, y: 240, id: 2 };
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [first] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [first, second] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [first] });
+  for (let step = 1; step <= 7; step++) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ ...second, y: second.y + step * 30 }],
+    });
+    await waitForAnimationFrames(page, 2);
+  }
+  await waitForAnimationFrames(page, 20);
+  expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+  await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
+  await waitForAnimationFrames(page, 10);
+  expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+  await cdp.detach();
+});
+
+test('streaming follow keeps moving under a stationary finger with a missed press', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  const list = page.locator('.interactive-list');
+  await expect(list).toBeVisible();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await page.evaluate(() => {
+    window.addEventListener('pointerdown', (event) => event.stopImmediatePropagation(), {
+      capture: true,
+      once: true,
+    });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: 165, y: 180 }],
+  });
+  const before = (await getScrollMetrics(page, '.interactive-list')).scrollTop;
+  await appendDeltaToRapidStreaming(page, `\n\nDuring hold: ${'More output. '.repeat(80)}`);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeGreaterThan(before);
+  await waitForAnimationFrames(page, 2);
+  expect(await list.getAttribute('data-pointer-scroll-owned')).toBeNull();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+});
+
 for (const press of ['lost', 'not primary'] as const) {
   test(`a finger scrolls away from the end when its press is ${press}`, async ({ page }) => {
     await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');

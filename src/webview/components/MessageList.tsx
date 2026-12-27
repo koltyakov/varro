@@ -5829,7 +5829,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function onScroll() {
     if (!containerRef) return;
-    claimEarlyTouch();
+    claimEarlyTouch('scroll');
     applyPendingScrollFloor();
     if (
       coldPrefixReserve &&
@@ -6705,12 +6705,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
    * as it can. A press can also be lost or not count as the primary pointer. Let the finger own the
    * movement in each case, or following pulls the transcript back under it.
    */
-  function claimEarlyTouch() {
+  function claimEarlyTouch(source: 'scroll' | 'touchmove') {
     if (
       !scrollTouch?.early ||
       pointerScrollOwnershipActive ||
       !containerRef ||
       hydratingSession() ||
+      // Follow records its destination before the scroll event. Allow for browser rounding.
+      (source === 'scroll' &&
+        (suppressSyncScrollTop || Math.abs(containerRef.scrollTop - lastObservedScrollTop) < 2)) ||
       containerRef.scrollHeight <= containerRef.clientHeight
     )
       return;
@@ -6723,10 +6726,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   function handleTouchStart(event: TouchEvent) {
     if (event.touches.length !== 1) return;
     const touch = event.touches[0];
-    const target = event.target;
-    if (!touch || !(target instanceof Node)) return;
+    if (touch) trackScrollTouch(touch, event.target);
+  }
+
+  function trackScrollTouch(touch: Touch, target: EventTarget | null) {
+    if (!containerRef || !(target instanceof Node)) return false;
     // The covered transcript is hidden, so the shell around it gets the touch.
-    if (target !== event.currentTarget && !containerRef?.contains(target)) return;
+    if (target !== containerRef.parentElement && !containerRef.contains(target)) return false;
     // Touch events stay on the starting element. If a row or sticky preview unmounts
     // mid-pan, even touchend no longer bubbles to the list or document.
     scrollTouch?.listeners.abort();
@@ -6742,6 +6748,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     target.addEventListener('touchmove', handleTouchMove, options);
     target.addEventListener('touchend', handleTouchEnd, options);
     target.addEventListener('touchcancel', handleTouchEnd, options);
+    return true;
   }
 
   function handleTouchMove(event: Event) {
@@ -6752,7 +6759,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const deltaY = scrollTouch.y - touch.clientY;
     scrollTouch.x = touch.clientX;
     scrollTouch.y = touch.clientY;
-    claimEarlyTouch();
+    claimEarlyTouch('touchmove');
     if (scrollTouch.early && !pointerScrollOwnershipActive) return;
     if (
       Math.abs(deltaY) <= Math.abs(deltaX) ||
@@ -6776,8 +6783,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function handleTouchEnd(event: Event) {
     if (!scrollTouch || !(event instanceof TouchEvent)) return;
-    for (const touch of Array.from(event.touches)) {
-      if (touch.identifier === scrollTouch.identifier) return;
+    const remaining = Array.from(event.touches);
+    if (remaining.some((touch) => touch.identifier === scrollTouch?.identifier)) return;
+    // The remaining finger gets no new pointerdown. Rebind to its original target and
+    // use its current position as the baseline without releasing the scroll range.
+    for (const touch of remaining) {
+      if (trackScrollTouch(touch, touch.target)) return;
     }
     scrollTouch.listeners.abort();
     scrollTouch = null;
