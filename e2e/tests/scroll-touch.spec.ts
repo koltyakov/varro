@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { Locator } from '@playwright/test';
+import type { CDPSession, Locator } from '@playwright/test';
 import {
   getListDistanceFromBottom,
   getScrollMetrics,
@@ -10,6 +10,23 @@ import {
 import { appendDeltaToRapidStreaming, runDiffEditBurst } from './scroll-helpers';
 
 test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+/** A quick swipe that lets go at speed. 1 pulls older messages into view, -1 newer ones. */
+async function fling(cdp: CDPSession, direction: 1 | -1, step = 100) {
+  const start = Date.now() / 1000 - 0.09;
+  for (let i = 0; i <= 4; i++) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: i === 0 ? 'touchStart' : 'touchMove',
+      timestamp: start + i * 0.015,
+      touchPoints: [{ x: 185, y: 340 + direction * (i - 2) * step }],
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    timestamp: start + 0.075,
+    touchPoints: [],
+  });
+}
 
 function observeCompactToolMounts(list: Locator) {
   return list.locator('.interactive-list-track').evaluateHandle((track) => {
@@ -250,31 +267,16 @@ test.describe('Android virtual history', () => {
     await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
     const cdp = await page.context().newCDPSession(page);
-    const fling = async (direction: 1 | -1) => {
-      const start = Date.now() / 1000 - 0.09;
-      for (let i = 0; i <= 4; i++) {
-        await cdp.send('Input.dispatchTouchEvent', {
-          type: i === 0 ? 'touchStart' : 'touchMove',
-          timestamp: start + i * 0.015,
-          touchPoints: [{ x: 185, y: 340 + direction * (i - 2) * 100 }],
-        });
-      }
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchEnd',
-        timestamp: start + 0.075,
-        touchPoints: [],
-      });
-    };
     await expect(list).toHaveCSS('background-attachment', 'local, scroll');
     await expect(list).toHaveCSS('background-size', /^1px 1px/);
     await expect(list).toHaveCSS('background-repeat', /^no-repeat/);
     const tail = await list.locator('[data-msg-id]').last().elementHandle();
     const mounts = await observeCompactToolMounts(list);
-    await fling(1);
+    await fling(cdp, 1);
     await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
     await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(1600);
     await expect(list).toHaveCSS('background-attachment', 'local, scroll');
-    await fling(-1);
+    await fling(cdp, -1);
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
     expect(await tail?.evaluate((row) => row.isConnected)).toBe(true);
     const { initial, mounted, nonOwners } = await mounts.evaluate((finish) => finish());
@@ -285,6 +287,141 @@ test.describe('Android virtual history', () => {
     expect(new Set(mounted).size).toBe(mounted.length);
     await cdp.detach();
   });
+
+  test('keeps the momentum of a fling while an older page holds up drawing', async ({ page }) => {
+    await page.goto(
+      '/e2e/harness/index.html?scenario=tool-cards-large-transcript&windowed=1&messagePageSize=60&deferHistory=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: 'touchStart' | 'touchMove', y: number, timestamp?: number) =>
+      cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: [{ x: 185, y }] });
+    await touch('touchStart', 145);
+    await touch('touchMove', 270);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(40);
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await waitForAnimationFrames(page, 30);
+
+    // The reader turns back while the page is on its way. It arrives late in the fling, when the
+    // touch itself is long over, and brings work that takes longer than the idle limit.
+    const recording = list.evaluate(async (element) => {
+      // SAFETY: The windowed E2E fixture supplies the deferred history transport.
+      const { __varroE2E } = window as Window & {
+        __varroE2E?: { releaseNextHistoryRequest(): boolean };
+      };
+      const nextFrame = () => new Promise(requestAnimationFrame);
+      const read = () => {
+        const origin = element.getBoundingClientRect().top;
+        return new Map(
+          [...element.querySelectorAll<HTMLElement>('[data-msg-id]')].map((row) => [
+            row.dataset.msgId!,
+            row.getBoundingClientRect().top - origin,
+          ])
+        );
+      };
+      while (element.hasAttribute('data-pointer-scroll-owned') || element.scrollTop < 60)
+        await nextFrame();
+      const released = performance.now();
+      while (performance.now() < released + 300) await nextFrame();
+      let blocked = false;
+      const observer = new MutationObserver(() => {
+        if (blocked) return;
+        blocked = true;
+        const end = performance.now() + 400;
+        while (performance.now() < end);
+      });
+      observer.observe(element, { attributeFilter: ['data-first-loaded-message-id'] });
+      const head = element.dataset.firstLoadedMessageId;
+      if (!__varroE2E?.releaseNextHistoryRequest()) throw new Error('No pending tool history');
+      const moved: number[] = [];
+      let before = read();
+      let prepended = -1;
+      for (let frame = 0; frame < 90; frame++) {
+        await nextFrame();
+        const rows = read();
+        const id = [...rows.keys()].find((key) => before.has(key));
+        moved.push(id ? rows.get(id)! - before.get(id)! : Number.NaN);
+        if (prepended < 0 && element.dataset.firstLoadedMessageId !== head) prepended = frame;
+        before = rows;
+      }
+      observer.disconnect();
+      return { moved, prepended, blocked };
+    });
+    await fling(cdp, -1);
+    const { moved, prepended, blocked } = await recording;
+    const steps = JSON.stringify({ prepended, blocked, moved: moved.map(Math.round) });
+    expect(blocked, steps).toBe(true);
+    expect(prepended, steps).toBeGreaterThanOrEqual(0);
+    // Content moves up for as long as the fling lasts, and never back.
+    expect(Math.min(...moved), steps).toBeLessThan(-40);
+    expect(Math.max(...moved), steps).toBeLessThan(2);
+    await cdp.detach();
+  });
+
+  for (const turnsBack of [false, true]) {
+    test(`${turnsBack ? 'does not load' : 'loads'} older messages once a ${turnsBack ? 'finger turned back' : 'fling has come to rest'}`, async ({
+      page,
+    }) => {
+      await page.goto(
+        '/e2e/harness/index.html?scenario=tool-cards-large-transcript&windowed=1&messagePageSize=60&deferHistory=1'
+      );
+      const list = page.locator('.interactive-list');
+      await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      const cdp = await page.context().newCDPSession(page);
+      const loading = list.locator('.message-history-banner.is-loading');
+      const top = () => list.evaluate((element) => element.scrollTop);
+      const before = await top();
+      await fling(cdp, 1, 50);
+      await expect(list).not.toHaveAttribute('data-pointer-scroll-owned');
+      await expect.poll(top).toBeLessThan(before - 400);
+      // The rest of this fling stays within the loaded messages.
+      await expect(loading).toHaveCount(0);
+      if (turnsBack) {
+        const touch = (type: 'touchStart' | 'touchMove', y: number) =>
+          cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [{ x: 185, y }] });
+        await touch('touchStart', 340);
+        for (let y = 330; y >= 240; y -= 10) await touch('touchMove', y);
+        await waitForAnimationFrames(page, 12);
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await waitForAnimationFrames(page, 60);
+        expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+        await expect(loading).toHaveCount(0);
+        await cdp.detach();
+        return;
+      }
+      await expect(loading).toHaveCount(1);
+      // Long before the first loaded message, where a fling ends for good.
+      expect(await top()).toBeGreaterThan(1500);
+      // A slow glide can miss some frames before its last pixels.
+      let settled = -1;
+      while (settled !== (await top())) {
+        settled = await top();
+        await waitForAnimationFrames(page, 20);
+      }
+      const anchor = await getVisibleMessageAnchor(list);
+      const samples = sampleMessageTopAcrossFrames(list, anchor.id, 40);
+      await page.evaluate(() => {
+        // SAFETY: The windowed E2E fixture supplies the deferred history transport.
+        (
+          window as Window & { __varroE2E?: { releaseNextHistoryRequest(): boolean } }
+        ).__varroE2E!.releaseNextHistoryRequest();
+      });
+      const moved = (await samples).map((y) => (y === null ? null : Math.round(y - anchor.top)));
+      expect(
+        moved.every((y) => y !== null && Math.abs(y) <= 1),
+        JSON.stringify(moved)
+      ).toBe(true);
+      await expect.poll(top).toBeGreaterThan(anchor.scrollTop + 1000);
+      await cdp.detach();
+    });
+  }
 
   test('keeps the momentum of a fling while activity changes the layout', async ({ page }) => {
     await page.goto(

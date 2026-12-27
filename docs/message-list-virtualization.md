@@ -443,6 +443,11 @@ the shared invariants below remain true.
   input epoch. Native movement must cancel that anchor, as it does after wheel and key input.
   Otherwise the settle pass writes every frame of the fling back. `scroll-touch.spec.ts` covers a
   fling during an edit burst.
+- The compositor keeps a fling going while a long task keeps the page from drawing. Its movement then
+  arrives with one late scroll event. Count the idle limit of momentum from the frame after the last
+  movement, not from the movement itself. Otherwise a task longer than the limit, such as a history
+  prepend, makes that event look like a layout shift, and the history anchor undoes it: in recordings
+  by up to 1,648 px. `scroll-touch.spec.ts` covers a page that holds up drawing during a fling.
 - A resize batch is a pure width reflow only when every reported inline size changed or the container
   font changed. Concurrent streaming, expansion, or content mutation makes it a content resize and
   uses normal height-correction ownership.
@@ -1595,8 +1600,17 @@ Direct input acquires ownership only when it can affect the transcript:
 - If a page advances the cursor without adding rows, ordinary pagination continues automatically.
   It must not require the user to leave the boundary and scroll back.
 - Confirmed upward wheel movement starts a page within three viewport heights of the top. Keep
-  the 24 px boundary for other inputs and retries after a failed load. While a request is pending,
-  compensate new measurements against the wheel destination until its anchor has been refreshed.
+  the 24 px boundary for thumb jumps, keys and retries after a failed load. While a request is
+  pending, compensate new measurements against the wheel destination until its anchor has been
+  refreshed.
+- A touch fling ends for good at the first loaded row, but adding a page during it holds up drawing.
+  Add pages while the transcript rests after an upward touch movement, until 7,000 px are loaded
+  above the reader. An ordinary fling on a phone travels about 5,500 px. During a movement, start a
+  page only if the fling needs it: within 1.5 viewports plus 700 ms of travel at the current speed.
+  Take the speed over at least 50 ms, because two scroll events can follow each other within a
+  millisecond. Both rules belong to the input epoch of the upward movement. A new press, a finger
+  that turns back and nested scrolling end them. `scroll-touch.spec.ts` covers the rest and a fling
+  that turns back.
 - If the initial window cannot overflow, an upward wheel at `scrollTop === 0` must still request
   history even though the browser cannot emit a scroll event.
 - A bottom-following initial window with valid history must load through enough settled pages to

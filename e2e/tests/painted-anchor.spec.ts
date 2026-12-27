@@ -1,14 +1,16 @@
-// Playwright needs ESM here because the native image decoder resolves its Wasm via import.meta.url.
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { createBurstCapture } from '../../scripts/ai-streaming-burst-fixture.mjs';
-import { captureTextMask } from '../../scripts/ai-text-mask.mjs';
 import type { ServerEvent } from '../../src/shared/protocol';
 import { installPlaybackCapture, selectConversationTurn, waitForAnimationFrames } from './helpers';
 
 // A locator would silently follow a replacement node. Keep the original text node and
 // measure only a short prefix so the rest of the paragraph can rewrap during a resize.
 async function checkPaint(marker: Locator, change: (check: () => Promise<void>) => Promise<void>) {
+  // The image decoder resolves its Wasm via import.meta.url, so it needs Node's ESM loader.
+  // Do not make this an .mts spec instead: Playwright cannot load a fixture module through both
+  // require and import, and the other specs require theirs.
+  const { captureTextMask } = await import('../../scripts/ai-text-mask.mjs');
   const page = marker.page();
   await expect(marker).toBeInViewport({ ratio: 1 });
   await waitForAnimationFrames(page, 4);

@@ -220,6 +220,13 @@ const STREAMING_FOLLOW_MAX_LAG_PX = 64;
 const WIDTH_RESIZE_SETTLE_MS = 100;
 
 const HISTORY_LOAD_THRESHOLD_PX = 24;
+/** How much further a fling travels, as time at its current speed. Measured on Chrome for Android. */
+const TOUCH_GLIDE_MS = 700;
+/** Loaded content that a resting reader needs above, so that an ordinary fling stays within it. */
+const TOUCH_HISTORY_RESERVE_PX = 7000;
+/** One scroll event is too short to tell the speed: two can follow within a millisecond. */
+const TOUCH_SPEED_WINDOW_MS = 50;
+const TOUCH_REST_MS = 120;
 
 const APPEND_SCROLL_TRANSITION_MS = 180;
 
@@ -492,11 +499,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let lastWheelAt = Number.NEGATIVE_INFINITY;
   let lastUserScrollAt = Number.NEGATIVE_INFINITY;
   let lastUserOwnedScrollMovementAt = Number.NEGATIVE_INFINITY;
+  let touchMomentumRafId = 0;
+  let touchSpeed = 0;
+  let touchSpeedSample = { at: 0, travel: 0 };
+  let touchHistoryTimerId: ReturnType<typeof setTimeout> | undefined;
   let lastWheelUpAt = Number.NEGATIVE_INFINITY;
   let lastScrollInputAt = Number.NEGATIVE_INFINITY;
   let virtualPlaceholderReleaseBlockedUntil = Number.NEGATIVE_INFINITY;
   let directScrollInputEpoch = 0;
   let touchScrollEpoch = -1;
+  let upwardTouchEpoch = -1;
   let userScrollOwnershipEpoch = 0;
   let activeSessionGeneration = 0;
   let historyAnchorSettleOwner: {
@@ -5827,6 +5839,52 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       moveFollowPrefix(previousScrollTop, row.getBoundingClientRect().top - rowTop);
   }
 
+  /**
+   * A fling sends no input events, and the browser goes on scrolling while a long task keeps the
+   * page from drawing. Count idle time from the frame after a movement, or a late scroll event
+   * looks like a layout shift and the reader is put back where the task began.
+   */
+  function holdTouchMomentum() {
+    cancelAnimationFrame(touchMomentumRafId);
+    clearTimeout(touchHistoryTimerId);
+    // Scroll events precede the callbacks of their own frame.
+    touchMomentumRafId = requestAnimationFrame(() => {
+      touchMomentumRafId = requestAnimationFrame(() => {
+        touchMomentumRafId = 0;
+        lastUserOwnedScrollMovementAt = performance.now();
+        scheduleTouchHistoryReserve();
+      });
+    });
+  }
+
+  /** Prepares the next fling while the transcript rests, when adding a page interrupts nothing. */
+  function scheduleTouchHistoryReserve() {
+    clearTimeout(touchHistoryTimerId);
+    if (upwardTouchEpoch !== directScrollInputEpoch) return;
+    touchHistoryTimerId = setTimeout(() => {
+      if (
+        !containerRef ||
+        upwardTouchEpoch !== directScrollInputEpoch ||
+        touchMomentumRafId ||
+        pointerScrollOwnershipActive ||
+        containerRef.scrollTop > TOUCH_HISTORY_RESERVE_PX ||
+        autoScroll() ||
+        stickyNavigationOwnsScroll() ||
+        !showTruncatedHistoryBanner() ||
+        historyLoadFailed()
+      )
+        return;
+      void handleLoadOlderHistory()?.then(scheduleTouchHistoryReserve);
+    }, TOUCH_REST_MS);
+  }
+
+  function releaseTouchMomentum() {
+    cancelAnimationFrame(touchMomentumRafId);
+    clearTimeout(touchHistoryTimerId);
+    touchMomentumRafId = 0;
+    upwardTouchEpoch = -1;
+  }
+
   function onScroll() {
     if (!containerRef) return;
     claimEarlyTouch('scroll');
@@ -5848,7 +5906,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       pointerScrollOwnershipActive ||
       now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS ||
       now - lastScrollInputAt <= SCROLL_INPUT_WINDOW_MS ||
-      now - lastUserOwnedScrollMovementAt <= USER_SCROLL_IDLE_MS;
+      now - lastUserOwnedScrollMovementAt <= USER_SCROLL_IDLE_MS ||
+      (touchMomentumRafId !== 0 && touchScrollEpoch === directScrollInputEpoch);
     // Layout can acquire an anchor between a wheel/key event and its native movement,
     // or while touch momentum goes on without any further input events.
     // Let the actual destination replace that pre-movement anchor.
@@ -6014,6 +6073,15 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       !structuralAnchorSettling
     ) {
       lastUserOwnedScrollMovementAt = now;
+      if (touchScrollEpoch === directScrollInputEpoch) {
+        touchSpeedSample.travel -= scrollDelta;
+        const sampled = now - touchSpeedSample.at;
+        if (sampled >= TOUCH_SPEED_WINDOW_MS) {
+          touchSpeed = touchSpeedSample.travel / sampled;
+          touchSpeedSample = { at: now, travel: 0 };
+        }
+        holdTouchMomentum();
+      }
       releaseOffscreenBottomReserve();
     }
     // Reflow can clamp a followed destination before ResizeObserver runs. The prior
@@ -6298,8 +6366,18 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       !pointerScrollOwnershipActive &&
       top <= 3 * currentViewportHeight &&
       !historyLoadFailed();
+    // A fling stops for good at the last loaded row, but adding a page holds up drawing. Add one
+    // in the middle of a fling only if the rest of it needs the room. The epoch ends this with
+    // the gesture: a new press, a finger that turns back and nested scrolling do not renew it.
+    const approachingTouchHistory =
+      upwardTouchEpoch === directScrollInputEpoch &&
+      userScrollInputActive &&
+      actualScrollMovement &&
+      scrollDelta < 0 &&
+      top <= 1.5 * currentViewportHeight + touchSpeed * TOUCH_GLIDE_MS &&
+      !historyLoadFailed();
     if (
-      (top <= HISTORY_LOAD_THRESHOLD_PX || approachingHistory) &&
+      (top <= HISTORY_LOAD_THRESHOLD_PX || approachingHistory || approachingTouchHistory) &&
       showTruncatedHistoryBanner() &&
       !stickyNavigationOwnsScroll() &&
       (!autoScrollEnabled || decision.nextAutoScroll === false)
@@ -6821,6 +6899,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     // Release follow before the browser delivers movement, including after pointercancel
     // hands the gesture to native scrolling. Momentum must remain detached after touchend.
     if (deltaY < 0) {
+      upwardTouchEpoch = directScrollInputEpoch;
       resumeAutoScrollAfterDiffFocus = false;
       // The browser may not pan with an early finger. Then the transcript stays at its end and keeps
       // following. Otherwise its first scroll event releases it.
@@ -6840,6 +6919,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     scrollTouch.listeners.abort();
     scrollTouch = null;
     releasePointerScrollOwnership();
+    scheduleTouchHistoryReserve();
   }
 
   function releasePointerScrollOwnership(event?: PointerEvent) {
@@ -7779,6 +7859,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       containerRef?.removeEventListener('focusin', handleFocusIn);
       containerRef?.removeEventListener('focusout', handleFocusOut);
       if (diffFocusResumeRafId) cancelAnimationFrame(diffFocusResumeRafId);
+      releaseTouchMomentum();
       diffFocusResumeRafId = 0;
       containerRef?.removeEventListener('pointerdown', handlePointerDown);
       scrollFloor.disconnect();
@@ -8231,6 +8312,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       followModeLocked = false;
       lastScrollInputAt = Number.NEGATIVE_INFINITY;
       lastUserOwnedScrollMovementAt = Number.NEGATIVE_INFINITY;
+      releaseTouchMomentum();
       pinnedToBottom = !editingAtSessionStart && !reading;
       diffFocusPauseActive = false;
       resumeAutoScrollAfterDiffFocus = false;
