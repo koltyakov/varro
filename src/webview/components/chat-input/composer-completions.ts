@@ -41,7 +41,13 @@ import type { createComposerCommands } from './composer-commands';
 import { SESSION_COMMANDS } from './slash-commands';
 
 // These built-ins can run on submission even when the picker has no entry for them.
-const DIRECT_COMMANDS = new Set([...SESSION_COMMANDS, 'diagnostics', 'init']);
+const DIRECT_COMMANDS = new Set([
+  ...SESSION_COMMANDS,
+  'diagnostics',
+  'init',
+  'thinking',
+  'reasoning',
+]);
 
 interface CompletionOptions {
   attachments: Pick<

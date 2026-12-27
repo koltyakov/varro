@@ -485,7 +485,6 @@ Commands offered in slash-command completion include:
 - `/export` opens a JSON export of the current session in the editor
 - `/stats` opens a Markdown token and assistant-duration report across all OpenCode projects, with sections for Today, Yesterday (local calendar day), and the last 7 and 30 rolling days; `/stats all` also includes retained all-time usage
 - Usage reports include local V1 and V2 sessions. For migrated sessions, including Varro imports, only the session with the latest update time contributes usage. Equal update times prefer V2.
-- `/thinking` or `/reasoning` toggles thinking block visibility
 - `/compact` or `/summarize` compacts conversation context
 - `/btw` asks a side question without interrupting the task, on v2 with a session open
 - `/pause` interrupts the current run and pauses queued messages, on v2 with a session open
@@ -543,6 +542,8 @@ without a last-update date filter, still capped at 250 sessions; run reports on
 the server host for larger histories. They do not read an unrelated local database.
 
 Some commands only appear when they apply. `/ralph` appears before a session exists, `/export` appears after one exists, and `/init` appears when the workspace can be initialized.
+
+Typing `/thinking` or `/reasoning` directly toggles thinking blocks. Both names are hidden from suggestions.
 
 `/diagnostics`, `/fork`, `/abort`, `/stop`, `/undo`, `/revert`, and `/redo` can be submitted directly when applicable but are intentionally hidden from slash-command completion. `/undo` or `/revert` undoes the last turn, meaning your prompt and all of its responses. Run it again to step back one more turn. `/redo` brings back everything that was undone. These session-level actions are separate from composer undo and redo. `/diagnostics` requires `varro.chat.autoAttachProblems`; when it is off, Varro reports that Problems context is disabled.
 

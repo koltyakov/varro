@@ -112,7 +112,6 @@ describe('getSlashCommands', () => {
       'skills',
       'stats',
       'test',
-      'thinking',
     ]);
     expect(commands.some((command) => command.name === 'init')).toBe(true);
     expect(commands.some((command) => command.name === 'export')).toBe(false);
@@ -238,10 +237,14 @@ describe('getSlashCommands', () => {
           description: 'Should stay hidden',
           template: 'ignored',
         },
+        { name: 'thinking', template: 'ignored' },
+        { name: 'reasoning', template: 'ignored' },
       ],
     });
 
     expect(commands.some((command) => command.name === 'init')).toBe(false);
+    expect(commands.some((command) => command.name === 'thinking')).toBe(false);
+    expect(commands.some((command) => command.name === 'reasoning')).toBe(false);
   });
 
   it.each([

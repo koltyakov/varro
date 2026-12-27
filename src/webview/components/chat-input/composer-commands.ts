@@ -13,6 +13,7 @@ import {
   setShowMcpSettings,
   setQueuedMessagePaused,
   getVisibleMcpNames,
+  toggleThinking,
 } from '../../lib/state';
 import { postMessage } from '../../lib/bridge';
 import { requestProviderConnection } from '../../lib/provider-connection-state';
@@ -301,6 +302,10 @@ export function createComposerCommands(deps: CommandsOptions) {
       }
       if (name === 'diagnostics' && !args) {
         attachCurrentDiagnostics();
+        return Promise.resolve();
+      }
+      if ((name === 'thinking' || name === 'reasoning') && !args) {
+        toggleThinking();
         return Promise.resolve();
       }
       return null;

@@ -6,21 +6,28 @@ import {
   selectConversationTurn,
 } from './helpers';
 
-test('toggling /thinking hides and shows reasoning blocks', async ({ page }) => {
+test('thinking and reasoning stay out of slash suggestions but work when typed', async ({
+  page,
+}) => {
   await page.goto('/e2e/harness/index.html?scenario=plan-ready&expandedActivity=1');
 
   const thinkingBoxes = page.locator('.chat-thinking-box');
   await expect(thinkingBoxes).toBeVisible();
 
   const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
-  await composer.click();
+  const menu = page.locator('.composer-completion-menu');
+  await composer.fill('/');
+  await expect(menu).toBeVisible();
+  await expect(menu).not.toContainText(/\/(thinking|reasoning)\b/);
+
   await composer.fill('/thinking');
+  await expect(menu).toBeHidden();
   await page.keyboard.press('Enter');
 
   await expect(thinkingBoxes).toHaveCount(0);
 
-  await composer.click();
-  await composer.fill('/thinking');
+  await composer.fill('/reasoning');
+  await expect(menu).toBeHidden();
   await page.keyboard.press('Enter');
 
   await expect(thinkingBoxes).toBeVisible();
@@ -578,25 +585,6 @@ test('hiding thinking after a real expansion preserves a mid-transcript anchor',
     expect(top).not.toBeNull();
     expect(Math.abs(top! - anchor.top), JSON.stringify({ anchor, samples })).toBeLessThan(1.5);
   }
-});
-
-test('/thinking description reflects current visibility state', async ({ page }) => {
-  await page.goto('/e2e/harness/index.html?scenario=plan-ready&expandedActivity=1');
-
-  const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
-  await composer.click();
-  await composer.fill('/thinking');
-
-  await expect(page.getByText('Hide thinking blocks')).toBeVisible();
-  await page.keyboard.press('Escape');
-
-  await composer.click();
-  await composer.fill('/thinking');
-  await page.keyboard.press('Enter');
-
-  await composer.click();
-  await composer.fill('/thinking');
-  await expect(page.getByText('Show thinking blocks')).toBeVisible();
 });
 
 test('thinking preference persists across reload', async ({ page }) => {

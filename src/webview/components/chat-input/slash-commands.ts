@@ -1,4 +1,4 @@
-import { state, showThinking, toggleThinking } from '../../lib/state';
+import { state } from '../../lib/state';
 // import { startNewChatDraft } from '../../lib/new-chat-draft';
 import {
   // abortSession,
@@ -169,14 +169,6 @@ export function getSlashCommands(props: {
       argumentHint: '[all]',
       action: (args) => {
         props.onGenerateStats(args.trim().toLowerCase() === 'all');
-      },
-    },
-    {
-      name: 'thinking',
-      aliases: ['reasoning'],
-      description: showThinking() ? 'Hide thinking blocks' : 'Show thinking blocks',
-      action: () => {
-        toggleThinking();
       },
     },
   ];
