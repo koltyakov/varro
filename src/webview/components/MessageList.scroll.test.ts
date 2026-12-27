@@ -16,7 +16,13 @@ import {
   upsertPart,
 } from '../lib/state';
 import { MessageList } from './MessageList';
-import { setSessionHistoryCursor } from '../lib/message-window';
+import {
+  setSessionHistoryCursor,
+  setSessionHistoryPromptCursor,
+  setSessionHistoryPrompts,
+} from '../lib/message-window';
+import { client } from '../lib/client';
+import { applyChatFontConfig } from '../lib/chat-font-config';
 import { setExpandedDiffOverlay } from '../lib/diff-overlay-state';
 import {
   notifyInlineDiffMount,
@@ -52,7 +58,7 @@ import {
   openBusySession,
   wheelThenScroll,
 } from './MessageList.test-utils';
-import { fixture } from '../test-fixtures';
+import { deferred, fixture } from '../test-fixtures';
 import { navArrowDownIcon } from '../lib/ui-icons';
 import { toCssUrl } from './UiIcon';
 import { resetMessageEditState, startEditingMessage } from '../lib/message-edit-state';
@@ -155,6 +161,23 @@ function mountFollowedTurn(listMetrics: { clientWidth?: number; offsetWidth?: nu
   );
   backScrollTop(list!, scrollTop, (value) => assignedScrollTops.push(value));
   return { animationFrames, resizeCallbacks, layout, list, scrollTop, assignedScrollTops };
+}
+
+function touchInput(list: HTMLElement) {
+  const pointer = (type: string) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0 });
+    Object.defineProperty(event, 'pointerType', { value: 'touch' });
+    list.dispatchEvent(event);
+  };
+  const touch = (type: string, y?: number) => {
+    const event = new TouchEvent(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'touches', {
+      value: y === undefined ? [] : [{ identifier: 1, clientX: 100, clientY: y }],
+    });
+    list.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+  };
+  return { pointer, touch };
 }
 
 describe('MessageList auto-scroll', () => {
@@ -282,6 +305,818 @@ describe('MessageList auto-scroll', () => {
     }
   );
 
+  it.each([
+    { gesture: 'small reversal', y: 200, top: 794, follows: false },
+    {
+      gesture: 'late scroll to the end without a reversal',
+      y: undefined,
+      top: 800,
+      follows: false,
+    },
+    { gesture: 'return to latest', y: 175, top: 800, follows: true },
+    { gesture: 'glide to latest', y: 187, top: 800, follows: true },
+  ])(
+    'resolves touch ownership after a $gesture during a stream',
+    async ({ gesture, y, top, follows }) => {
+      const { animationFrames, resizeCallbacks, list, scrollTop, layout } = mountFollowedTurn();
+      onTestFinished(() => animationFrames.restore());
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+        flushFrame(animationFrames);
+      }
+      expect(scrollTop.value).toBe(800);
+      const { pointer, touch } = touchInput(list);
+      const native = (destination: number) => {
+        scrollTop.value = destination;
+        list.dispatchEvent(new Event('scroll'));
+        flushSolid();
+      };
+      pointer('pointerdown');
+      touch('touchstart', 179);
+      touch('touchmove', 204);
+      pointer('pointercancel');
+      native(790);
+      if (y !== undefined) touch('touchmove', y);
+      const late = y === undefined || gesture === 'glide to latest';
+      if (!late) native(top);
+      touch('touchend');
+      if (late) native(top);
+      startLoading();
+      flushSolid();
+      layout.trackHeight = layout.scrollHeight = 1300;
+      notifyResizeObservers(resizeCallbacks);
+      for (let i = 0; i < 8; i++) {
+        await Promise.resolve();
+        flushFrame(animationFrames);
+      }
+      if (follows) expect(scrollTop.value).toBeGreaterThan(800);
+      else expect(scrollTop.value).toBe(top);
+    }
+  );
+
+  it('keeps a touch reader detached when a removed step settles after further growth', async () => {
+    const { animationFrames, rowHeights, list, scrollTop } = mountResizableAssistantRows();
+    onTestFinished(() => animationFrames.restore());
+    const advance = async (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        await Promise.resolve();
+        vi.advanceTimersByTime(50);
+        flushFrame(animationFrames);
+      }
+    };
+    await advance(6);
+    expect(scrollTop.value).toBe(4600);
+    const { pointer, touch } = touchInput(list);
+    pointer('pointerdown');
+    touch('touchstart', 179);
+    touch('touchmove', 196);
+    pointer('pointercancel');
+    scrollTop.value = 4598;
+    list.dispatchEvent(new Event('scroll'));
+    touch('touchend');
+    flushSolid();
+
+    // The empty step changes the message IDs without adding any height. Its removal
+    // captures a near-bottom anchor, then output arrives while that anchor settles.
+    rowHeights.push(0);
+    replaceMessages([...assistantRows(50), { info: assistantMessage('assistant-50'), parts: [] }]);
+    flushSolid();
+    await advance(2);
+    replaceMessages(assistantRows(50));
+    flushSolid();
+    await advance(2);
+    startLoading();
+    rowHeights[49] = 206;
+    await advance(40);
+    expect(scrollTop.value).toBe(4598);
+  });
+
+  describe('without any event of the finger', () => {
+    async function mountStream(maxTouchPoints = 5, timed = false) {
+      const turn = mountFollowedTurn();
+      const { animationFrames, resizeCallbacks, layout, scrollTop } = turn;
+      const list = turn.list!;
+      vi.stubGlobal(
+        'navigator',
+        Object.create(navigator, {
+          maxTouchPoints: { value: maxTouchPoints },
+          userAgent: { value: navigator.userAgent },
+        })
+      );
+      onTestFinished(() => {
+        animationFrames.restore();
+        vi.unstubAllGlobals();
+      });
+      const frame = async (options: { growth?: number; pan?: number } = {}) => {
+        if (options.growth) {
+          layout.trackHeight = layout.scrollHeight += options.growth;
+          notifyResizeObservers(resizeCallbacks);
+        }
+        if (options.pan) {
+          const end = layout.scrollHeight - list.clientHeight;
+          scrollTop.value = Math.max(0, Math.min(end, scrollTop.value + options.pan));
+          list.dispatchEvent(new Event('scroll'));
+        }
+        flushSolid();
+        await Promise.resolve();
+        vi.advanceTimersByTime(16);
+        if (timed) flushFrame({ flush: () => animationFrames.flush(performance.now()) });
+        else flushFrame(animationFrames);
+      };
+      for (let i = 0; i < 5; i++) await frame();
+      expect(scrollTop.value).toBe(800);
+      // Long enough for the opening to stop counting as input.
+      vi.advanceTimersByTime(2000);
+      startLoading();
+      flushSolid();
+      const settle = () => settleBottomFollow(animationFrames, list);
+      return {
+        frame,
+        layout,
+        list,
+        scrollTop,
+        settle,
+        resizeCallbacks,
+        assignedScrollTops: turn.assignedScrollTops,
+      };
+    }
+
+    describe('next to other input and layout changes', () => {
+      it.each(['no pan', 'pan', 'heard pan'])(
+        'resuming after diff blur respects the first movement: %s',
+        async (mode) => {
+          const { frame, list, scrollTop, assignedScrollTops } = await mountStream(5, true);
+          const diff = document.createElement('div');
+          diff.className = 'diff-view-lines';
+          diff.tabIndex = 0;
+          list.append(diff);
+          diff.focus();
+          flushSolid();
+          await frame();
+          expect(document.activeElement).toBe(diff);
+          const { pointer, touch } = touchInput(list);
+          if (mode === 'heard pan') {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+            touch('touchmove', 154);
+          }
+          assignedScrollTops.length = 0;
+          diff.blur();
+          const pan = mode === 'no pan' ? 0 : -18;
+          await frame({ pan });
+          await frame({ pan });
+          if (mode === 'heard pan') touch('touchend');
+          const after = scrollTop.value;
+          for (let i = 0; i < 36; i++) await frame({ growth: 4 });
+          for (let i = 0; i < 60; i++) await frame();
+          expect([after, scrollTop.value], JSON.stringify(assignedScrollTops.slice(0, 6))).toEqual(
+            pan ? [764, 764] : [800, 944]
+          );
+        }
+      );
+
+      it.each(['no pan', 'pan', 'heard pan', 'no shrink'])(
+        'yields during a streaming row contraction: %s',
+        async (mode) => {
+          const { frame, list, layout, scrollTop, assignedScrollTops, resizeCallbacks, settle } =
+            await mountStream(5, true);
+          const { pointer, touch } = touchInput(list);
+          if (mode === 'heard pan') {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+          }
+          const pan = mode === 'no pan' ? 0 : -20;
+          const shrink = mode === 'no shrink' ? 0 : 5;
+          const track = list.querySelector('.interactive-list-track')!;
+          assignedScrollTops.length = 0;
+          for (let j = 0; j < 6; j++) {
+            if (mode === 'heard pan') touch('touchmove', 155 + j * 20);
+            // The pan has moved the scrollport past the new maximum before the
+            // browser dispatches the coalesced scroll event. No range is restored.
+            scrollTop.value += pan;
+            layout.trackHeight = layout.scrollHeight -= shrink;
+            scrollTop.value = Math.min(scrollTop.value, list.scrollHeight - list.clientHeight);
+            list.dispatchEvent(new Event('scroll'));
+            await frame();
+            if (shrink)
+              for (const cb of resizeCallbacks)
+                cb([fixture<ResizeObserverEntry>({ target: track })], fixture<ResizeObserver>({}));
+          }
+          if (mode === 'heard pan') touch('touchend');
+          const during = scrollTop.value;
+          const writes = assignedScrollTops.slice();
+          for (let j = 0; j < 40; j++) await frame({ growth: 5 });
+          settle();
+          expect([during, scrollTop.value], JSON.stringify(writes)).toEqual(
+            pan ? [680, 680] : [770, 970]
+          );
+        }
+      );
+
+      it.each(['no resize', 'grow', 'shrink', 'grow heard', 'grow without pan'])(
+        'leaves the reader in control throughout a viewport animation: %s',
+        async (mode) => {
+          const { frame, list, scrollTop, resizeCallbacks, assignedScrollTops } = await mountStream(
+            5,
+            true
+          );
+          const { pointer, touch } = touchInput(list);
+          const heard = mode === 'grow heard';
+          if (heard) {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+          }
+          const initial = window.innerHeight;
+          const change = mode === 'no resize' ? 0 : mode === 'shrink' ? -6 : 6;
+          const pan = mode === 'grow without pan' ? 0 : -18;
+          assignedScrollTops.length = 0;
+          for (let j = 1; j <= 12; ++j) {
+            const height = 400 + j * change;
+            if (change) {
+              vi.stubGlobal('innerHeight', initial + j * change);
+              defineLayoutMetrics(list, { clientHeight: height });
+              window.dispatchEvent(new Event('resize'));
+            }
+            if (heard) touch('touchmove', 135 + j * 18);
+            // One scroll notification after an input delta that carries past the new bottom.
+            scrollTop.value = Math.min(1200 - height, scrollTop.value + pan);
+            list.dispatchEvent(new Event('scroll'));
+            await frame();
+            if (change) notifyResizeObservers(resizeCallbacks);
+          }
+          if (heard) touch('touchend');
+          expect(scrollTop.value, JSON.stringify(assignedScrollTops)).toBe(pan ? 584 : 728);
+        }
+      );
+
+      it.each(['idle', 'grace', 'heard'])(
+        'keeps the first pan step across track growth: %s',
+        async (mode) => {
+          const { frame, list, layout, scrollTop, resizeCallbacks, assignedScrollTops } =
+            await mountStream(5, true);
+          vi.stubGlobal('innerHeight', window.innerHeight - 100);
+          defineLayoutMetrics(list, { clientHeight: 300 });
+          window.dispatchEvent(new Event('resize'));
+          notifyResizeObservers(resizeCallbacks);
+          expect(scrollTop.value).toBe(900);
+          if (mode === 'idle') for (let i = 0; i < 12; i++) await frame();
+          const { pointer, touch } = touchInput(list);
+          if (mode === 'heard') {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+            touch('touchmove', 154);
+          }
+          assignedScrollTops.length = 0;
+          await frame({ pan: -18 });
+          layout.trackHeight = layout.scrollHeight += 12;
+          const track = list.querySelector('.interactive-list-track')!;
+          for (const cb of resizeCallbacks)
+            cb([fixture<ResizeObserverEntry>({ target: track })], fixture<ResizeObserver>({}));
+          const first = scrollTop.value;
+          await frame({ pan: -18 });
+          if (mode === 'heard') touch('touchend');
+          expect([first, scrollTop.value], JSON.stringify(assignedScrollTops)).toEqual([882, 864]);
+        }
+      );
+
+      const mountTimedStream = () => mountStream(5, true);
+      it.each([false, true])(
+        'yields to a long deaf swipe after a heard swipe and latest, idle: %s',
+        async (idle) => {
+          const { frame, list, scrollTop, assignedScrollTops, settle } = await mountTimedStream();
+          const { pointer, touch } = touchInput(list);
+          pointer('pointerdown');
+          touch('touchstart', 120);
+          touch('touchmove', 480);
+          pointer('pointercancel');
+          await frame({ pan: -345 });
+          touch('touchend');
+          for (let i = 0; i < 5; i++) await frame();
+          const jump = container!.querySelector<HTMLButtonElement>('.jump-to-latest-button')!;
+          expect(jump).toBeInstanceOf(HTMLButtonElement);
+          jump.click();
+          await frame();
+          expect(scrollTop.value).toBe(800);
+          for (let i = 0; i < (idle ? 60 : 5); i++) await frame();
+          assignedScrollTops.length = 0;
+          for (let i = 0; i < 45; i++) await frame({ growth: 5, pan: -6 });
+          for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+          settle();
+          expect(scrollTop.value, `Follow writes: ${assignedScrollTops.length}`).toBe(530);
+        }
+      );
+
+      it.each(['jitter', 'no reversal', 'glide'] as const)(
+        'preserves heard semantics on a touch device: %s',
+        async (mode) => {
+          const { list, frame, scrollTop, settle } = await mountTimedStream();
+          const { pointer, touch } = touchInput(list);
+          pointer('pointerdown');
+          touch('touchstart', 179);
+          touch('touchmove', 204);
+          pointer('pointercancel');
+          await frame({ pan: -10 });
+          if (mode !== 'no reversal') touch('touchmove', mode === 'glide' ? 187 : 200);
+          if (mode === 'jitter') await frame({ pan: 4 });
+          touch('touchend');
+          if (mode !== 'jitter') await frame({ pan: 10 });
+          for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+          settle();
+          expect(scrollTop.value).toBe(mode === 'glide' ? 1000 : mode === 'jitter' ? 794 : 800);
+        }
+      );
+
+      it.each([false, true])(
+        'yields while the inline editor is being revealed, heard: %s',
+        async (heard) => {
+          const frames = installQueuedAnimationFrameMocks();
+          const top = { value: 1100 };
+          onTestFinished(() => {
+            frames.restore();
+            vi.unstubAllGlobals();
+          });
+          mockElementRects((element) =>
+            element.dataset.msgId === 'user-2'
+              ? new DOMRect(0, 1300 - top.value, 500, 188)
+              : new DOMRect(0, 0, 500, 400)
+          );
+          openSession(conversationTurns(2));
+          const list = mountList();
+          vi.stubGlobal('navigator', Object.create(navigator, { maxTouchPoints: { value: 5 } }));
+          defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 1500 });
+          backScrollTop(list, top);
+          const tick = async () => {
+            vi.advanceTimersByTime(16);
+            flushFrame(frames);
+            await Promise.resolve();
+            flushSolid();
+          };
+          for (let i = 0; i < 10; i++) await tick();
+          expect(list.classList.contains('is-session-hydrating')).toBe(false);
+          startEditingMessage('user-2', 'session-1', 'Prompt 2');
+          flushSolid();
+          const slot = list.querySelector('.inline-edit-composer-slot')!;
+          slot.appendChild(document.createElement('div')).className = 'interactive-input-part';
+          await Promise.resolve();
+          flushSolid();
+          expect(top.value).toBe(1100);
+          const { pointer, touch } = touchInput(list);
+          if (heard) {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+            touch('touchmove', 156);
+          }
+          for (let i = 0; i < 3; i++) {
+            top.value -= 20;
+            list.dispatchEvent(new Event('scroll'));
+            await tick();
+          }
+          if (heard) touch('touchend');
+          expect(top.value).toBe(1040);
+        }
+      );
+
+      it('cancels a pending hold on unmount', async () => {
+        const { frame, assignedScrollTops } = await mountTimedStream();
+        await frame({ pan: -16 });
+        const calls = vi.mocked(requestAnimationFrame).mock.calls;
+        const tick = calls.findLastIndex(([fn]) => String(fn).includes('unheardPan'));
+        expect(tick).toBeGreaterThanOrEqual(0);
+        const handle = vi.mocked(requestAnimationFrame).mock.results[tick]!.value;
+        vi.mocked(cancelAnimationFrame).mockClear();
+        cleanup!();
+        cleanup = undefined;
+        flushSolid();
+        expect(cancelAnimationFrame).toHaveBeenCalledWith(handle);
+        assignedScrollTops.length = 0;
+        for (let i = 0; i < 30; i++) await frame();
+        expect(assignedScrollTops).toEqual([]);
+      });
+
+      it.each([false, true])(
+        'keeps following across one transient clamp after returning, idle: %s',
+        async (idle) => {
+          const { frame, scrollTop, list, layout, settle } = await mountTimedStream();
+          await frame({ pan: -15 });
+          await frame({ pan: -15 });
+          await frame({ pan: 15 });
+          await frame({ pan: 15 });
+          for (let i = 0; i < (idle ? 60 : 6); i++) await frame();
+          expect(scrollTop.value).toBe(800);
+          layout.trackHeight = layout.scrollHeight = 1180;
+          scrollTop.value = layout.scrollHeight - 400;
+          layout.trackHeight = layout.scrollHeight = 1200;
+          list.dispatchEvent(new Event('scroll'));
+          for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+          settle();
+          expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+        }
+      );
+
+      it('continues through rounded follow writes on a high DPI screen', async () => {
+        const { frame, list, layout, scrollTop, settle } = await mountTimedStream();
+        let wrote = false;
+        backScrollTop(list, scrollTop, (value) => {
+          wrote = true;
+          scrollTop.value = Math.round(value * 2.75) / 2.75;
+        });
+        for (let i = 0; i < 60; i++) {
+          if (wrote) list.dispatchEvent(new Event('scroll'));
+          wrote = false;
+          await frame({ growth: 8 });
+        }
+        for (let i = 0; i < 45; i++) await frame();
+        settle();
+        expect(Math.abs(scrollTop.value - layout.scrollHeight + 400)).toBeLessThanOrEqual(1);
+      });
+
+      it.each([false, true])(
+        'cancels a pending jump to an older turn, heard: %s',
+        async (heard) => {
+          const { frame, list, scrollTop } = await mountTimedStream();
+          const older = { info: userMessage('older'), parts: [textPart('q', 'Earlier task')] };
+          const reply = { info: assistantMessage('reply'), parts: [textPart('a', 'Completed')] };
+          const page = deferred<Awaited<ReturnType<typeof client.session.messages>>>();
+          const load = vi.spyOn(client.session, 'messages').mockReturnValue(page.promise);
+          setSessionHistoryCursor('session-1', 'before');
+          setSessionHistoryPromptCursor('session-1', 'before');
+          setSessionHistoryPrompts('session-1', [older, reply]);
+          flushSolid();
+          const dot = container!.querySelector<HTMLButtonElement>(
+            '.turn-navigation-marker[aria-label$="Earlier task"]'
+          )!;
+          expect(dot).not.toBeNull();
+          dot.click();
+          await frame();
+          expect(load).toHaveBeenCalledOnce();
+          expect(dot.classList.contains('is-loading')).toBe(true);
+          const { pointer, touch } = touchInput(list);
+          if (heard) {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+            touch('touchmove', 146);
+          }
+          for (let i = 0; i < 12; i++) await frame({ pan: -6 });
+          if (heard) touch('touchend');
+          expect(scrollTop.value).toBe(728);
+          const stillLoading = dot.classList.contains('is-loading');
+          page.resolve([older, reply]);
+          for (let i = 0; i < 25; i++) await frame();
+          expect({
+            stillLoading,
+            navigated: !!container!.querySelector(
+              '[data-msg-id="older"] .turn-navigation-destination'
+            ),
+          }).toEqual({ stillLoading: false, navigated: false });
+        }
+      );
+
+      it.each([false, true])(
+        'allows a new deaf pan to return after a heard pull, with idle: %s',
+        async (idle) => {
+          const { frame, scrollTop, list, layout, settle } = await mountTimedStream();
+          const { pointer, touch } = touchInput(list);
+          pointer('pointerdown');
+          touch('touchstart', 120);
+          touch('touchmove', 210);
+          pointer('pointercancel');
+          await frame({ pan: -75 });
+          touch('touchend');
+          for (let i = 0; i < (idle ? 60 : 7); i++) await frame();
+          expect(scrollTop.value).toBe(725);
+          for (let i = 0; i < 25; i++) await frame({ pan: 3 });
+          expect(scrollTop.value).toBe(800);
+          for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+          settle();
+          expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+        }
+      );
+
+      it.each([false, true])(
+        'jumps before appending the sent card, pending hold: %s',
+        async (held) => {
+          const { frame, scrollTop } = await mountTimedStream();
+          await frame({ pan: -240 });
+          await frame({ pan: -240 });
+          for (let i = 0; i < 60; i++) await frame();
+          if (held) await frame({ pan: -6 });
+          requestMessageListScrollToBottom('user-next');
+          expect(scrollTop.value).toBe(800);
+        }
+      );
+
+      it('protects a first movement during an existing structural restoration', async () => {
+        const { animationFrames, rowHeights, list, scrollTop } = mountResizableAssistantRows();
+        vi.stubGlobal('navigator', Object.create(navigator, { maxTouchPoints: { value: 5 } }));
+        onTestFinished(() => {
+          animationFrames.restore();
+          vi.unstubAllGlobals();
+        });
+        const advance = async (frames: number) => {
+          for (let i = 0; i < frames; i++) {
+            await Promise.resolve();
+            vi.advanceTimersByTime(16);
+            flushFrame(animationFrames);
+          }
+        };
+        await advance(10);
+        vi.advanceTimersByTime(2000);
+        const pan = (px: number) => {
+          scrollTop.value += px;
+          list.dispatchEvent(new Event('scroll'));
+          flushSolid();
+        };
+        pan(-6);
+        await advance(1);
+        pan(-6);
+        await advance(1);
+        pan(10);
+        await advance(60);
+        expect(scrollTop.value).toBe(4598);
+        rowHeights.push(0);
+        replaceMessages([
+          ...assistantRows(50),
+          { info: assistantMessage('assistant-50'), parts: [] },
+        ]);
+        flushSolid();
+        await advance(2);
+        replaceMessages(assistantRows(50));
+        flushSolid();
+        await advance(2);
+        const writes: string[] = [];
+        backScrollTop(list, scrollTop, (value) =>
+          writes.push(`${value}: ${new Error().stack?.split('\n').slice(3, 6).join(' ')}`)
+        );
+        pan(-20);
+        await advance(1);
+        expect(scrollTop.value, JSON.stringify(writes)).toBe(4578);
+      });
+
+      it.each([false, true])(
+        'drops an unconfirmed first movement across a switch: %s',
+        async (change) => {
+          const { frame, scrollTop, layout, settle } = await mountTimedStream();
+          await frame({ pan: -6 });
+          if (change) {
+            setState(storePath('activeSessionId', 'session-2'));
+            replaceMessages([
+              {
+                info: assistantMessage('next', { sessionID: 'session-2' }),
+                parts: [textPart('t', 'Hello')],
+              },
+            ]);
+            flushSolid();
+            for (let i = 0; i < 8; i++) await frame();
+            expect(scrollTop.value).toBe(800);
+          }
+          await frame({ pan: -6 });
+          for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+          settle();
+          expect(scrollTop.value).toBe(change ? layout.scrollHeight - 400 : 788);
+        }
+      );
+
+      it.each([1, 2, 30])(
+        'resumes after an idle reader returns, event count: %i',
+        async (count) => {
+          const { frame, scrollTop, layout, settle } = await mountTimedStream();
+          await frame({ pan: -6 });
+          await frame({ pan: -6 });
+          for (let i = 0; i < 60; i++) await frame();
+          expect(scrollTop.value).toBe(788);
+          for (let i = 0; i < count; i++) await frame({ pan: 12 / count });
+          expect(scrollTop.value).toBeCloseTo(800);
+          for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+          settle();
+          expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+        }
+      );
+
+      it.each([false, true])(
+        'yields to a pan during track growth, font changed: %s',
+        async (font) => {
+          const { list, layout, frame, scrollTop, resizeCallbacks, assignedScrollTops } =
+            await mountTimedStream();
+          if (font) {
+            const style = document.documentElement.style;
+            const previous = style.cssText;
+            onTestFinished(() => {
+              style.cssText = previous;
+            });
+            applyChatFontConfig({
+              chatFontSize: 18,
+              chatEditorFontSize: 15,
+              chatFontFamily: 'default',
+            });
+          }
+          const track = list.querySelector('.interactive-list-track')!;
+          const grow = async () => {
+            layout.trackHeight = layout.scrollHeight += 12;
+            for (const cb of resizeCallbacks) {
+              cb([fixture<ResizeObserverEntry>({ target: track })], fixture<ResizeObserver>({}));
+            }
+            await frame();
+          };
+          // Only the track grows after the first resize, well past the 100 ms font timeout.
+          for (let i = 0; i < 32; i++) await grow();
+          const start = scrollTop.value;
+          assignedScrollTops.length = 0;
+          for (let i = 0; i < 12; i++) {
+            await frame({ pan: -6 });
+            await grow();
+          }
+          expect(scrollTop.value, JSON.stringify({ start, assignedScrollTops })).toBe(start - 72);
+        }
+      );
+
+      it('yields during the window resize grace period', async () => {
+        const { frame, list, scrollTop, resizeCallbacks, assignedScrollTops } =
+          await mountTimedStream();
+        vi.stubGlobal('innerHeight', window.innerHeight - 100);
+        defineLayoutMetrics(list, { clientHeight: 300 });
+        window.dispatchEvent(new Event('resize'));
+        notifyResizeObservers(resizeCallbacks);
+        expect(scrollTop.value).toBe(900);
+        assignedScrollTops.length = 0;
+        for (let i = 0; i < 5; i++) await frame({ pan: -6 });
+        expect(scrollTop.value, JSON.stringify(assignedScrollTops)).toBe(870);
+      });
+
+      it.each([false, true])(
+        'honors an immediate latest request, pending hold: %s',
+        async (held) => {
+          const { frame, list, scrollTop } = await mountTimedStream();
+          await frame({ pan: -240 });
+          await frame({ pan: -240 });
+          for (let i = 0; i < 60; i++) await frame();
+          if (held) await frame({ pan: -6 });
+          const jump = container!.querySelector<HTMLButtonElement>('.jump-to-latest-button')!;
+          expect(jump).toBeInstanceOf(HTMLButtonElement);
+          jump.click();
+          await frame();
+          expect(scrollTop.value).toBe(list.scrollHeight - list.clientHeight);
+        }
+      );
+
+      it.each([false, true])(
+        'respects the first movement while a reasoning summary settles, heard: %s',
+        async (heard) => {
+          const animationFrames = installQueuedAnimationFrameMocks();
+          flushSolid();
+          onTestFinished(() => {
+            animationFrames.restore();
+            vi.unstubAllGlobals();
+          });
+          const scrollTop = { value: 0 };
+          const writes: string[] = [];
+          mockElementRects((element) => {
+            if (element.classList.contains('interactive-list')) return new DOMRect(0, 0, 500, 400);
+            if (element.classList.contains('interactive-list-track'))
+              return new DOMRect(0, -scrollTop.value, 500, 1200);
+            return new DOMRect(
+              0,
+              1000 - scrollTop.value,
+              500,
+              element.dataset.activityPartId ? 24 : 32
+            );
+          });
+          const read = toolPart('read', 'assistant-1');
+          read.tool = 'read';
+          read.state = {
+            status: 'completed',
+            input: { filePath: 'src/app.ts' },
+            output: 'source',
+            title: 'src/app.ts',
+            metadata: {},
+            time: { start: 0, end: 1 },
+          };
+          const thought = {
+            id: 'thinking',
+            type: 'reasoning' as const,
+            sessionID: 'session-1',
+            messageID: 'assistant-1',
+            text: 'Checking the code.',
+            time: { start: 1 },
+          };
+          const user = { info: userMessage('user-1'), parts: [textPart('prompt', 'Check this')] };
+          const info = assistantMessage('assistant-1', { parentID: 'user-1' });
+          openBusySession([user, { info, parts: [read, thought] }]);
+          const list = mountList();
+          vi.stubGlobal('navigator', Object.create(navigator, { maxTouchPoints: { value: 5 } }));
+          defineLayoutMetrics(list, { clientHeight: 400, scrollHeight: 1200 });
+          backScrollTop(list, scrollTop, (value) =>
+            writes.push(`${value}: ${new Error().stack?.split('\n').slice(3, 6).join(' ')}`)
+          );
+          const step = async () => {
+            await vi.advanceTimersByTimeAsync(16);
+            flushFrame({ flush: () => animationFrames.flush(performance.now()) });
+          };
+          for (let i = 0; i < 32; i++) await step();
+          expect(scrollTop.value).toBe(800);
+          const thinking = () => list.querySelector('[data-activity-part-id="thinking"]');
+          expect(thinking()).not.toBeNull();
+          replaceMessages([
+            user,
+            { info, parts: [read, { ...thought, time: { start: 1, end: 2 } }] },
+          ]);
+          flushSolid();
+          await Promise.resolve();
+          flushSolid();
+          // Pan immediately after the activity leaves, while the summary still owns the next frame.
+          for (let i = 0; i < 140 && thinking(); i++) await step();
+          await step();
+          expect(thinking()).toBeNull();
+          expect(list.querySelector('.assistant-activity-summary')).not.toBeNull();
+          expect(list.classList.contains('is-session-hydrating')).toBe(false);
+          expect(scrollTop.value).toBe(800);
+          const { pointer, touch } = touchInput(list);
+          if (heard) {
+            pointer('pointerdown');
+            touch('touchstart', 120);
+            touch('touchmove', 151);
+          }
+          writes.length = 0;
+          scrollTop.value -= 16;
+          list.dispatchEvent(new Event('scroll'));
+          await step();
+          if (heard) touch('touchend');
+          expect(scrollTop.value, JSON.stringify(writes)).toBe(784);
+          // Space reserved for a write that did not happen would call for more on every mutation.
+          for (let i = 0; i < 3; i++) await step();
+          const reserve = list.querySelector<HTMLElement>('.append-scroll-bottom-reserve');
+          expect(Number.parseFloat(reserve?.style.height || '0')).toBeLessThan(400);
+        }
+      );
+    });
+
+    it.each([0, 20])('lets a pan go while each frame adds %i px', async (growth) => {
+      const { frame, scrollTop } = await mountStream();
+      for (let i = 0; i < 20; i++) {
+        const before = scrollTop.value;
+        await frame({ growth, pan: -6 });
+        expect(scrollTop.value).toBe(before - 6);
+      }
+      const rest = scrollTop.value;
+      for (let i = 0; i < 80; i++) await frame({ growth: 20 });
+      expect(scrollTop.value).toBe(rest);
+    });
+
+    it('lets a finger go that moves less than a pixel per frame', async () => {
+      const { frame, scrollTop } = await mountStream();
+      // Growth leaves the follower behind the end, as it is while an answer streams.
+      for (let i = 0; i < 6; i++) await frame({ growth: 20 });
+      vi.advanceTimersByTime(2000);
+      const start = scrollTop.value;
+      for (let i = 0; i < 60; i++) await frame({ growth: 5, pan: -0.4 });
+      expect(scrollTop.value).toBeCloseTo(start - 24, 0);
+    });
+
+    it('releases a second pan long after the first one', async () => {
+      const { frame, scrollTop } = await mountStream();
+      for (let i = 0; i < 10; i++) await frame({ growth: 20, pan: -6 });
+      for (let i = 0; i < 80; i++) await frame({ growth: 5 });
+      for (let i = 0; i < 40; i++) await frame({ pan: 60 });
+      for (let i = 0; i < 80; i++) await frame();
+      for (let i = 0; i < 10; i++) {
+        const before = scrollTop.value;
+        await frame({ growth: 20, pan: -6 });
+        expect(scrollTop.value).toBe(before - 6);
+      }
+    });
+
+    it('follows again once a pan returns to the end', async () => {
+      const { frame, layout, scrollTop, settle } = await mountStream();
+      for (let i = 0; i < 10; i++) await frame({ growth: 5, pan: -30 });
+      for (let i = 0; i < 40; i++) await frame();
+      for (let i = 0; i < 20; i++) await frame({ pan: 40 });
+      expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+      for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+      settle();
+      expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+    });
+
+    it('keeps following after a clamp that the layout has undone', async () => {
+      const { frame, layout, scrollTop, settle } = await mountStream();
+      await frame({ growth: 20, pan: -50 });
+      for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+      settle();
+      expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+    });
+
+    it('keeps following while the range shrinks', async () => {
+      const { frame, layout, list, scrollTop, settle } = await mountStream();
+      for (let i = 0; i < 6; i++) {
+        layout.trackHeight = layout.scrollHeight -= 20;
+        scrollTop.value = layout.scrollHeight - 400;
+        list.dispatchEvent(new Event('scroll'));
+        await frame();
+      }
+      for (let i = 0; i < 40; i++) await frame({ growth: 5 });
+      settle();
+      expect(scrollTop.value).toBe(layout.scrollHeight - 400);
+    });
+  });
+
   it.each(['touchend', 'touchcancel'])(
     'yields to a native touch pan through pointer cancellation and %s',
     async (endEvent) => {
@@ -297,19 +1132,7 @@ describe('MessageList auto-scroll', () => {
         flushFrame(animationFrames);
       }
       expect(list.scrollTop).toBe(800);
-      const pointer = (type: string) => {
-        const event = new MouseEvent(type, { bubbles: true, button: 0 });
-        Object.defineProperty(event, 'pointerType', { value: 'touch' });
-        list.dispatchEvent(event);
-      };
-      const touch = (type: string, y?: number, target: HTMLElement = list) => {
-        const event = new TouchEvent(type, { bubbles: true, cancelable: true });
-        Object.defineProperty(event, 'touches', {
-          value: y === undefined ? [] : [{ identifier: 1, clientX: 100, clientY: y }],
-        });
-        target.dispatchEvent(event);
-        expect(event.defaultPrevented).toBe(false);
-      };
+      const { pointer, touch } = touchInput(list);
       pointer('pointerdown');
       touch('touchstart', 100);
       pointer('pointercancel');

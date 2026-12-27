@@ -234,6 +234,8 @@ test.describe('Android virtual history', () => {
     const list = page.locator('.interactive-list');
     await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    // The list can reach its opening position while hidden, when the shell still gets touches.
+    await expect(list).toBeVisible();
     // Reproduce a sticky preview leaving the DOM under the finger without depending
     // on which prompt happens to be sticky at this width.
     const point = await list.evaluate((element) => {
@@ -719,6 +721,74 @@ for (const press of ['lost', 'not primary'] as const) {
     await appendDeltaToRapidStreaming(page, `\n\nAfter touch: ${'More output. '.repeat(80)}`);
     await waitForAnimationFrames(page, 30);
     expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+    await cdp.detach();
+  });
+}
+
+for (const speed of ['slow', 'quick'] as const) {
+  test(`a ${speed} finger that the page never hears of scrolls away from streaming output`, async ({
+    page,
+  }) => {
+    await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible();
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    // Android can pan the transcript and send the page neither pointer nor touch events.
+    await page.evaluate(() => {
+      for (const type of [
+        'pointerdown',
+        'pointermove',
+        'pointerup',
+        'pointercancel',
+        'touchstart',
+        'touchmove',
+        'touchend',
+        'touchcancel',
+      ])
+        window.addEventListener(type, (event) => event.stopImmediatePropagation(), true);
+    });
+    const bounds = await list.boundingBox();
+    if (!bounds) throw new Error('Missing transcript viewport');
+    const cdp = await page.context().newCDPSession(page);
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + 60;
+    const travel = speed === 'slow' ? 100 : 200;
+    // Rows above can be measured meanwhile, which changes `scrollTop` but not where the text is.
+    const textTop = () =>
+      list
+        .locator('[data-msg-id="message-rapid-assistant-streaming"]')
+        .evaluate((row) => row.getBoundingClientRect().top);
+    const steps = speed === 'slow' ? 50 : 10;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    const tops: number[] = [];
+    let output = Promise.resolve();
+    for (let step = 1; step <= steps; step++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x, y: y + (step * travel) / steps }],
+      });
+      if (step % 5 === 0)
+        output = appendDeltaToRapidStreaming(page, `\n\nUnder the finger ${step}: more output.`);
+      await waitForAnimationFrames(page, 1);
+      tops.push(await textTop());
+    }
+    await output;
+    await waitForAnimationFrames(page, 5);
+    tops.push(await textTop());
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    // Following can still move the text until the browser starts to pan, after the first few pixels.
+    const start = Math.min(...tops);
+    const moved = tops.slice(tops.lastIndexOf(start));
+    expect(moved.at(-1)! - start, JSON.stringify(tops)).toBeGreaterThan(travel - 40);
+    for (let index = 1; index < moved.length; index += 1)
+      expect(moved[index], JSON.stringify(tops)).toBeGreaterThanOrEqual(moved[index - 1]! - 1);
+    await waitForAnimationFrames(page, 20);
+    const rest = await textTop();
+    await appendDeltaToRapidStreaming(page, `\n\nAfter touch: ${'More output. '.repeat(80)}`);
+    await waitForAnimationFrames(page, 40);
+    expect(Math.abs((await textTop()) - rest)).toBeLessThanOrEqual(1);
+    await page.getByRole('button', { name: 'Scroll to latest message' }).click();
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
     await cdp.detach();
   });
 }

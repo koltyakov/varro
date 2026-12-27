@@ -84,6 +84,21 @@ the shared invariants below remain true.
   5,760 px from each viewport edge. This lets a reversal reuse tool summaries. Fresh mounts still
   use 1,440 px of overscan. Discard the overlap on a change of message IDs, a pinned anchor,
   a disjoint jump or another input mode. Never extend the core to cover retained rows.
+- Following must not depend on pointer or touch events. A recording from a phone matches frame by frame
+  what happens when Chrome for Android pans the transcript and the page gets none of them. Why they were
+  missing is unknown. On touch screens, scroll movement that no recorded write, range clamp or
+  known input explains is the reader's. The first such movement only holds automatic scrolling, because
+  a clamp that the layout has already undone looks the same. A second one in the same direction claims
+  the scroll. So every write to `scrollTop` must record its destination in `lastObservedScrollTop`:
+  an unrecorded one, repeated over two frames, stops following. `scroll-touch.spec.ts` hides all
+  events of the finger from the page.
+- While such a movement is held, a writer that would undo it must give up before it reserves space
+  (`undoesUnheardMovement`, `unheardPanHeld`). A reserve without its write looks like missing space on
+  the next pass, so it grows without limit and hangs the page. Pending history anchors move along with
+  the reader and are always restored.
+- After a touch, being near the end does not resume following. Only movement toward the end that
+  arrives there does. A finger that turns back a few pixels, or a removed message, otherwise pulls the
+  transcript to the end while output streams.
 - Copying reads the DOM, so in a virtualized chat below `VIRTUALIZE_THRESHOLD` keep every row that a
   text selection covers mounted, with all rows between it and the viewport. Select All must mount the
   transcript during `selectstart`, before the browser selects. VS Code runs it as a document command,

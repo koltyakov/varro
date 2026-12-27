@@ -686,34 +686,38 @@ body:is(.vscode-light, .vscode-high-contrast-light)
     scrollbar-color: var(--scrollbar-thumb-color) transparent;
   }
 
-  @supports selector(::-webkit-scrollbar) {
-    * {
-      /* Non-auto standard properties override Chromium's arrow-free custom scrollbars. */
-      scrollbar-width: auto;
-      scrollbar-color: auto;
-    }
+  /* A custom scrollbar takes every touch on it, so a swipe along the edge of a phone would drag the
+     thumb the other way or do nothing. Touch screens keep the browser's own, which lets it through. */
+  @media not (pointer: coarse) {
+    @supports selector(::-webkit-scrollbar) {
+      * {
+        /* Non-auto standard properties override Chromium's arrow-free custom scrollbars. */
+        scrollbar-width: auto;
+        scrollbar-color: auto;
+      }
 
-    ::-webkit-scrollbar {
-      width: 10px;
-      height: 10px;
-    }
+      ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+      }
 
-    ::-webkit-scrollbar-thumb {
-      border: 2px solid transparent;
-      border-radius: 999px;
-      background-color: var(--scrollbar-thumb-color);
-      background-clip: padding-box;
-    }
+      ::-webkit-scrollbar-thumb {
+        border: 2px solid transparent;
+        border-radius: 999px;
+        background-color: var(--scrollbar-thumb-color);
+        background-clip: padding-box;
+      }
 
-    ::-webkit-scrollbar-track,
-    ::-webkit-scrollbar-corner {
-      background: transparent;
-    }
+      ::-webkit-scrollbar-track,
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
 
-    ::-webkit-scrollbar-button {
-      display: none;
-      width: 0;
-      height: 0;
+      ::-webkit-scrollbar-button {
+        display: none;
+        width: 0;
+        height: 0;
+      }
     }
   }
 }

@@ -55,7 +55,11 @@ interface HistoryLoadingOptions {
   restorePendingHistoryAnchorIfMounted: () => boolean;
   restoreVisibleScrollAnchor: (
     anchor: VisibleScrollAnchor | null,
-    options?: { useMessageOffsetFallback?: boolean; reserveBottomOverflow?: boolean }
+    options?: {
+      useMessageOffsetFallback?: boolean;
+      reserveBottomOverflow?: boolean;
+      followsMovement?: boolean;
+    }
   ) => boolean;
   setPreservedScrollTop: (nextScrollTop: number) => void;
   knownZeroHeightMessageIds: Accessor<ReadonlySet<string>>;
@@ -353,7 +357,8 @@ export function createHistoryLoading(host: HistoryLoadingOptions) {
       if (!canRestoreAnchor()) return;
       const currentContainer = host.containerRef;
       if (!currentContainer) return;
-      if (!restoreVisibleScrollAnchor(pendingAnchor.anchor, { useMessageOffsetFallback: true })) {
+      const anchorOptions = { useMessageOffsetFallback: true, followsMovement: true };
+      if (!restoreVisibleScrollAnchor(pendingAnchor.anchor, anchorOptions)) {
         const heightDelta = currentContainer.scrollHeight - pendingAnchor.previousScrollHeight;
         setPreservedScrollTop(pendingAnchor.previousScrollTop + Math.max(0, heightDelta));
       }

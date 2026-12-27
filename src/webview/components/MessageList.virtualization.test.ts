@@ -985,6 +985,53 @@ describe('MessageList history pagination', () => {
     };
   }
 
+  it.each([98, 99, 100, 101, 102])(
+    'keeps the reading position across a 100px prepend after a %ipx movement without touch events',
+    async (travel) => {
+      const harness = await mountDeferredHistory(conversationTurns(6), undefined, [
+        { info: userMessage('older-user'), parts: [textPart('older-user-text', 'Older prompt')] },
+      ]);
+      vi.stubGlobal(
+        'navigator',
+        Object.create(navigator, {
+          maxTouchPoints: { value: 5 },
+          userAgent: { value: navigator.userAgent },
+        })
+      );
+      onTestFinished(() => {
+        harness.animationFrames.restore();
+        vi.unstubAllGlobals();
+      });
+      const { list, animationFrames } = harness;
+      const step = async () => {
+        await vi.advanceTimersByTimeAsync(16);
+        flushSolid();
+        animationFrames.flush(performance.now());
+        flushSolid();
+      };
+      const scroll = (top: number) => {
+        harness.setScrollTop(top);
+        list.dispatchEvent(new Event('scroll'));
+        flushSolid();
+      };
+      await harness.startLoad(20);
+      for (let i = 0; i < 5; i++) await step();
+      scroll(160);
+      for (let i = 0; i < 45; i++) await step();
+      expect(list.classList.contains('is-session-hydrating')).toBe(false);
+      expect(list.scrollTop).toBe(160);
+      scroll(160 - travel);
+      const row = () =>
+        list.querySelector('[data-msg-id="assistant-1"]')!.getBoundingClientRect().top;
+      const before = row();
+      harness.releaseLoad();
+      for (let i = 0; i < 30; i++) await step();
+      expect(state.messages[0]!.info.id).toBe('older-user');
+      expect(list.scrollHeight).toBe(1300);
+      expect({ y: row(), top: list.scrollTop }).toEqual({ y: before, top: 260 - travel });
+    }
+  );
+
   it('keeps a pending history anchor after an upward wheel cannot move past the top boundary', async () => {
     const harness = await mountDeferredHistory();
     flushSolid();

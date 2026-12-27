@@ -509,6 +509,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let directScrollInputEpoch = 0;
   let touchScrollEpoch = -1;
   let upwardTouchEpoch = -1;
+  let downwardTouchEpoch = -1;
+  let followWrite: { requested: number; actual: number } | null = null;
+  let unheardPanEpoch = -1;
+  /** Signed distance of movement without a known cause, until it is clear whose it is. */
+  let unheardPanTravel = 0;
+  let unheardPanRafId = 0;
+  let unheardPanHeldFollow = false;
   let userScrollOwnershipEpoch = 0;
   let activeSessionGeneration = 0;
   let historyAnchorSettleOwner: {
@@ -592,6 +599,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   const SCROLL_INPUT_WINDOW_MS = 500;
   const OVERLAY_SCROLLBAR_HIT_WIDTH_PX = 16;
   const USER_SCROLL_IDLE_MS = 240;
+  const UNHEARD_PAN_HOLD_MS = 200;
+  const UNHEARD_PAN_HOLD_FRAMES = 4;
 
   const [scrollTop, setScrollTop] = createSignal(0);
   const [fastThumbJump, setFastThumbJump] = createSignal<'measure' | 'held' | null>(null);
@@ -3004,7 +3013,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         (!preserveBottom || pending.attempts >= STRUCTURAL_ANCHOR_SETTLE_FRAME_LIMIT);
       if (stableLongEnough || pending.attempts >= STRUCTURAL_ANCHOR_SETTLE_FRAME_LIMIT) {
         clearPendingStructuralScrollAnchor(pending);
-        if (preserveBottom && sessionId) {
+        if (preserveBottom && sessionId && touchAllowsReattachment()) {
           appendBottomReserveTarget = 0;
           if (untrack(appendBottomReserve) > 0.5) setAppendBottomReserve(0);
           pinnedToBottom = true;
@@ -3081,7 +3090,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
     restoringPendingHistoryAnchor = true;
     try {
-      return restoreVisibleScrollAnchor(pendingAnchor.anchor);
+      return restoreVisibleScrollAnchor(pendingAnchor.anchor, { followsMovement: true });
     } finally {
       // Solid flushes row mounts after the setter returns, so cover the rest of this update turn.
       queueMicrotask(() => {
@@ -3102,7 +3111,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function restoreVisibleScrollAnchor(
     anchor: VisibleScrollAnchor | null,
-    options?: { useMessageOffsetFallback?: boolean; reserveBottomOverflow?: boolean }
+    options?: {
+      useMessageOffsetFallback?: boolean;
+      reserveBottomOverflow?: boolean;
+      /** The anchor moves along with the reader, so restoring it never undoes a movement. */
+      followsMovement?: boolean;
+    }
   ) {
     if (!containerRef) return false;
     // Native key animation can advance before its scroll notification reaches us.
@@ -3139,6 +3153,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (delta === null) return false;
     if (Math.abs(delta) > 0.5) {
       const nextScrollTop = containerRef.scrollTop + delta;
+      if (!options?.followsMovement && undoesUnheardMovement(nextScrollTop)) return true;
       let waitForReserveMount = false;
       if (options?.reserveBottomOverflow) {
         // Keep the target reachable while replacement content consumes the temporary deficit.
@@ -3962,6 +3977,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     )
       return;
     if (exitingActivityPartKeys().size > 0 && activityExitBottomTarget !== null) {
+      if (undoesUnheardMovement(activityExitBottomTarget)) return;
       // Keep the fixed exit target reachable, but do not reserve for summary drift:
       // that cannot move the summary and would feed back through spacer mutations.
       const shortfall =
@@ -3998,6 +4014,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (Math.abs(delta) <= 0.5) return;
 
     const nextScrollTop = containerRef.scrollTop + delta;
+    if (undoesUnheardMovement(nextScrollTop)) return;
     appendBottomReserveTarget = nextScrollTop;
     // Growth above the summary already extends the scroll range. Reserve only an
     // actual shortfall, not that same growth again as accumulating empty space.
@@ -4611,6 +4628,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       bottomFollowMotion.reset();
       return;
     }
+    if (unheardPanRafId) {
+      unheardPanHeldFollow = true;
+      bottomFollowMotion.reset();
+      return;
+    }
     if (
       (appendScrollRafId && !options?.duringAppend) ||
       (!options?.force && userScrollRecentlyActive() && !followModeLocked)
@@ -4704,6 +4726,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     expectedScrollTop = result.nextScrollTop;
     ignoreScrollUntil = result.nextIgnoreScrollUntil;
     lastObservedScrollTop = result.nextScrollTop;
+    followWrite = {
+      requested: result.nextScrollTop,
+      actual: containerRef?.scrollTop ?? result.nextScrollTop,
+    };
     lastAutoScrolledTrackHeight = trackRef?.getBoundingClientRect().height ?? lastTrackHeight;
     lastAutoScrolledBottomScrollTop = result.nextScrollTop;
     pinnedToBottom = true;
@@ -4873,6 +4899,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const previousBottomTarget = Math.max(lastAutoScrolledBottomScrollTop, lastObservedScrollTop);
     const currentBottomTarget = bottomScrollTop();
     if (currentBottomTarget >= previousBottomTarget - 0.5) return;
+    if (unheardPanHeld()) {
+      unheardPanHeldFollow = true;
+      return;
+    }
 
     appendBottomReserveTarget = previousBottomTarget;
     setAppendBottomReserve((reserve) => reserve + previousBottomTarget - currentBottomTarget);
@@ -4993,6 +5023,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     appendBottomReserveTarget = 0;
     if (reserve > 0.5) setAppendBottomReserve(0);
     if (!autoScroll() || !pinnedToBottom || stickyNavigationOwnsScroll()) return;
+    if (unheardPanHeld()) {
+      unheardPanHeldFollow = true;
+      return;
+    }
 
     setPreservedScrollTop(nextBottom);
     lastAutoScrolledBottomScrollTop = nextBottom;
@@ -5205,6 +5239,10 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       ) {
         appendScrollRafId = 0;
         appendScrollSessionId = null;
+        return;
+      }
+      if (unheardPanRafId) {
+        appendScrollRafId = requestAnimationFrame(tick);
         return;
       }
 
@@ -5679,6 +5717,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     let stableFrames = 0;
     for (let attempt = 0; attempt < 12; attempt += 1) {
       if (attempt > 0) await waitForAnimationFrame();
+      while (unheardPanHeld()) await waitForAnimationFrame();
       if (
         directScrollInputEpoch !== inputEpoch ||
         editRevealEpoch !== revealEpoch ||
@@ -5883,11 +5922,148 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     clearTimeout(touchHistoryTimerId);
     touchMomentumRafId = 0;
     upwardTouchEpoch = -1;
+    unheardPanEpoch = -1;
+    followWrite = null;
+    releaseUnheardPan();
+  }
+
+  function unheardPanHeld() {
+    return unheardPanRafId !== 0;
+  }
+
+  function releaseUnheardPan() {
+    cancelAnimationFrame(unheardPanRafId);
+    unheardPanRafId = 0;
+    unheardPanTravel = 0;
+    unheardPanHeldFollow = false;
+  }
+
+  function holdUnheardPan() {
+    cancelAnimationFrame(unheardPanRafId);
+    const startedAt = performance.now();
+    let frames = 0;
+    // Count frames too, or a long task ends this before the next movement can arrive.
+    const tick = () => {
+      frames += 1;
+      if (frames < UNHEARD_PAN_HOLD_FRAMES || performance.now() - startedAt < UNHEARD_PAN_HOLD_MS) {
+        unheardPanRafId = requestAnimationFrame(tick);
+        return;
+      }
+      const resume = unheardPanHeldFollow && autoScroll();
+      releaseUnheardPan();
+      const sessionId = state.activeSessionId;
+      if (resume && sessionId) startFollowLoop(sessionId);
+    };
+    unheardPanRafId = requestAnimationFrame(tick);
+  }
+
+  /**
+   * Whether an anchor would only put back a movement that may be the reader's. Ask before reserving
+   * space for the write. Without the write, each pass would find the space missing and add more.
+   */
+  function undoesUnheardMovement(nextScrollTop: number) {
+    if (
+      !unheardPanRafId ||
+      !containerRef ||
+      Math.abs(containerRef.scrollTop - unheardPanTravel - nextScrollTop) > 1
+    )
+      return false;
+    unheardPanHeldFollow = true;
+    return true;
+  }
+
+  function scrollInputActive(now: number) {
+    return (
+      pointerScrollOwnershipActive ||
+      now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS ||
+      now - lastScrollInputAt <= SCROLL_INPUT_WINDOW_MS ||
+      now - lastUserOwnedScrollMovementAt <= USER_SCROLL_IDLE_MS ||
+      (touchMomentumRafId !== 0 && touchScrollEpoch === directScrollInputEpoch)
+    );
+  }
+
+  /** Whether input that the page received explains a movement in this direction. */
+  function explainsMovement(delta: number, now: number) {
+    if (now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS) return true;
+    if (touchScrollEpoch !== directScrollInputEpoch)
+      return now - lastScrollInputAt <= SCROLL_INPUT_WINDOW_MS;
+    if (!scrollInputActive(now)) return false;
+    // Upward input would have ended following. A finger that turned back would have said so.
+    return delta < 0
+      ? upwardTouchEpoch === directScrollInputEpoch && !autoScroll()
+      : downwardTouchEpoch === directScrollInputEpoch;
+  }
+
+  /**
+   * The browser scrolls on its own thread and can pan the transcript without sending the page any
+   * event of the finger. Every write records its destination, so movement that starts elsewhere and
+   * that the layout cannot explain is the reader's. Without this, following goes on under the finger
+   * and pulls the transcript back on every swipe.
+   */
+  function claimUnheardPan() {
+    if (
+      !containerRef ||
+      !(navigator.maxTouchPoints > 0) ||
+      pointerScrollOwnershipActive ||
+      suppressSyncScrollTop ||
+      hydratingSession() ||
+      stickyNavigationInProgress()
+    )
+      return;
+    const top = containerRef.scrollTop;
+    // Browsers round the destination of a write. That is not movement.
+    const known =
+      followWrite?.requested === lastObservedScrollTop ? followWrite.actual : lastObservedScrollTop;
+    // A shorter range moves the transcript to its new end, and no further.
+    const bottom = bottomScrollTop();
+    const delta = top - Math.min(known, bottom);
+    if (Math.abs(delta) < 0.1 || (delta < 0 && top >= bottom - 1)) return;
+    const now = performance.now();
+    if (explainsMovement(delta, now)) {
+      if (unheardPanEpoch !== directScrollInputEpoch) return;
+    } else {
+      // One movement can still be a clamp that the layout has undone since. Hold automatic
+      // scrolling until another one in the same direction tells. No clamp arrives at the end.
+      const arrives = delta > 1 && top >= bottom - 1 && !scrollInputActive(now);
+      const repeated = unheardPanTravel * delta > 0;
+      unheardPanTravel = repeated ? unheardPanTravel + delta : delta;
+      if (!arrives && (!repeated || Math.abs(unheardPanTravel) <= 1)) {
+        holdUnheardPan();
+        return;
+      }
+      pendingExpansionScrollAnchor = null;
+      directMovementAnchor = null;
+      pendingWheelResizeAnchor = null;
+      takeDirectScroll(true);
+      unheardPanEpoch = directScrollInputEpoch;
+    }
+    // Its movement is the only input this pan ever reports.
+    lastScrollInputAt = now;
+    if (delta > 0) {
+      downwardTouchEpoch = directScrollInputEpoch;
+      return;
+    }
+    upwardTouchEpoch = directScrollInputEpoch;
+    resumeAutoScrollAfterDiffFocus = false;
+    disengageBottomFollow();
+  }
+
+  // Once touch has detached the reader, proximity alone cannot reclaim the viewport.
+  // Only a return pan or its momentum reaching the physical end can do that. Another
+  // input source changes the epoch; explicit requests such as Send bypass this check.
+  function touchAllowsReattachment(activeMovement = false) {
+    return (
+      touchScrollEpoch !== directScrollInputEpoch ||
+      (activeMovement &&
+        downwardTouchEpoch === directScrollInputEpoch &&
+        getDistanceFromBottom(containerRef) <= 1)
+    );
   }
 
   function onScroll() {
     if (!containerRef) return;
     claimEarlyTouch('scroll');
+    untrack(claimUnheardPan);
     applyPendingScrollFloor();
     if (
       coldPrefixReserve &&
@@ -5902,12 +6078,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     const top = clampEditScrollTop(containerRef.scrollTop);
     const currentViewportHeight = containerRef.clientHeight;
     const scrollDelta = top - lastObservedScrollTop;
-    const userScrollInputActive =
-      pointerScrollOwnershipActive ||
-      now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS ||
-      now - lastScrollInputAt <= SCROLL_INPUT_WINDOW_MS ||
-      now - lastUserOwnedScrollMovementAt <= USER_SCROLL_IDLE_MS ||
-      (touchMomentumRafId !== 0 && touchScrollEpoch === directScrollInputEpoch);
+    const userScrollInputActive = scrollInputActive(now);
     // Layout can acquire an anchor between a wheel/key event and its native movement,
     // or while touch momentum goes on without any further input events.
     // Let the actual destination replace that pre-movement anchor.
@@ -6094,6 +6265,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       top >= containerRef.scrollHeight - currentViewportHeight - 1;
     const userScrolledUp =
       !clampedAtBottom &&
+      !unheardPanRafId &&
       !inlinePreviewOwnsBottom() &&
       (now - lastWheelUpAt <= 160 ||
         (scrollDelta < -0.5 &&
@@ -6204,7 +6376,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       !autoScrollEnabled &&
       !userScrolledUp &&
       distance <= REATTACH_THRESHOLD_PX &&
-      scrollDelta > 1;
+      scrollDelta > (touchScrollEpoch === directScrollInputEpoch ? 0 : 1) &&
+      touchAllowsReattachment(userScrollInputActive);
     const decision = resolveAutoScrollOnUserScroll({
       top,
       distanceFromBottom: distance,
@@ -6789,7 +6962,24 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   }
 
   function beginPointerScroll(touch: boolean) {
-    if (!containerRef) return;
+    const container = containerRef;
+    if (!container) return;
+    takeDirectScroll(touch, () => {
+      pointerScrollOwnershipActive = true;
+      nativeScrollbarActive = !touch;
+      holdScrollFloor();
+      pointerScrollRange = bottomScrollTop();
+      container.dataset.pointerScrollOwned = '';
+      // Browser anchoring can otherwise adjust a detached, non-virtualized list
+      // while the native thumb is held, then the next pointer move restores the
+      // thumb's position. Let the pointer alone own scrolling until release.
+      container.style.overflowAnchor = 'none';
+    });
+  }
+
+  /** Ends every layout and navigation scroll in favor of one that the reader started. */
+  function takeDirectScroll(touch: boolean, own?: () => void) {
+    releaseUnheardPan();
     if (touch) releaseColdPrefixReserve();
     if (widthResizeActive) {
       publishPendingWidthMeasurements({ preserveVisibleAnchor: false });
@@ -6803,15 +6993,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     clearActivityExitSummaryAnchor();
     if (activityCollapseSettleRafId) cancelAnimationFrame(activityCollapseSettleRafId);
     activityCollapseSettleRafId = 0;
-    pointerScrollOwnershipActive = true;
-    nativeScrollbarActive = !touch;
-    holdScrollFloor();
-    pointerScrollRange = bottomScrollTop();
-    containerRef.dataset.pointerScrollOwned = '';
-    // Browser anchoring can otherwise adjust a detached, non-virtualized list
-    // while the native thumb is held, then the next pointer move restores the
-    // thumb's position. Let the pointer alone own scrolling until release.
-    containerRef.style.overflowAnchor = 'none';
+    own?.();
     // The measured append animation writes directly, bypassing performScroll's pointer guard.
     cancelAppendScrollTransition();
     // Touch contact alone is not vertical movement. handleTouchMove records that input.
@@ -6896,9 +7078,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     touchScrollEpoch = directScrollInputEpoch;
     cancelDeferredLayoutAnchor();
     virtualPlaceholderReleaseBlockedUntil = lastScrollInputAt + USER_SCROLL_IDLE_MS;
-    // Release follow before the browser delivers movement, including after pointercancel
-    // hands the gesture to native scrolling. Momentum must remain detached after touchend.
-    if (deltaY < 0) {
+    if (deltaY > 0) {
+      downwardTouchEpoch = directScrollInputEpoch;
+    } else {
+      // Release follow before the browser delivers movement, including after pointercancel
+      // hands the gesture to native scrolling. Momentum must remain detached after touchend.
       upwardTouchEpoch = directScrollInputEpoch;
       resumeAutoScrollAfterDiffFocus = false;
       // The browser may not pan with an early finger. Then the transcript stays at its end and keeps
@@ -7022,6 +7206,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const shouldResume =
         resumeAutoScrollAfterDiffFocus &&
         directScrollInputEpoch === inputEpoch &&
+        !unheardPanHeld() &&
         !hasExpandedDiffOverlay();
       resumeAutoScrollAfterDiffFocus = false;
       if (shouldResume) requestMessageListScrollToBottom();
@@ -7382,6 +7567,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       onBeforeMessageListScrollToBottom((targetMessageId, options) =>
         untrack(() => {
           scrollRequestInputEpoch = directScrollInputEpoch;
+          releaseUnheardPan();
           setReadingRestore(null);
           immediateScrollRequest = !targetMessageId && !!options?.immediate;
           const sessionId = state.activeSessionId;
