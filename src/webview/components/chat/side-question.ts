@@ -21,7 +21,7 @@ import { EXTENSION_CONTEXT_MARKER } from '../../../shared/extension-context';
 import { buildSessionSendBody } from '../../hooks/session/session-send';
 import type { SessionSendBody } from '../../hooks/session/session-send';
 import { showSessionActionFeedback } from './SessionActionFeedback';
-import { getCurrentDocumentEnabled, inputText, state } from '../../lib/state';
+import { getCurrentDocumentEnabled, inputText, requestComposerFocus, state } from '../../lib/state';
 import { PROBLEMS_REFERENCE, problemReferenceMarker } from '../../lib/editor-problems';
 import { stripClipboardImagePlaceholders } from '../../lib/clipboard-images';
 import { apiCall } from '../../lib/bridge';
@@ -632,6 +632,19 @@ export function discardSideQuestions(matches: (view: SideQuestionView) => boolea
     if (matches(view)) view.thread.dispose();
   }
   setSideQuestionViews((views) => views.filter((view) => !matches(view)));
+}
+
+export function toggleSideQuestion(): boolean {
+  const view = sideQuestionView();
+  if (!view || view.thread.undoSeconds() !== null) return openSideQuestion();
+  if (view.thread.minimized()) {
+    view.thread.reopen();
+  } else {
+    if (view.thread.isEmpty()) closeSideQuestion(view);
+    else minimizeSideQuestion(view);
+    requestComposerFocus();
+  }
+  return true;
 }
 
 export function minimizeSideQuestion(view: SideQuestionView) {

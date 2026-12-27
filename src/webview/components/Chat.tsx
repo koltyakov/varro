@@ -106,7 +106,7 @@ import { isFunction } from '../lib/runtime-values';
 import { asRecord, isString } from '../../shared/type-utils';
 import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { BackgroundProcessDialog } from './BackgroundProcessDialog';
-import { discardSideQuestions, staleSideQuestions } from './chat/side-question';
+import { discardSideQuestions, staleSideQuestions, toggleSideQuestion } from './chat/side-question';
 import { backgroundProcessView, closeBackgroundProcessView } from '../lib/background-process-view';
 import {
   clearSubagentSessionsRequest,
@@ -1025,16 +1025,25 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     };
     const escapeFrames = new Set<number>();
     const handleKeydown = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      ) {
+      if (event.defaultPrevented || event.altKey) return;
+      if (event.ctrlKey !== event.metaKey && (event.key === '/' || event.key === '?')) {
+        if (
+          event.isComposing ||
+          event.repeat ||
+          !shouldRenderWorkspace() ||
+          showSetup() ||
+          showModels() ||
+          showPermissionSettings() ||
+          showSkillSettings() ||
+          showMcpSettings() ||
+          document.querySelector('[aria-modal="true"]') ||
+          (event.target instanceof Element && event.target.closest('.chat-session-sidebar'))
+        )
+          return;
+        if (toggleSideQuestion()) event.preventDefault();
         return;
       }
+      if (event.key !== 'Escape' || event.ctrlKey || event.metaKey || event.shiftKey) return;
 
       // Native key dispatch can run microtasks between window listeners. Wait
       // until dispatch is over so a later overlay can claim this same Escape.

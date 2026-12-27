@@ -5433,7 +5433,7 @@ describe('header status badges', () => {
     });
   });
 
-  function openSideQuestionInSession1() {
+  function renderSideQuestionChat() {
     applyState(storePath('sessions', [session('session-1', 500), session('session-2', 400)]));
     applyState(storePath('activeSessionId', 'session-1'));
     applyState(
@@ -5441,9 +5441,87 @@ describe('header status badges', () => {
     );
     document.getSelection()?.removeAllRanges();
     renderChat();
+  }
+
+  function openSideQuestionInSession1() {
+    renderSideQuestionChat();
     expect(openSideQuestion()).toBe(true);
     flushSolid();
   }
+
+  async function pressSideQuestionShortcut(keys: KeyboardEventInit) {
+    const event = new KeyboardEvent('keydown', { ...keys, bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(event);
+    await runNextFrame();
+    expect(event.defaultPrevented).toBe(true);
+  }
+
+  it.each([
+    { key: '/', ctrlKey: true },
+    { key: '/', metaKey: true },
+    { key: '?', ctrlKey: true },
+    { key: '?', ctrlKey: true, shiftKey: true },
+    { key: '?', metaKey: true, shiftKey: true },
+    { key: '/', metaKey: true, shiftKey: true },
+  ])('toggles an empty side question with %o and keeps the main draft', async (keys) => {
+    renderSideQuestionChat();
+    setInputText('Keep this draft');
+    flushSolid();
+    const composer = container!.querySelector<HTMLElement>('.rich-composer')!;
+    composer.focus();
+    await pressSideQuestionShortcut(keys);
+    expect(inputText()).toBe('Keep this draft');
+    expect(sideQuestionView()?.thread.question()).toBe('');
+    expect(document.activeElement).toBe(
+      document.querySelector('.side-question-dialog .rich-composer')
+    );
+    await pressSideQuestionShortcut(keys);
+    expect(sideQuestionView()).toBeNull();
+    expect(document.activeElement).toBe(composer);
+    expect(inputText()).toBe('Keep this draft');
+    setInputText('');
+  });
+
+  it('minimizes and restores a side question with an unsent draft', async () => {
+    openSideQuestionInSession1();
+    await runNextFrame();
+    const view = sideQuestionView()!;
+    view.thread.updateDraft('Why?', 4);
+    flushSolid();
+
+    await pressSideQuestionShortcut({ key: '?', metaKey: true, shiftKey: true });
+    expect(document.querySelector('.side-question-dialog')).toBeNull();
+    expect(view.thread.minimized()).toBe(true);
+    expect(view.thread.undoSeconds()).toBeNull();
+    expect(document.activeElement).toBe(container!.querySelector('.rich-composer'));
+
+    await pressSideQuestionShortcut({ key: '/', metaKey: true });
+    expect(sideQuestionView()).toBe(view);
+    const input = document.querySelector('.side-question-dialog .rich-composer');
+    expect(input?.textContent).toBe('Why?');
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('ignores plain typing, Alt combinations, and shortcuts outside chat', () => {
+    renderSideQuestionChat();
+    const checkIgnored = (keys: KeyboardEventInit) => {
+      const event = new KeyboardEvent('keydown', { ...keys, cancelable: true });
+      window.dispatchEvent(event);
+      flushSolid();
+      expect(event.defaultPrevented).toBe(false);
+      expect(sideQuestionView()).toBeNull();
+    };
+    checkIgnored({ key: '/' });
+    checkIgnored({ key: '?', shiftKey: true });
+    checkIgnored({ key: '/', ctrlKey: true, altKey: true });
+    const shortcut = { key: '/', ctrlKey: true };
+    setShowModels(true);
+    flushSolid();
+    checkIgnored({ key: '?', metaKey: true, shiftKey: true });
+    setShowModels(false);
+    openSessionPicker();
+    checkIgnored(shortcut);
+  });
 
   it('hides a side question while another session is active and restores its thread', async () => {
     openSideQuestionInSession1();
