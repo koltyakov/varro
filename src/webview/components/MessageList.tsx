@@ -1655,10 +1655,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           anchor === hydratedInputDestination ||
           !inlineDiffHeightHolds.get(mount.messageId)?.loads.size
         )
-          restoreVisibleScrollAnchor(anchor, {
-            useMessageOffsetFallback: true,
-            reserveBottomOverflow: true,
-          });
+          restoreChangedLayoutAnchor(anchor);
         // Otherwise the settle pass owns it. Frame-published details can commit after that
         // pass already ran in this frame; the pass then repeats before paint.
         else resumeChangedLayoutAnchor('mount');
@@ -1816,6 +1813,34 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   });
 
+  function restoreChangedLayoutAnchor(anchor: VisibleScrollAnchor) {
+    restoreVisibleScrollAnchor(anchor, {
+      useMessageOffsetFallback: true,
+      reserveBottomOverflow: true,
+    });
+    if (!containerRef || containerRef.scrollTop > 0.5 || anchor !== hydratedInputDestination)
+      return;
+    const element = getMountedScrollAnchorElement(anchor);
+    if (!element || mountedAnchorDelta(anchor, element, containerRef) >= -0.5) return;
+    // Rows that mounted shorter than estimated put this gesture's destination above the start of
+    // the list. The reader stopped at the start instead. Hold what is painted there: an older page
+    // makes room above, and restoring the old row would then move the reader.
+    const painted = captureExactPaintedVisibleScrollAnchor(0, false, true);
+    if (!painted) {
+      cancelDeferredLayoutAnchor();
+      return;
+    }
+    directMovementAnchor = { anchor: painted, scrollTop: containerRef.scrollTop };
+    rememberDetachedVisibleAnchor(painted);
+    settleChangedLayoutAnchor(
+      painted,
+      state.activeSessionId,
+      userScrollOwnershipEpoch,
+      directScrollInputEpoch,
+      true
+    );
+  }
+
   function settleChangedLayoutAnchor(
     anchor: VisibleScrollAnchor,
     sessionId: string | null,
@@ -1858,10 +1883,8 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         finish();
         return;
       }
-      restoreVisibleScrollAnchor(anchor, {
-        useMessageOffsetFallback: true,
-        reserveBottomOverflow: true,
-      });
+      restoreChangedLayoutAnchor(anchor);
+      if (resumeChangedLayoutAnchor !== resume) return;
       if (++attempts < 12) frameId = requestAnimationFrame(settle);
       // Keep the exact anchor while deferred previews load, without idle
       // frame polling. Detail completion resumes a bounded pre-paint settle.
@@ -3213,10 +3236,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           untrack(changedLayoutAnchor) === layoutAnchor &&
           directScrollInputEpoch === inputEpoch
         ) {
-          restoreVisibleScrollAnchor(layoutAnchor, {
-            useMessageOffsetFallback: true,
-            reserveBottomOverflow: true,
-          });
+          restoreChangedLayoutAnchor(layoutAnchor);
         }
       });
       return;
@@ -6474,8 +6494,14 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         rememberDetachedVisibleAnchor(captureDetachedVisibleScrollAnchor(top));
       }
       scheduleDetachedVisibleAnchorRefresh();
+      // One scroll event can cover far more than the wheel step that saved this row. Once the
+      // row has left the mounted range, it no longer describes the reader's position.
+      const savedDestination =
+        movedLayoutAnchor && getMountedScrollAnchorElement(movedLayoutAnchor)
+          ? movedLayoutAnchor
+          : null;
       if (
-        (pendingInlineDiffLoads.size > 0 || movedLayoutAnchor) &&
+        (pendingInlineDiffLoads.size > 0 || savedDestination) &&
         actualScrollMovement &&
         userScrollInputActive &&
         !layoutAnchorSettling &&
@@ -6485,7 +6511,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         !diffFocusPauseActive &&
         !pendingExpansionScrollAnchor
       ) {
-        let anchor = movedLayoutAnchor;
+        let anchor: VisibleScrollAnchor | null = savedDestination;
         if (anchor) {
           // Reconcile unpresented partial growth against the user's actual movement
           // before deciding whether that gesture exposed an earlier paragraph.
@@ -6514,7 +6540,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           anchor = captureExactPaintedVisibleScrollAnchor(0, false, true);
         }
         if (anchor) {
-          if (movedLayoutAnchor) {
+          if (savedDestination) {
             directMovementAnchor = { anchor, scrollTop: containerRef.scrollTop };
             pendingWheelResizeAnchor = null;
             rememberDetachedVisibleAnchor(anchor);

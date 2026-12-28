@@ -3705,6 +3705,93 @@ test.describe('auto-scroll', () => {
     });
   }
 
+  // The row saved by the first wheel step sits near the bottom of the chat. Shorter rows can leave it
+  // with a correction that the start of the list blocks until an older page makes room above.
+  for (const [gesture, scenario, destination, shortPage] of [
+    ['jumps to the start', 'assistant-heavy-history', 0, false],
+    ['jumps near the start', 'assistant-heavy-history', 300, false],
+    ['jumps near the start between prompts', 'cold-large-history', 300, false],
+    ['overshoots the start of a short page', 'assistant-heavy-history', -900, true],
+    ['takes one step', 'cold-large-history', -96, false],
+  ] as const) {
+    test(`keeps the reading position when an older page arrives after the first wheel ${gesture}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 486, height: 800 });
+      type OpeningProbe = Window & {
+        __varroE2E?: { pendingHistoryRequestCount(): number; releaseNextHistoryRequest(): boolean };
+        openingWheel?: Promise<{ drift: Array<number | null>; heightAdded: number }>;
+      };
+      // Start in the page: the opening is over before a round trip to Playwright.
+      await page.addInitScript(
+        ({ target, clipRows }) => {
+          const probe = window as OpeningProbe;
+          probe.openingWheel = (async () => {
+            await new Promise((resolve) => addEventListener('DOMContentLoaded', resolve));
+            if (clipRows) {
+              const style = document.createElement('style');
+              style.textContent =
+                '.interactive-list [data-msg-id] { box-sizing: border-box; height: 24px; overflow: hidden; }';
+              document.head.append(style);
+            }
+            // Sample after every callback of the frame, including the corrections of the list.
+            const frame = () =>
+              new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+            const deadline = performance.now() + 15_000;
+            while (performance.now() < deadline) {
+              await new Promise(requestAnimationFrame);
+              const list = document.querySelector<HTMLElement>('.interactive-list');
+              if (
+                !list?.querySelector('.interactive-list-track.virtualized [data-msg-id]') ||
+                list.scrollHeight - list.clientHeight - list.scrollTop > 1 ||
+                probe.__varroE2E?.pendingHistoryRequestCount() !== 1
+              )
+                continue;
+              const scrollTop = target < 0 ? list.scrollTop + target : target;
+              const deltaY = scrollTop - list.scrollTop;
+              list.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true }));
+              list.scrollTop = scrollTop;
+              list.dispatchEvent(new Event('scroll'));
+              await frame();
+              const viewport = list.getBoundingClientRect();
+              const text = [
+                // Rows only. The sticky prompt above them can change when the page arrives.
+                ...list.querySelectorAll(
+                  '[data-msg-id] .rendered-markdown p, [data-msg-id] .user-message-card'
+                ),
+              ].find((element) => {
+                const bounds = element.getBoundingClientRect();
+                return bounds.top >= viewport.top + 8 && bounds.top < viewport.bottom;
+              });
+              if (!text) throw new Error('No painted text at the wheel destination');
+              const top = text.getBoundingClientRect().top;
+              const height = list.scrollHeight;
+              const drift: Array<number | null> = [];
+              for (let index = 0; index < 40; index += 1) {
+                if (index === 2) probe.__varroE2E?.releaseNextHistoryRequest();
+                await frame();
+                drift.push(text.isConnected ? text.getBoundingClientRect().top - top : null);
+              }
+              return { drift, heightAdded: list.scrollHeight - height };
+            }
+            throw new Error('Missing cold transcript at bottom with deferred history');
+          })();
+        },
+        { target: destination, clipRows: shortPage }
+      );
+      await page.goto(
+        `/e2e/harness/index.html?scenario=${scenario}&windowed=1&deferHistory=1&omitReopenedLatestCursor=1${shortPage ? '&messagePageSize=55' : ''}`
+      );
+      const result = await page.evaluate(() => (window as OpeningProbe).openingWheel!);
+      expect(
+        result.drift.every((offset) => offset !== null && Math.abs(offset) <= 2),
+        JSON.stringify(result)
+      ).toBe(true);
+      // One step away from the bottom does not reach the page that arrives far above it.
+      if (destination !== -96) expect(result.heightAdded).toBeGreaterThan(1_000);
+    });
+  }
+
   test('slowly scrolls a cold large session through every history page without jumps', async ({
     page,
   }) => {
