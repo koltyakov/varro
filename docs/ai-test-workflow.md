@@ -1,23 +1,37 @@
-# Running AI verification without supervising setup
+# AI verification workflow
 
-Start here for AI, fuzzy, streaming, and parity requests. The detailed scenario definitions live in
-[AI fuzzy verification](ai-fuzzy-verification.md), [streaming verification](ai-streaming-verification.md),
-and the [action matrix](ai-action-matrix.md).
+## Choose the suite
 
-The controller owns setup, recovery, evidence, and cleanup. Ask the user only when a missing credential,
-denied automation permission, or conflicting user-owned fixture requires their decision. A short tool
-call, hidden control, missing capture, or incomplete previous scenario is work for the controller.
+Match requests case-insensitively. Honor narrower scope and record omissions. The controller owns
+setup, recovery, evidence and cleanup. Ask only for decisions such as missing credentials, denied
+automation or a conflicting user fixture. Recover hidden controls, short tool windows and missing
+captures within budget. Continue independent cases.
 
-To verify the runner itself in one command:
+| Request | Required coverage |
+| --- | --- |
+| Run AI tests / Run fuzzy tests | [Fuzzy preflight](ai-fuzzy-verification.md#automated-preflight), AI-01 through AI-08, [DIF-01 through DIF-07](#required-diff-scrolling-coverage), [ACT-01 through ACT-17](ai-action-matrix.md), plus [AI-09 through AI-19 when triggered](ai-fuzzy-verification.md#extended-scenarios) |
+| Run streaming tests | [Streaming preflight and STR-01 through STR-04](ai-streaming-verification.md), including DIF. Use native input during read-only replay. No live models or recorded tool execution. |
+| AI parity or live regression | [Action matrix](ai-action-matrix.md) on each target backend, including DIF for ACT-07, plus requested scenarios |
+| Startup only | [Focused startup verification](ai-fuzzy-verification.md#focused-startup-verification) |
+
+State target backends before launch. Without a specified binary the live launcher looks for `opencode2`
+then `opencode`. Record the exact version actually tested. Compare the same rows across the requested
+versions for parity; never infer parity from one backend or substitute a version for missing coverage.
+Use the [live model rules](ai-fuzzy-verification.md#trigger-contract) for all test model calls.
+
+Preserve unrelated work. A verification run produces artifacts and temporary fixture changes.
+Keep proposed fixes and regressions in the report unless implementation is also in scope.
+Never modify production sessions or their metadata as part of testing.
+
+### Check the runner
 
 ```sh
 npm run build && node scripts/ai-streaming-smoke.mjs
 ```
 
-This builds Varro, launches an isolated VS Code instance with generated input, verifies checkpointed
-delivery against the real webview, saves snapshots, and verifies host shutdown. It needs no provider
-credentials or production database. Evidence stays in `artifacts/ai-streaming/runner-smoke-<timestamp>/`.
-Use it to diagnose runner setup; it is not a visual or live-model suite verdict.
+This smoke test checks checkpoint delivery to the real webview, snapshots and isolated VS Code
+shutdown using generated input. It needs no provider credentials or production database and gives
+no visual or live-model verdict. See `artifacts/ai-streaming/runner-smoke-<timestamp>/`.
 
 For targeted native cold-scroll, retained-text paint, and pagination-top checks, see
 [native paint regressions](native-paint-regressions.md). Those checks keep failed frames
@@ -29,32 +43,27 @@ Verify the controller against each installed v1/v2 executable with:
 VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/opencode node --test scripts/ai-opencode-client.integration.test.mjs
 ```
 
-Build first and add `VARRO_AI_TEST_EDITOR=1` to also verify the authenticated editor launcher and a
-native composer follow-up. This test uses a local fixture provider and separate database; it verifies
-runner compatibility without consuming provider credentials. It does not replace GPT-6 Luna Fast/Sol scenarios
-run through the OpenAI subscription. Use the OpenAI subscription for all AI test model calls.
+Build first and add `VARRO_AI_TEST_EDITOR=1` for the authenticated launcher and native composer
+follow-up. This compatibility check uses a local fixture provider and separate database.
 
 ## Isolate editor state as well as the backend
 
-Use the existing launchers. They set `VARRO_TEST_STATE_ROOT` to a disposable profile
-directory, separating server claims and v2 annotation locks from production editors.
-They also isolate home, local app-data, state, and temporary directories used by
-older builds. Each independent test profile gets a separate root. Launch metadata
-records `varroTestStateRoot` for the AI launcher.
-
-A custom test host must supply an absolute `VARRO_TEST_STATE_ROOT` alongside
-`VARRO_TEST_SERVER_URL`; otherwise default state access fails closed. Do not copy,
-delete, or repair production lock files to unblock a test. Database isolation and
-verified endpoint checks are still required. See [server ownership](server-ownership.md#editor-distributions-and-test-isolation)
-for mixed-version limitations.
+Use the launchers. Each profile gets a separate disposable `VARRO_TEST_STATE_ROOT` for claims
+and V2 annotation locks, plus isolated home, app-data, state and temp paths for older builds.
+AI launch metadata records `varroTestStateRoot`. Custom hosts require an absolute root alongside
+`VARRO_TEST_SERVER_URL` or state access fails closed. Never copy, delete or repair production locks.
+Still verify the endpoint and [database isolation](ai-fuzzy-verification.md#database-isolation).
+See [mixed-version limits](server-ownership.md#editor-distributions-and-test-isolation).
 
 ## Run long work through the supervisor
 
-Every AI, fuzzy, streaming, or parity step that can take more than two minutes goes through
-`scripts/ai-run.mjs`, on the controller and on each worker. This replaces hand-written `spawnSync`
-chains and `until`/`while ... sleep` waits. In one run, a scenario printed `done 27 pass 1 fail`
-but a leaked debugger socket kept its process alive. The driver had no timeout and the controller
-waited silently, so finished results from two other machines went unreported for over two hours.
+On every machine put each step that can exceed two minutes through `scripts/ai-run.mjs`,
+including individual replays, setup and cleanup. Treat commands below and in the playbooks as
+plan inputs when long. Never wait silently, chain unbounded `spawnSync` calls, write sleep loops
+or wait on machines in sequence.
+
+For native interactions driven directly without a runner, set a scenario deadline, bound every
+wait and update the user between scenarios. Supervise any long commands they start.
 
 Generate the standard plans, then add run-specific steps to the JSON when needed:
 
@@ -63,10 +72,9 @@ node scripts/ai-standard-plan.mjs preflight --out <preflight.json>
 node scripts/ai-standard-plan.mjs live --manifest <manifest> --launch <launch.json> --out <live.json>
 ```
 
-`live` covers AI-07, AI-08, AI-17, AI-18, and AI-19, and `--scenarios AI-07,AI-19` narrows it. When the
-user names a model outside the default list, pass `--user-requested-model <provider/model>`; do not
-patch the controller. The live plan leaves out cleanup, because interactive scenarios still need the
-editor and its sessions. Run cleanup as the last plan.
+`live` generates only the scripted subset, in order AI-17, AI-07, AI-08, AI-18, AI-19.
+Use `--scenarios AI-07,AI-08` when none of the extended cases apply. Plan the remaining scenarios,
+ACT, DIF and cleanup separately. Use `--model` or the explicit user override in the fuzzy guide.
 
 Commands are argument arrays, not shell strings. Keep one scenario per step, so that a stuck one
 cannot hide the results of the others:
@@ -78,9 +86,19 @@ cannot hide the results of the others:
     {
       "id": "ai07",
       "command": ["node", "scripts/ai-fuzzy-live.mjs", "run", "--scenario", "AI-07", "--manifest", "<manifest>", "--launch", "<launch.json>"],
-      "timeoutMinutes": 12
+      "timeoutMinutes": 20
     },
-    { "id": "custom", "command": ["node", "<probe.mjs>"], "doneMarker": "^done \\d+ pass", "timeoutMinutes": 8 },
+    { "id": "custom", "command": ["node", "<probe.mjs>"], "doneMarker": "^done \\d+ pass", "timeoutMinutes": 8 }
+  ]
+}
+```
+
+Keep session deletion in a separate final plan. `--only` repeats `always` steps, even when
+interactive checks still need those sessions. After rollback and deleting extra sessions, run:
+
+```json
+{
+  "steps": [
     { "id": "cleanup", "command": ["node", "scripts/ai-fuzzy-preconditions.mjs", "cleanup", "--manifest", "<manifest>"], "always": true }
   ]
 }
@@ -96,10 +114,9 @@ cannot hide the results of the others:
 | `always` | false | Runs even after a stop request, an interrupt, or an exhausted budget. Use it for cleanup. |
 | `cleanupMinutes` | 15 | Shared limit for all `always` steps, on top of the budget. |
 
-A step fails on a nonzero exit, so custom probes must exit nonzero when a check fails. A step that
-exits normally may leave a detached process running, as the editor launcher does intentionally.
-Record those and stop them in cleanup. Time that a machine spends asleep does not count toward any
-limit. The runner prevents idle sleep on macOS, but closing the lid still suspends it.
+Custom probes must exit nonzero on failure. Track detached processes even on success, including
+the editor, for cleanup. Limits exclude machine sleep. On macOS the runner prevents idle sleep;
+closing the lid still suspends it.
 
 1. Start the run in a background shell on its machine. Use a new `--out` directory for each attempt.
    On a worker, use a tracked Control task with a timeout above the run and cleanup limits combined:
@@ -123,34 +140,31 @@ limit. The runner prevents idle sleep on macOS, but closing the lid still suspen
 
    The remote status command needs a free execution slot on the worker, in addition to the run's own.
 
-3. Watch in the **foreground**, with a shell timeout of at least 360000 ms:
+3. Watch in the **foreground**, with a shell timeout of at least 360000 ms for the default watch:
 
    ```sh
    node scripts/ai-run.mjs watch --sources <sources.json>
    ```
 
-   It polls every machine at once and returns within four minutes, or sooner when a step fails, times
-   out, lingers, or goes quiet, or when a machine finishes, dies, or becomes unreachable. The last
-   line says what to do next.
-4. After **every** watch, tell the user in one or two sentences what finished, what is running, and what
-   needs attention, even if the answer is that one step is still working. Then watch again. Do not end the
-   turn while a run is active: a finished worker does not wake the controller by itself.
-5. Look at a failure when it is reported, while the other steps continue. Rerun only what changed with
-   `--only <id,id>` and a new `--out`. This also repeats `always` steps.
+   It checks all machines together. The default wait is four minutes, shorter on failure, timeout,
+   lingering, silence, completion, death or lost contact. Follow its last line.
+   For interactive work, budget each scenario and supervise its runner in the background. Use
+   `watch --minutes 1` with the same sources while waiting for setup. Check the replay's own
+   `status` for `armed`; the supervisor doesn't announce it. Attach before `start`. Drive and
+   observe timed input without blocking on a watch. Report between scenarios and resume foreground
+   watches during waits through shutdown.
+4. After **every** watch, report finished, running and blocked work in one or two sentences even
+   if nothing changed. Keep watching through completion. Never end the turn with an active run.
+5. Investigate failures as reported while independent steps continue. Rerun only changed or
+   unfinished steps with `--only <id,id>` and a new `--out`.
 
-A `QUIET` step may still be healthy. Check its log and process. If it is stuck, run
-`node scripts/ai-run.mjs skip --out <directory> --step <id>` to continue with the next step; `stop`
-ends the run but still performs `always` steps. `left a process behind` means that a stopped step may
-still be using the editor. If the step's own process survives, the runner skips to cleanup. Verify and
-stop leftovers before starting more scenarios. After
-`RUNNER DIED`, verify that no process from the interrupted step remains, then rerun the unfinished
-steps with `--only`.
-
-A timeout or `lingered` result is a controller problem until evidence shows otherwise. Read the log:
-the checks printed before the stop still count, and the rest are `BLOCKED`.
-
-For any other long Control task, `control task get` reports `outputProgress.silentSeconds` on current
-workers. `state: running` alone does not show that work is progressing.
+| Signal | Response |
+| --- | --- |
+| `QUIET` | Inspect log and process. If stuck, `node scripts/ai-run.mjs skip --out <directory> --step <id>` advances. `stop --out <directory>` ends the run with `always` cleanup. |
+| Timeout or `lingered` | Treat as a controller problem until evidence shows otherwise. Count logged checks before the stop and block the rest. |
+| `left a process behind` | A survivor may hold the editor. The runner skips to cleanup if the step's own process survives. Verify and stop owned leftovers before more work. |
+| `RUNNER DIED` | Verify no interrupted process remains, then rerun unfinished steps with `--only`. |
+| Other long Control tasks | Check `outputProgress.silentSeconds` via `control task get` on current workers. Running state alone cannot show progress. |
 
 ### Keep the run in proportion
 
@@ -160,8 +174,8 @@ workers. `state: running` alone does not show that work is progressing.
 - Report results as they arrive. A slow machine never holds back another machine's findings.
 - When the budget ends, clean up and report the untested cases as `BLOCKED`. Offer a follow-up run
   instead of extending the current one without asking.
-- Use the maintained controllers and extend them when a scenario is missing. Do not copy an earlier
-  run's harness from `artifacts/`; its fixes and leaks are not maintained.
+- Use maintained controllers. When implementing missing coverage, extend them instead of copying
+  an earlier run's harness from `artifacts/`.
 
 ## Choose the input that exercises the behavior
 
@@ -172,92 +186,57 @@ workers. `state: running` alone does not show that work is progressing.
 | Send, queue, steer, cancel, questions, permissions, actual subagents | Real model and isolated backend, using disposable sessions |
 | File edits and diff creation | Real model in the clean sibling `../opencode` checkout; retain the resulting stream for future rendering checks |
 
-An unqualified AI request still covers the standard scenarios and action rows. Record the execution mode
-for each result. Playback can establish a rendering result, but cannot establish that a real model ran a
-tool, acknowledged a permission, or consumed a queued message. Do not spend more live prompts trying to
-recreate a rendering boundary already available in a capture.
+Label each result by execution mode. Playback cannot prove live tool execution, permission
+acknowledgement or queue consumption. Reuse captured rendering boundaries before spending more prompts.
 
 ## Controller loop
 
-1. Record the source revision and existing changes once. Run the required preflight once for that
-   revision. Concurrent source changes do not force a restart of the entire suite; state which build
-   the editor actually loaded and run focused checks for the later changes.
-2. Prepare inputs before starting timed scenarios. Inspect capture boundaries with `node scripts/ai-streaming.mjs inspect`.
-   Verify the isolated server, fixture, host identity, and actual model request for live work. Check the
-   backend version explicitly. The live and precondition clients detect v1/v2 and use the extension's
-   v2 adapter for native v2 requests. Isolation records the exact backend version. V2 requires
-   `VARRO_AI_DATA_DIR` because its location endpoint does not expose the database path; native listener
-   and database ownership checks still apply. Never substitute a different backend for requested coverage.
-3. Start the isolated host using the existing launcher. Use its CDP target for native mouse and keyboard
-   events. The controller can use this without asking the user to manipulate the editor. Bind by surface,
-   viewId, and session route. Re-read geometry when a target changes; do not keep retrying stale selectors.
-   Select and verify the scenario's agent as well as its model. New chats can inherit the preceding
-   test's Plan selection; configuring Build read permissions does not make a Plan read ask for approval.
-    After widening, wait for measured content geometry before asserting settled layout, and inspect
-    transition paints separately. CSS owns root sizing; a resize-event pixel cap must not lag the native
-    iframe layout. DOM geometry alone cannot clear the host-surface clipping regression.
-4. Run independent cases even after another case fails. AI-08 establishes its own live gates. AI-18/19
-   establish their own action state. None requires an AI-07 scrolling verdict. Dirty fixture reuse still
-   requires exact commit, status, paths, and content hash from the latest exit evidence.
-5. Recover a missed tool window within the bounded prompt budget. AI-07 retries when no running tool
-   remains before dispatch or the return reaches bottom after the tool finishes. A viewport that never
-   reaches bottom or violates an invariant is a failure to preserve and diagnose, not a reason to retry
-   until green.
-6. Use the automatic AI-07/08 capture beside the manifest for rendering reproduction. Inspect it, replay
-   continuously, then pause at exact event counts when the AI needs time to inspect a diff, position an
-   anchor, or choose an additional action. Resume to observe the transition. No model or recorded tool
-   runs during replay.
-7. Finish every independent case, capture cleanup evidence, and report product failures separately from
-   incomplete coverage. Do not repeatedly ask whether to continue ordinary recovery steps.
+Record revision and existing changes before preflight. Identify the build actually loaded.
+Run focused checks for concurrent changes without restarting the whole suite.
+
+For a full fuzzy run, use this order. Narrower runs retain the same preconditions:
+
+1. Run the disposable AI-05 companion first. Follow [live setup](ai-fuzzy-verification.md#real-editor-setup)
+   with a separate host and database per backend. Verify server, version, fixture, host identity,
+   agent and actual model request. V2 requires `VARRO_AI_DATA_DIR` and native ownership checks.
+   Beware inherited Plan selection: Build permissions won't make Plan ask.
+2. Prepare and verify the fork. Observe AI-05 cold. Then run AI-01 through AI-04 and AI-06.
+3. If triggered, run AI-17 before AI-07. Both need a clean start. For AI-07 retry missed tool
+   windows within budget (no active tool at dispatch or arrival after completion). Preserve and
+   diagnose a failed invariant or failure to reach bottom. Never retry until green.
+4. Run AI-08 and applicable AI-18/19 independently of AI-07. Only these three can reuse edits
+   exactly matching the latest exit evidence: commit, status, paths and content hash.
+5. Give remaining extended cases and ACT their own sessions and preconditions. Verify `../opencode`
+   rollback before ACT-07, other clean starts and backend changes. Complete live cleanup before
+   separate DIF replay hosts. Retain AI-07/08 captures beside the manifest for reproduction.
+6. Finish every independent case, collect cleanup evidence and report findings and coverage.
+
+For every editor case use native input on the isolated CDP target bound by surface, `viewId`
+and route. Refresh geometry when targets change. After widening, inspect transition paints
+separately and wait for measured content geometry before asserting settlement. CSS owns root
+sizing; a resize-event cap must never lag iframe layout. Geometry alone cannot clear host clipping.
 
 ## Reproduce a boundary
 
 ### Latest-message navigation
 
-Use `goToLatest` from `scripts/ai-fuzzy-navigation.mjs` with the expected session and final rendered
-message IDs. It dispatches one native input, then waits for that message to be visible at the bottom
-and for geometry to settle across samples, with a 30-second deadline and diagnostic samples on failure.
-The disappearing jump button is not proof of arrival. A 110-turn reproduction took about 2.4 seconds
-to reach the final marker, so a fixed 400 ms sleep produced false failures.
+Call `goToLatest` in `scripts/ai-fuzzy-navigation.mjs` with expected session and final rendered
+message IDs. After one native input require the visible final marker at bottom and stable geometry
+across samples within 30 seconds. Save diagnostics on failure. Button disappearance and fixed waits
+can't prove arrival (a 110-turn case took 2.4 seconds).
 
-During a confirmed active text stream, pass `streaming: true`. This checks the same session and visible
-latest row, non-reversing follow movement, and a bottom gap of at most 64 CSS pixels throughout the
-observation window. It permits smooth-follow lag while new lines arrive. Keep the default stationary
-check for settled history and final arrival; streaming arrival does not prove final settlement.
-
-`runAi01` in the same module owns the seeded wheel, native scrollbar, Option-counter, and return-to-latest
-sequence. Call it with a bound `CdpController` after selecting an isolated long history; the caller owns
-the paint observer and evidence storage. Live fixture setup also uses the shared arrival check.
+Only for active text use `streaming: true`. Require the same session, visible latest row,
+non-reversing follow and gap at most 64 CSS px throughout. Use the stationary check for final
+settlement and history. Live setup shares this check. For AI-01 pass a bound `CdpController`
+on isolated long history to `runAi01` for seeded wheels, native scrollbar, Option counter and
+return. The caller owns paint observation and evidence.
 
 ### Replay checkpoints
 
-```sh
-node scripts/ai-streaming.mjs inspect --capture <capture.json>
-node scripts/ai-streaming.mjs run --capture <capture.json> --output artifacts/ai-streaming/<new-run> --checkpoints 12,34
-```
-
-Use `afterEvents` values from inspection, not the example numbers. The host arms before delivery. The
-inspector includes native v2 text/reasoning starts and tool pending/running/completed/error boundaries,
-as well as v1 part updates, without exposing their bodies. The
-controlling AI attaches to the target in `run.json`, starts playback, and manages the remaining commands:
-
-```sh
-node scripts/ai-streaming.mjs start --control <run>/control.json
-node scripts/ai-streaming.mjs status --control <run>/control.json
-node scripts/ai-streaming.mjs snapshot --control <run>/control.json
-node scripts/ai-streaming.mjs resume --control <run>/control.json
-```
-
-At a checkpoint, `playbackState` is `paused`. The editor remains interactive, and the server exposes only
-events already delivered. `snapshot` saves the exact route, mounted-row geometry/text, scheduler position,
-and a workbench screenshot. Use native input against the recorded target and record its effect, then
-resume. `pause` also works during delivery when the AI notices something unexpected. The replay deadline
-includes time spent paused, so use `--replay-timeout-ms` for a longer investigation.
-
-Checkpoints preserve event ordering and exclude paused time from the playback clock. They deliberately
-change the wall-clock cadence. Keep an uninterrupted run for flicker and performance evidence. A paused
-busy indicator does not prove an action occurred during live streaming. Verify the effect through the
-next resumed events and label the result `checkpointed replay`.
+Follow [launch and watch](ai-streaming-verification.md#launch-and-watch) and
+[checkpoint commands](ai-streaming-verification.md#checkpointed-interaction-and-ai-investigation)
+for retained and historical captures. Keep continuous evidence for cadence and flicker. Label
+interactive results `checkpointed replay` and verify the effect through resumed events.
 
 ## Required diff scrolling coverage
 
@@ -269,7 +248,10 @@ this matrix.
 
 Prepare virtualized, varied-height history containing multiple multi-file diffs and repeated edits to
 the same file. Include deferred details and enough history to completely unmount diff rows. Verify
-those preconditions rather than substituting text-only history or a short transcript.
+those preconditions. For rendering, try this run's AI-07/08 capture, then a suitable retained
+capture, then [guarded history selection](ai-streaming-verification.md#select-history) within
+scope. For ACT-07 match captures to each target backend and report provenance separately.
+Keep streaming's own selection requirements. Block uncovered variations if inputs run out.
 
 | Case | Required actions | Pass evidence |
 | --- | --- | --- |
@@ -280,6 +262,13 @@ those preconditions rather than substituting text-only history or a short transc
 | DIF-05 | Load and measure diffs, move them out of the core and fully out of the mounted range, then return while details reload. | Mounted overscan retains geometry. Unloaded content reserves exactly its previous measured height until hydration; a summary/placeholder never overwrites that exact measurement. Record row IDs, node identity, loaded/reserved heights, and remounts to detect eviction/refetch loops. |
 | DIF-06 | Observe successive edits to several files and repeated edits to one file while bottom-following, wheel-detached, and holding the scrollbar. Toggle diffs during the sequence. | Edits remain ordered and appear once; no repeated entrance, collapsed/reappearing diff, stale height, escalating follow lag, or loss of direct-input ownership. Record actual update counts and gaps. |
 | DIF-07 | Expand a scrollable diff, wheel inside it, then close it and resume outer scrolling. | Inner wheel movement stays local while it has range; expansion, focus, and closure do not leave a stale outer-scroll owner. |
+
+Run these deterministic checks alongside editor observations. Verify each requirement below and
+report uncovered checks as `BLOCKED`:
+
+```sh
+npm run test:e2e -- e2e/tests/scroll-diff-preview.spec.ts e2e/tests/scroll-burst-follow.spec.ts
+```
 
 For DIF-01 and DIF-05, include a deterministic delayed-response regression that outlasts the initial
 settle window, at least 350 ms. For DIF-06, also exercise a deterministic burst of at least ten edit
@@ -316,47 +305,36 @@ the longest JavaScript stack.
 Put each DIF case and its settled/streaming, diffs-off/on, and execution-mode coverage in the ledger.
 Missing deferred content, rapid edits, native thumb movement, or frame evidence leaves that case
 `BLOCKED`, not passed. Continue the independent cases and use the normal bounded recovery workflow.
-Retain a minimal reproduction and a deterministic regression for every confirmed failure.
+Retain a minimal reproduction and specify a deterministic regression for each confirmed failure.
+When implementing a fix, [add and verify the regression](ai-fuzzy-verification.md#turning-a-fuzzy-failure-into-a-regression).
 
 ## AI judgment beyond the script
 
-Scenario steps are minimum coverage, not a prohibition on investigation. When the AI sees an unexpected
-layout, stale label, focus loss, or suspicious metric, save the event count and stable identities first.
-Add a bounded exploratory branch, record its inputs, and reproduce from the same capture and checkpoint.
-Keep the original sequence and result. Useful discoveries should become retained captures or focused
-regressions rather than another permanent prerequisite for every future run.
+When layout, labels, focus or metrics look wrong, save the event count and stable identities.
+Investigate within budget. Record extra actions and reproduce from the same capture and checkpoint.
+Keep the original sequence and result. Preserve useful discoveries as captures or focused
+regressions without expanding every future run.
 
-Treat heuristics as leads. For example, a Markdown text-length decrease alone does not establish a painted
-disappearance. Review the same element's clipping-aware geometry and rendered frames around that event.
-For the known host-level resize clipping reproduction and its plain-HTML control, see
-[webview resize clipping](webview-resize-clipping.md).
-Optional attachment forms that are absent do not block an otherwise complete AI-03 base scenario; report
-those variations as untested. Explicitly requested attachment coverage still needs its own prepared case.
-
-Reports must say what ran, what failed, and what could not run. A `BLOCKED` row is incomplete coverage,
-not a demonstrated product defect. It cannot become a pass through a different backend or a settled
-screenshot. Include the exact recovery attempted and continue all independent rows before finishing.
+Treat heuristics as leads. A shorter Markdown string alone cannot establish disappearance.
+Check the same element's clipped geometry and painted frames. See [webview resize clipping](webview-resize-clipping.md)
+for the host reproduction and plain-HTML control. Report absent optional AI-03 attachments as
+untested without blocking the base case. Explicit attachment requests require a prepared case.
 
 ## Results and recommendations
 
-Keep findings separate from coverage in every AI, fuzzy, streaming, and parity ledger and final response.
-Lead with what the tested behavior showed, not whether every planned case ran:
+Lead every AI, fuzzy, streaming and parity ledger and final response with tested behavior:
 
-- `PASS`: the exercised checks found no issues. Say "No issues found in tested cases", not "the full
-  suite passed" unless all required applicable cases completed.
-- `FAIL`: evidence establishes an issue, such as an observed invariant violation or a confirmed failed
-  check. Missing prerequisites, unmet scenario gates, unavailable variations, controller deadlines, and
-  unexecuted actions alone are not issues and must not make the overall result `FAIL`.
-- `BLOCKED`: no relevant behavior could be verified. Say "Not verified" rather than claiming either a
-  failure or that the behavior is OK.
+- `PASS`: "No issues found in tested cases". Claim a full pass only with complete applicable coverage.
+- `FAIL`: "Issues found". Require an evidenced violation or confirmed failed check. A known cause
+  is unnecessary. Keep suspicions as leads.
+- `BLOCKED`: "Not verified". No relevant behavior could be verified.
 
-Keep per-case `PASS`, `FAIL`, and `BLOCKED` verdicts. An incomplete case remains `BLOCKED`, even when
-the run found no issues in other cases. A failed invariant makes that case `FAIL` even if later steps
-could not run. Partial observations can be reported as OK only for the specific checks actually verified.
-Suspicions without enough evidence remain investigation leads, not confirmed issues. A known root cause
-is not required to report an evidenced failure.
+Score each case too. Missing prerequisites, unmet gates, unavailable variations, elapsed budgets
+or unexecuted actions alone block affected cases without failing the run. Record exact recovery
+attempts. A failed invariant remains `FAIL` even if later steps could not run. Describe partial
+success only for checks verified.
 
-Include a Markdown summary table in both the ledger and the final response, with these columns:
+Include this Markdown table in both places:
 
 | Scope | Tested behavior | Issues found | All cases complete |
 | --- | --- | --- | --- |
@@ -364,18 +342,15 @@ Include a Markdown summary table in both the ledger and the final response, with
 | Example: action checks | Has issues | 1 confirmed queue-order issue | Yes, 17/17 complete |
 | Example: streaming | Not verified | Unknown, no checks verified | No, editor access unavailable |
 
-Use actual scopes and counts, not these example values. "All cases complete" means every required
-applicable case reached its preconditions and received a verified verdict; a completed failing case
-still counts as complete. List omitted optional variations separately. Never count a dispatch, a
-canonical-only outcome, or an unrelated automated check as completion of a required visual case.
+Replace examples with actual scopes and counts. Completion requires preconditions and a verified
+verdict for every required applicable case, including completed failures. Separate optional omissions.
+Dispatch, canonical-only results or unrelated automated checks cannot complete a visual case.
 
-For each issue, include severity, affected behavior, expected versus observed result, evidence or minimal
-reproduction, and a concrete recommendation for what needs fixing and how to verify the fix. Identify
-product/backend issues, test-controller problems, automated-check failures, and cleanup issues separately;
-do not label a run-infrastructure issue as a Varro regression. If the cause is unknown, recommend the next
-diagnostic or regression test instead of inventing a fix. Recommendations for blocked coverage belong
-under follow-up verification, not product fixes. When no issues were found, say that no product fixes are
-indicated by the tested cases and note any remaining verification. Link the detailed ledger.
+Separate product/backend, controller, automated-check and cleanup issues. For each give severity,
+affected behavior, expected and observed results, evidence or minimal reproduction, recommended
+fix and verification. If cause is unknown recommend a diagnostic or regression test. If no issues
+were found, state that tested cases indicate no product fixes. List coverage follow-ups separately
+and link the detailed ledger.
 
 ## Clean up each run on every machine
 
@@ -387,27 +362,28 @@ the replay workspace on disk.
    directories and any newly created checkout, staging path or transfer ID. Give each attempt its
    own directory. Save `launch-intent.json`, `launch.json` and `run.json` as launches complete.
    Collect the same inventory from helpers before they finish.
-2. Follow the [live cleanup contract](ai-fuzzy-verification.md#temporary-session-cleanup) for
-   disposable sessions and verify fixture rollback. Check the **recorded** editor, server, watcher
-   and dev-server identities and confirm exit and debugger shutdown. Stop only verified owned
-   processes. If an owner is ambiguous or still running, preserve its files and report the blocker.
-3. Save the ledger and requested deliverables locally. Retain the minimal evidence needed for review:
+2. Save the draft ledger and requested deliverables locally. Retain the minimal evidence needed for review:
    the input or seed, failing and fixed boundaries, measurements, verdicts, and cleanup receipts.
    Verify the local copies before deleting worker copies. Keep paths in the ledger accurate. References
    to removed raw output are historical, not links to available evidence.
+3. Once writers are idle, verify [fixture rollback](ai-fuzzy-verification.md#repository-fixture-safety),
+   then [delete temporary sessions](ai-fuzzy-verification.md#temporary-session-cleanup) before
+   closing the last live host. Stop only verified run-owned editors, servers, watchers and dev
+   servers. Confirm exit and debugger shutdown. Preserve files for ambiguous or surviving owners
+   and report the blocker.
 4. For each launch, match the profile's own `launch.json` against the saved launch metadata, including
    PID, birth identity, workspace and debug port. Check `hostCleanup.hostExited` and
    `hostCleanup.debugEndpointStopped` for replay. Remove the recorded temporary `profileRoot`
    (`vfz-…`) and, **only for read-only replay**, its generated `workspace` (`vstream-…`). Verify
    both are real directories immediately under that machine's temp root, not symlinks or junctions.
    Live launches often point `workspace` at `../opencode`: never delete that checkout.
-5. Remove this run's isolated databases and settings, sandbox profiles, Playwright output, bulky
+5. Remove this run's isolated databases, credential copies and settings, sandbox profiles, Playwright output, bulky
    traces, frame dumps, extracted packages, duplicate builds and scratch trees. Remove temporary
    worker checkouts only after verifying their recorded roots and contents. Release owned forwards,
    grants and staged transfers; delete only run-created, unshared artifacts. Do not remove shared
    caches, existing fixtures, production data, user files, or another run's evidence.
 6. Recheck every recorded path, process and endpoint on its original machine. Check the fixture
-   against its baseline again. Report removed counts, deliberately retained evidence and exact
+   against its baseline again. Finalize the ledger with removed counts, deliberately retained evidence and exact
    remaining paths or IDs with reasons, including on unreachable workers. A successful cleanup
    command alone is not verification.
 
@@ -424,6 +400,7 @@ npm run artifacts:prune
 ```
 
 This is a dry run. It keeps the newest 10 directories in each location and anything changed in the last
-24 hours, and it never selects the directory named by `VARRO_AI_DATA_DIR`. Add `--apply` to delete, and
-`--keep <n>` or `--min-age-hours <n>` to adjust. It does not touch `artifacts/ai-fuzzy/` ledgers,
+24 hours, and protects the directory named by `VARRO_AI_DATA_DIR`. Pruning is separate maintenance.
+Review ownership and protect active or shared fixtures before using `npm run artifacts:prune -- --apply`.
+Use `--keep <n>` or `--min-age-hours <n>` to adjust. It does not touch `artifacts/ai-fuzzy/` ledgers,
 `opencode-adapters/verified.json`, or any `tmp/` fixture.

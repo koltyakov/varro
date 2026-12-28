@@ -1,43 +1,87 @@
-# Agent Notes for Varro
+# Agent notes for Varro
 
-- Package manager: `npm`; install with `npm install`; use Node 22.22.2+ or 24.15+.
-- Build: `npm run build` (`build:extension` + `build:webview`).
-- Dev/watch: `npm run dev`; preview only: `npm run preview:webview`.
-- Lint fix: `npm run lint`; lint check: `npm run lint:check`; format: `npm run fmt`.
-- Standard typecheck: `npm run typecheck` (all TypeScript source, test, E2E, and tooling files).
-- TypeScript suggestion check: `npm run typecheck:suggestions` (fails on editor suggestion diagnostics that `tsc` does not report).
-- Unit tests: `npm run test`; coverage: `npm run test:coverage`.
-- Run one Vitest file: `npm run test -- src/webview/components/ChatInput.test.ts`.
-- Run one Vitest case: `npm run test -- src/webview/components/ChatInput.test.ts -t "runs a typed slash command with args on Enter"`.
-- E2E tests: `npm run test:e2e`; run one Playwright spec: `npm run test:e2e -- e2e/tests/layout.spec.ts`.
-- Main code areas: `src/extension`, `src/webview`, and `src/shared`.
-- OpenCode sources are expected in the sibling checkout at `../opencode`, relative to the Varro root.
-- TypeScript is `strict`; prefer explicit types at module boundaries and shared protocol shapes.
-- Avoid `any`; prefer `unknown` in `catch` blocks and narrow before use.
-- Imports: builtins/external first, then local relative imports; keep `import type` separate where practical.
-- Use relative imports; do not introduce new path aliases.
-- Formatting follows existing `oxfmt`: 2-space indent, semicolons, single quotes, trailing commas in multiline literals.
-- Do not use em dashes in prose; use a hyphen (`-`) instead.
-- Naming: `PascalCase` for components/classes/types, `camelCase` for functions/vars, `UPPER_SNAKE_CASE` or `static readonly` for constants.
-- Keep changes minimal and local; extract helpers only when reuse or readability clearly improves.
-- If an extraction has one consumer, treat it as a file split: keep it private or use a class/object directly instead of adding a public factory API.
-- Unit tests live beside source as `*.test.ts` or `*.test.tsx`; e2e specs live in `e2e/tests/*.spec.ts`.
-- Error handling: throw informative `Error`s, preserve actionable messages, and silently ignore only intentional best-effort cleanup/parsing fallbacks.
-- In Solid code, follow existing signal/memo/effect patterns and signal accessors like `value()`, not React-style state APIs.
-- Before changing message-list virtualization, pagination, sticky navigation, row measurement, attachments, or inline editing, read `docs/message-list-virtualization.md` and preserve its identity, height, visible-anchor, and scroll-ownership invariants.
-- For AI verification, start with `docs/ai-test-workflow.md`. Own setup and bounded recovery, use retained playback for rendering reproduction, continue independent scenarios after a missed precondition, and record additional AI-directed investigations. Ask the user only for prerequisites that actually require their decision.
-- Never wait silently on AI test work. Run every step longer than two minutes through `scripts/ai-run.mjs` with timeouts and a run budget, check it with foreground `watch` calls, and tell the user what changed after each one. Do not write `until`/`while` sleep loops, `spawnSync` chains without timeouts, or waits that check one machine after another. See [the supervisor](docs/ai-test-workflow.md#run-long-work-through-the-supervisor).
-- Finish every AI, fuzzy, streaming, and parity run with [per-machine cleanup](docs/ai-test-workflow.md#clean-up-each-run-on-every-machine), including failed and interrupted attempts. Remove verified run-owned profiles, replay workspaces, scratch checkouts, transfers, and bulk test output after collecting evidence. Verify and report leftovers on each machine. Never sweep by filename pattern or age.
-- When the user asks to "Run AI tests" or "Run fuzzy tests" (case-insensitive), follow `docs/ai-fuzzy-verification.md`. Unless the user narrows the scope, run its automated preflight and standard real-editor scenarios, use GPT-6 Luna Fast or GPT-6 Sol through the OpenAI subscription as specified, run realistic edit/tool streams only in the clean sibling `../opencode` checkout and roll back every run-created change, save the run ledger under `artifacts/ai-fuzzy/`, and report blocked visual checks rather than treating browser or host-only tests as substitutes.
-- AI parity and regression runs must include `docs/ai-action-matrix.md`: test sends, queueing, pause/edit/resume/remove, steering, inline edits, tools, actual subagents, root/child permissions, questions, cancellation, and view ownership recovery. Report action-by-backend results; streaming-only coverage is incomplete.
-- AI test reports must follow `docs/ai-test-workflow.md#results-and-recommendations`: incomplete coverage alone is not a failure. State whether tested behavior is OK, has evidenced issues, or was not verified; include a Markdown table with `Issues found` and `All cases complete`, and recommended fixes or diagnostics for each issue.
-- When the user asks to "Run streaming tests" (case-insensitive), follow `docs/ai-streaming-verification.md`. This separate AI-test suite selects existing OpenCode history read-only and replays it in an isolated VS Code host with short gaps preserved and long waits capped. Review selection coverage, attach AI watchers before starting playback, save evidence under `artifacts/ai-streaming/`, and never treat scheduler/canonical checks alone as a visual or performance pass. Never execute recorded tools or mutate source sessions.
-- Tests must never change existing production sessions, including timestamps, permissions, titles, or messages, unless the user explicitly requests that specific change. A test request is not authorization to migrate or repair production data. Live AI tests require a verified separate database under `artifacts/ai-test-data/`; never fall back to the normal server, reuse a production editor, or bypass isolation checks. Historical session reads remain read-only; test imported copies instead.
-- Before changing permission modes or rules, auto-approval, permission events or snapshots, prompt grouping, attention state, or child-session approvals, read `docs/permission-lifecycle.md` and preserve its pending-request visibility and server-acknowledgement invariants.
-- Before changing startup, health probes, connection authorization, credential restoration, or startup loaders, read `docs/windows-startup.md`. Preserve Windows process/account safety checks, bounded generation-aware health recovery, the essential/background readiness split, and the verified private-lease credential fast path.
-- Before performance work, or changes to running animations, memo equality, webview message payloads, code splitting, or CSS build targets, read `docs/performance.md`. Decide with work counts and same-input baseline comparisons, not headless timings alone.
-- UI design: never use a decorative accent rail on only one edge of a component, such as a thick left border or inset edge shadow. Use full-perimeter borders, backgrounds, or shadows instead; structural dividers between internal sections are allowed.
-- Post-change actions: after code changes, run `npm run lint` and `npm run fmt`, then run the narrowest relevant tests, `npm run typecheck` when types changed, and `npm run typecheck:suggestions`. Do not stop after implementation without reporting each command and its result.
-- Repo-local Cursor/Copilot rules: none found in `.cursor/rules/`, `.cursorrules`, or `.github/copilot-instructions.md`.
-- OpenCode version bumps: follow `docs/opencode-version-bumps.md`.
-- Record a demo: follow `scripts/demo/README.md`.
+Use npm (`npm install`) with Node 22.22.2+ on 22.x or Node 24.15.0+. Source lives in
+`src/extension`, `src/webview`, and `src/shared`. Expect OpenCode at `../opencode`.
+
+## Commands
+
+After code changes, run `npm run lint` (fix), `npm run fmt`, the narrowest relevant
+tests, `npm run typecheck` if types changed, then `npm run typecheck:suggestions`.
+Report every command and result. Typecheck covers TS source, tests, E2E and tooling;
+the suggestion check catches editor diagnostics `tsc` misses.
+
+- Build extension and webview: `npm run build` (`build:extension` + `build:webview`).
+- Watch: `npm run dev`. Preview only: `npm run preview:webview`. Check lint: `npm run lint:check`.
+- Unit: `npm run test`. Coverage: `npm run test:coverage`. E2E: `npm run test:e2e`.
+
+```sh
+npm run test -- src/webview/components/ChatInput.test.ts
+npm run test -- src/webview/components/ChatInput.test.ts -t "runs a typed slash command with args on Enter"
+npm run test:e2e -- e2e/tests/layout.spec.ts
+```
+
+## Before changing these areas
+
+Read the relevant guides first and preserve their invariants:
+
+- [Message list](docs/message-list-virtualization.md): virtualization, pagination, sticky navigation,
+  measurement, attachments or inline editing. Preserve identity, height, visible anchors and scroll ownership.
+- [Permissions](docs/permission-lifecycle.md): modes, rules, automation, events, snapshots, grouping,
+  attention or child approvals. Preserve pending visibility and server acknowledgement.
+- [Startup](docs/windows-startup.md): probes, authorization, credentials or loaders. Preserve Windows
+  process/account checks, bounded generation-aware recovery, essential vs background readiness and
+  the verified private-lease credential fast path.
+- [Performance](docs/performance.md): optimization, running animations, memo equality, webview
+  payloads, code splitting or CSS targets. Compare work counts against a same-input baseline.
+  Headless timings alone cannot establish an improvement.
+- Follow [OpenCode version bumps](docs/opencode-version-bumps.md) and [demo recording](scripts/demo/README.md)
+  for those tasks.
+
+## Code and UI
+
+- Keep changes local. Extract only for clear reuse or readability. Keep single-consumer splits
+  private or use a class/object directly; avoid a public factory for one caller.
+- Strict TypeScript. Prefer explicit boundary/protocol types, avoid `any`, narrow `unknown` in catches.
+  Throw informative `Error`s, preserve actionable messages and only silence intentional best-effort
+  cleanup or parsing fallbacks.
+- Builtins/external imports first, then relative imports. No new aliases. Separate `import type` where practical.
+- Follow `oxfmt`: two spaces, semicolons, single quotes, multiline trailing commas. Use hyphens
+  instead of em dashes in prose.
+- `PascalCase` components/classes/types, `camelCase` functions/variables, `UPPER_SNAKE_CASE` or
+  `static readonly` constants. Colocate `*.test.ts`/`*.test.tsx`; use `e2e/tests/*.spec.ts` for E2E.
+- Follow Solid signal/memo/effect patterns and call accessors (`value()`). Avoid React state APIs.
+- Never decorate just one edge with an accent rail, thick border or inset shadow. Use full borders,
+  backgrounds or shadows. Structural dividers between internal sections are fine.
+- No repo-local Cursor/Copilot rules found in `.cursor/rules/`, `.cursorrules` or `.github/copilot-instructions.md`.
+
+## AI verification
+
+Start with [scope and workflow](docs/ai-test-workflow.md#choose-the-suite). Own setup and bounded
+recovery. Ask only for decisions the user must make. Continue independent cases after a missed
+precondition. Reproduce rendering with retained playback and record additional investigations.
+
+- Never change production sessions, including timestamps, permissions, titles or messages, without
+  an explicit request for that change. Tests never authorize migration or repair. Read history
+  read-only and test copies. Live tests require a verified separate database under
+  `artifacts/ai-test-data/`. Never bypass isolation or use the normal server or editor for live tests.
+- "Run AI tests" and "Run fuzzy tests" (case-insensitive): [fuzzy guide](docs/ai-fuzzy-verification.md).
+  Unless narrowed, run preflight, real-editor scenarios, diff checks and the
+  [action matrix](docs/ai-action-matrix.md). Follow the guide's OpenAI subscription and model rules.
+  Run realistic tools/edits only in clean `../opencode` and verify rollback. Save the ledger under
+  `artifacts/ai-fuzzy/`. Parity and live regression runs require results by action and backend:
+  sends, queueing, pause/edit/resume/remove, steering, inline editing, tools, actual subagents,
+  root/child permissions, questions, cancellation and view ownership recovery.
+- "Run streaming tests" (case-insensitive): [isolated replay](docs/ai-streaming-verification.md).
+  Review selection, preserve short gaps, cap long waits and attach AI watchers before playback.
+  Never run recorded tools or mutate sources. Save evidence under `artifacts/ai-streaming/`.
+  Browser, host, scheduler or canonical checks alone cannot pass editor visual or performance cases.
+- [Supervise](docs/ai-test-workflow.md#run-long-work-through-the-supervisor) every AI step that can
+  exceed two minutes with `scripts/ai-run.mjs`, timeouts and a run budget. Use foreground `watch`
+  and update the user after each call. Bound direct interactions and report between scenarios.
+  No sleep loops, unbounded `spawnSync` chains or serial machine waits.
+- [Clean up and verify each machine](docs/ai-test-workflow.md#clean-up-each-run-on-every-machine),
+  even on failure or interruption. Remove only verified run-owned output after collecting evidence.
+  Never sweep by age or pattern. Report leftovers.
+- [Report](docs/ai-test-workflow.md#results-and-recommendations) tested behavior, `Issues found`
+  and `All cases complete` in a Markdown table. Recommend fixes or diagnostics for issues.
+  Incomplete coverage alone is never a failure.

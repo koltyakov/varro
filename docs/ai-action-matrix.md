@@ -1,8 +1,8 @@
 # AI action coverage matrix
 
-Use this matrix for AI parity and regression runs. Rendering a stream is one part of
-the run. Complete coverage must exercise the actions that create, change, interrupt,
-and resume work through the real VS Code UI. Findings and coverage are separate.
+Use this matrix for default AI/fuzzy runs, AI parity and live regressions.
+See [suite scope](ai-test-workflow.md#choose-the-suite). Streaming-only replay cannot exercise
+these live actions. Drive them through the real VS Code UI.
 
 Follow [AI fuzzy verification](ai-fuzzy-verification.md) for database isolation,
 native input, model selection, fixture safety, evidence capture, and cleanup. Follow
@@ -42,13 +42,13 @@ full Cartesian product. Record the exact combinations tested and any omitted one
 | ACT-08 | Ask the model to launch a real subagent; inspect child progress; navigate child and parent | Recorded ancestry, exact child model, separate routes, visible completion, and no cross-session content leakage |
 | ACT-09 | Trigger a child permission and answer it from the parent conversation | Pending request retains its child session ID; parent fallback remains actionable; acknowledgement resumes the correct child |
 | ACT-10 | Default mode: Once, Reject, and session-scoped Always; reopen while pending | No early prompt removal; rejected action does not execute; each approval has its intended scope; reopened pending request remains actionable |
-| ACT-11 | Switch Default, Auto, and Full access; resolve an already-pending request through a mode change | Confirmed mode and rules agree; Auto remains ask-based; no stale automatic owner or orphaned request |
+| ACT-11 | Switch Default, Auto, and Full access; resolve an eligible pending request through a mode change | Confirmed mode and rules agree; Auto remains ask-based; required user decisions stay manual; no stale automatic owner or orphaned request |
 | ACT-12 | Answer and skip a real question | Correct answer or rejection reaches the server once; continuation remains usable; no stale prompt returns |
 | ACT-13 | Stop active work and send a new turn | Server acknowledges cancellation, busy state clears, and the next marked turn completes normally |
 | ACT-14 | Switch sessions, hide/reveal or close an editor while work or a queue is active | Exact queue item IDs and ownership survive handoff; unsent composer input stays shared across sessions; messages from another session never appear in the transcript |
 | ACT-15 | Reload during streaming and while a permission or queue is pending | Recreated view binds by stable viewId; history, pending requests, and queued work recover without duplicates |
 | ACT-16 | Change agent/model in idle and busy states where supported | Selection is visibly confirmed; the next admitted request uses the intended configuration; unsupported transitions are explicit |
-| ACT-17 | Fork, undo/redo, rename, and archive a disposable session where supported | Correct branch and history are retained; route/title/list state agrees with the server; capability differences are recorded |
+| ACT-17 | Fork, undo/redo, rename and archive a disposable session where supported. Preserve the `VFZ <seed>` prefix on run roots. | Correct branch and history remain; route/title/list agree with server; record capability differences and verify cleanup by ID, including archived sessions |
 
 Queue editing means changing and saving the text, not merely opening an edit box.
 Include rapid consecutive enqueues: delayed persistence snapshots must acknowledge the latest local
@@ -94,12 +94,8 @@ model, including stale permission snapshots, late judge replies, and duplicate
 events. Report those separately from live editor results. Do not inject failures
 or synthetic state into the live editor to claim a real-backend pass.
 
-Follow the [results and recommendations contract](ai-test-workflow.md#results-and-recommendations).
-The overall action-matrix result is `FAIL` when evidenced issues were found, `PASS`
-when exercised checks found none, or `BLOCKED` when no relevant behavior was verified.
-Incomplete rows do not make the overall result a failure or become passes. Include
-the required Markdown findings/coverage table for each backend in the ledger and
-final response, with recommended fixes or diagnostics for each issue.
+Apply [results and recommendations](ai-test-workflow.md#results-and-recommendations)
+per backend in both the ledger and final response. Include the summary table and row results.
 
 Coverage is complete only when every required applicable row has a verified verdict
 on every requested backend. A capability unavailable by design needs a verified UI

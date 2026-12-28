@@ -1,201 +1,168 @@
-# Performance Principles
+# Performance principles
 
-Varro spends CPU in four places: the extension host, the VS Code workbench renderer, the webview
-renderer, and the GPU process. A change that saves work in one can move it to another. These
-principles come from measured investigations; keep the correctness invariants in
-[message-list virtualization](message-list-virtualization.md),
-[permission lifecycle](permission-lifecycle.md), and [Windows startup](windows-startup.md) ahead of
-any saving described here.
+Check where CPU work moves across the extension host, VS Code workbench renderer, webview
+renderer and GPU. Preserve [message-list virtualization](message-list-virtualization.md),
+[permission lifecycle](permission-lifecycle.md) and [Windows startup](windows-startup.md)
+before accepting a saving.
 
 ## Measure before changing
 
-- Decide with work counts: style recalculations, layouts, mutation records, observer notifications,
-  allocations, and bytes. Headless timings describe their fixture, not the editor.
-- Compare against the baseline build on the same input: the same harness scenario or the same
-  retained capture. For real-editor comparisons, build `HEAD` in a separate `git worktree` with a
-  `node_modules` symlink and run the same driver from it. Never stash, reset, or rebuild over the
-  user's working tree to get a baseline.
-- Time a production-mode harness build (`vite build --mode e2e` with `e2e/harness/index.html` as input)
-  and attribute CPU profiles with an unminified build. The dev server is not representative: it skips
-  minification, including the CSS minifier.
-- `vite.config.mts` turns Solid's Performance panel tracks off in `e2e` mode. They record every
-  recomputation, and during tool streams they cost more than the app's own updates. On Windows one
-  held-drag test fell behind its 250 ms event timer and needed 83 s for 30 frames. Use
-  `npm run preview:webview` when you want the tracks.
-- In the real editor, launch `node scripts/ai-streaming.mjs run --observer off`, pause at a checkpoint, and run
-  `scripts/ai-performance.mjs`. It reports frame-target counters and per-process CPU.
-- Confirm findings in a realistic state. Deltas appended to a completed message in an idle session
-  produced trailing-summary churn that a busy stream (`multi-agent-large-streaming`) never shows.
-- A frame gap with no Long Tasks API entry does not rule out webview main-thread work. A retained
-  post-release trace caught a 97.2 ms V8 major GC that the API missed, while the workbench kept
-  rendering. Pair callback-entry age with renderer tasks, GC, compositor frame delivery, and
-  trace-clock markers before attributing a gap to the host or application. CDP responses outside
-  the gap do not establish responsiveness inside it.
-- Label frame gaps against actual native press/release timestamps, not a phase name that remains
-  active during later playback. A post-release streaming pause is not a held-drag stall.
-- Observer gaps record `heartbeats`, `server/event` `messages`, and `maxHeartbeatSpacingMs` from a
-  50 ms timer running between observer start and stop. Spacing near 50 ms bounds any main-thread
-  block inside that gap to about that length; it does not name the cause. Counts alone can hide a
-  block followed by catch-up, and large spacing can also mean timer throttling. Blocks shorter than
-  the timer interval stay invisible. This timer changes the instrumentation, so compare runs only
-  with the same observer version, and use `--observer off` for work counts.
-- Check `lifecycle` for a hidden interval: `hiddenFrames` cannot show one, because rAF rarely runs
-  while hidden. `focused` is not reliable window-focus evidence in a CDP-driven host, where two
-  stacked hosts both reported focus. Live captures share the observer's frame clock, offset by the
-  controller round trips between starting the capture and the observer.
-- The webview cannot see every hide. In VS Code 1.145, hiding the webview overlay stopped its rAF for
-  the hide plus about 4 to 22 ms, while `visibilityState` stayed `visible`, timers and messages kept
-  running, there were no long tasks, and workbench rAF continued. Probe the workbench's frames and the
-  overlay's style before attributing such a gap to rendering below the workbench.
-- Chromium's Viz can withhold BeginFrames for up to one second from a client with more than three
-  undrawn frames or ten unacknowledged BeginFrames. To test that for a gap near 1,000 ms, record a
-  browser-level trace with the `viz` category and read the `reason` of `SendBeginFrameDecision`.
-- Chromium commits DOM changes on the same main frames that run rAF, so a timer around the streaming
-  delta flush is not expected to paint any sooner, and it would add work while a hidden view could
-  otherwise stay idle. Do not add one without painted-frame evidence that it helps.
+- Count style recalculations, affected elements, layouts, mutations, observer notifications,
+  allocations and bytes. Compare the same scenario or capture against baseline. Headless
+  timings apply only to that fixture.
+- For editor comparisons build `HEAD` in a separate `git worktree` with a `node_modules`
+  symlink. Run the same driver. Never stash, reset or rebuild over the user's tree for a baseline.
+- Time a production harness build. In a scratch build override `build.rolldownOptions.input`
+  with `e2e/harness/index.html` before `vite build --mode e2e`. Mode alone leaves
+  `src/webview/index.tsx` as the entry. Attribute profiles with an unminified build. The dev
+  server skips minification, including CSS.
+- `vite.config.mts` disables Solid Performance tracks in `e2e` mode. Recording every recomputation
+  can cost more than the app updates: one Windows drag took 83 s for 30 frames and missed its
+  250 ms timer. Use `npm run preview:webview` to see tracks.
+- For editor CPU follow [performance captures](ai-streaming-verification.md#performance-captures).
+  Launch replay with `--observer off`, then run `scripts/ai-performance.mjs` while the host is
+  armed or running. Use checkpoints for repeatable states, settled history for idle and
+  uninterrupted playback for cadence. Report target
+  counters and available process CPU separately.
+- Reproduce the right state. Appending deltas to a completed idle message created trailing-summary
+  churn absent from the busy `multi-agent-large-streaming` fixture.
+
+### Diagnose a frame gap
+
+1. Use native press/release timestamps. A phase label can outlive a held drag. Pair callback-entry
+   age with renderer tasks, GC, compositor delivery and trace-clock markers. CDP responses outside
+   the gap prove nothing inside it. The Long Tasks API missed a 97.2 ms post-release V8 major GC
+   while the workbench kept rendering.
+2. Inspect observer `heartbeats`, `server/event` `messages` and `maxHeartbeatSpacingMs`. Near
+   50 ms spacing bounds main-thread stalls to roughly the timer interval without identifying
+   the cause. Shorter blocks remain invisible. Counts can hide catch-up and throttling can
+   widen spacing. Compare the same observer
+   version and disable it for work counts.
+3. Read `lifecycle` for hidden intervals. rAF rarely runs hidden, so `hiddenFrames` can miss them.
+   Stacked CDP hosts can both report `focused`. Live captures use the observer frame clock, offset
+   by controller round trips between starts.
+4. Check workbench frames and overlay styles too. In VS Code 1.145, hiding the overlay stopped
+   webview rAF for the hide plus 4-22 ms despite `visibilityState` staying `visible`, ongoing
+   timers, messages and workbench rAF, and no long tasks.
+5. For gaps near 1,000 ms, trace browser `viz` and read `SendBeginFrameDecision.reason`.
+   Chromium can withhold BeginFrames for a second after more than three undrawn frames or ten
+   unacknowledged BeginFrames.
+
+Chromium commits DOM changes on the main frames running rAF. Don't add a streaming flush timer
+without painted-frame evidence of earlier display. It adds work even when a hidden view could idle.
 
 ## Animations and idle cost
 
-- Any running main-thread CSS animation makes Chromium run style, prepaint, layerize, and commit on
-  every frame, even with `steps()`. Steps reduce paints, not frames.
-- Infinite indicators must animate only `transform` or `opacity`, or advance discrete steps through
-  `src/webview/lib/stepped-animation-clock.ts`. The clock publishes root attributes that static CSS
-  rules map to frames; the CSS animation remains the fallback. Update the clock's selector and the
-  CSS step rules together.
-- Do not loop `background-position`, `content`, `width`, `height`, or `mask-position` forever. While a
-  session is busy, `document.getAnimations()` filtered to running animations should list only
-  compositor-friendly animations and intentional smooth exceptions.
+Main-thread CSS animations trigger style, prepaint, layerization and commit every frame.
+`steps()` reduces paints only. Infinite indicators must use `transform`, `opacity` or discrete
+updates from `src/webview/lib/stepped-animation-clock.ts`. Keep clock selectors, root attributes
+and static CSS step rules aligned. Retain CSS animation fallback.
+
+Never loop `background-position`, `content`, `width`, `height` or `mask-position` indefinitely.
+During busy work, filter `document.getAnimations()` to running animations. Expect only
+compositor-friendly animations and intentional smooth exceptions.
 
 ## Solid reactivity
 
-- A memo that returns a fresh object, `Set`, or `Map` on every recompute notifies every observer even
-  when the contents are equal. When inputs churn with scroll, measurement, or streaming text, add
-  `equals` (`sameKeys`, `sameValues`, and `sameEntries` live in
-  `src/webview/components/message-list/history-segments.ts`) or return stable references.
-- Row props derived from global maps fan out to every mounted row. Prefer per-ID lookups behind memos
-  with structural equality.
-- Full-record scans use `src/webview/lib/record-snapshots.ts`: keyed per-record memos track nested
-  changes and preserve unchanged snapshot references, while 128-record chunks bound aggregation
-  dependencies. Keep these immutable views in derivations only. Canonical message and part objects
-  still own rows, scroll anchors, editing, and mutations. Restrict snapshots to the same frozen,
-  recent, and trailing ranges so tail updates do not rederive settled history.
-  `createMessageSnapshots` also shares one prompt parse per snapshot across those scans. Use it for
-  message entries, and never edit a snapshot's parts in place: the cached parse would go stale.
-  Within the trailing turn, only completed steps use snapshot scan views. Unfinished steps retain
-  canonical objects and fine-grained fields for presentation and measurement. Stream probes must
-  track their range and lookup accessors before an untracked traversal; a structural version alone
-  does not invalidate a result cached before a derived snapshot settles. Keep the first-send and
-  following-text regressions in `scroll-short-transcript.spec.ts` and `scroll-tool-grouping.spec.ts`.
-- Keep expensive derivations, such as regular expressions over prompt text, in their own memo. A
-  compiled element's render effect reruns all of its bindings together.
-- `class={...}` bindings write the attribute on every notification, even when the string is unchanged.
-  A `MutationObserver` that counts same-value class writes exposes excess reruns.
-- To find fan-out, instrument Solid's `writeSignal` in a scratch copy of an unminified build and log
-  writes that reach many observers. Do not edit `node_modules` or sources for diagnosis.
-- Solid's `HUGE_FAN_IN` diagnostic reports one computation tracking at least 2,000 sources, not
-  2,000 messages or reruns. A passing work-count assertion does not establish that those subscriptions
-  are necessary. Do not suppress it globally or across a test file. Use
-  `src/test/expected-solid-diagnostics.ts` only inside a test that deliberately creates an extreme
-  condition, with an explicit list of expected computation names and a comment explaining why.
-  Restore output after fixture setup if subsequent interactions must remain bounded. Ordinary
-  pagination, the 60-row scroll case, and unknown computation names retain their warnings.
+- Fresh objects, sets and maps notify observers even with equal contents. For scroll, measurement
+  and streaming use stable references or `equals` with `sameKeys`, `sameValues` or `sameEntries`
+  in `src/webview/components/message-list/history-segments.ts`. Prefer per-ID memos with structural
+  equality over global-map props that rerun every mounted row.
+- For full scans use `src/webview/lib/record-snapshots.ts`. Keyed per-record memos track nested
+  changes and preserve references; 128-record chunks bound dependencies. Use immutable views for
+  derivations only. Canonical objects own rows, anchors, editing and mutations. Respect frozen,
+  recent and trailing ranges so tail updates leave settled history alone.
+- Use `createMessageSnapshots` for messages. It shares one prompt parse per snapshot. Never edit
+  a snapshot's parts in place: the cached parse would go stale. In the trailing turn only completed
+  steps use scan views. Present and measure unfinished steps through canonical fine-grained fields. Track range and
+  lookup accessors before untracked stream traversals. A structural version can miss a later
+  derived update. Keep first-send and following-text regressions in `scroll-short-transcript.spec.ts`
+  and `scroll-tool-grouping.spec.ts`.
+- Memoize expensive work such as prompt regexes separately. A compiled element reruns bindings
+  together and `class={...}` writes even unchanged values. Count same-value writes with
+  `MutationObserver`. For fan-out, instrument `writeSignal` in a scratch unminified build only.
+  Never edit sources or `node_modules` for diagnosis.
+- `HUGE_FAN_IN` means one computation tracks at least 2,000 sources. Passing work counts don't
+  justify those subscriptions. Never suppress globally or file-wide. Use
+  `src/test/expected-solid-diagnostics.ts` only in deliberately extreme tests, with explicit
+  computation names and a reason. Restore output after setup when interactions must stay bounded.
+  Keep warnings for ordinary pagination, the 60-row scroll case and unknown names.
 
 ## Layout and scrolling
 
-- Budget one layout per frame. A forced read such as `scrollHeight` or `getBoundingClientRect()` is
-  acceptable when it is the frame's only layout; avoid write, read, write sequences that add another.
-- Do not measure every mounted row on each scroll or measurement notification. Coalesce geometry scans
-  into one frame pass, following the sticky-prompt rules.
-- A touch pan needs only to detect a completely empty viewport while the track height is held.
-  Check in-flow boxes from the tail and stop once one reaches below the viewport top. Thumb mapping
-  and release still need the exact content height. Keep the mixed-background repaint workaround
-  for desktop scrollbars off coarse pointers: Android also identifies itself as Linux.
-- The transparent local background used for that workaround needs only one non-repeating pixel.
-  A repeating gradient over a 35,866 px track cost up to 499 ms per raster tile in Ubuntu VS Code
-  during a held drag. Check `RasterTask` on renderer workers as well as main-thread layout counts.
-  Verify the result with both native paint fixtures so faster raster does not conceal blank frames.
-- On a 615-message history with 1,503 tool calls, wait for offscreen placeholders to hydrate
-  before comparing repeated swipes. In the production Chromium harness at 448 x 998, one trip
-  down and back took 23,887 rectangle reads and 136 row mounts on the app's `931c3fd4` pin,
-  versus 9,624 reads and 48 mounts after the touch fixes. Collapsed automatic notices accounted
-  for 60 of 91 mounted rows at the peak. Omit them only when their activity group owns the
-  content elsewhere. See `scroll-touch.spec.ts` and `message-list-virtualization.perf.test.ts`.
-- For Android histories with at least 50 collapsed rows, apply the one-pixel paint layer before
-  touchstart and through momentum, except during streaming follow. A fling can outrun painting
-  even when the DOM covers the viewport. Check captured pixels as well as row bounds. Switching
-  the layer on at touchstart, touchmove or release missed blank frames on the first fling.
+- Budget one layout per frame. A forced `scrollHeight` or `getBoundingClientRect()` read can
+  consume it. Avoid extra write/read/write cycles. Coalesce sticky geometry into one pass;
+  never measure every mounted row on each scroll or notification.
+- During touch pan with held track height, detect an empty viewport by scanning in-flow boxes
+  from the tail until one reaches below viewport top. Thumb mapping and release need exact
+  content height. Exclude coarse pointers from the desktop mixed-background workaround.
+  Android also reports Linux.
+- Use one non-repeating transparent local pixel. A repeating gradient over a 35,866 px track
+  cost up to 499 ms per tile during an Ubuntu VS Code drag. Check worker `RasterTask` and main
+  layout counts. Verify both [native paint fixtures](native-paint-regressions.md) for blank frames.
+- Let offscreen placeholders hydrate before comparing repeated swipes. In the production Chromium
+  harness at 448 x 998 with 615 messages and 1,503 tools, a round trip fell from 23,887 rectangle
+  reads and 136 mounts at `931c3fd4` to 9,624 and 48. Collapsed automatic notices accounted for
+  60 of 91 peak rows. Omit only where the activity group owns the content elsewhere. See
+  `scroll-touch.spec.ts` and `message-list-virtualization.perf.test.ts`.
+- On Android with at least 50 collapsed rows apply the one-pixel layer **before** touchstart
+  through momentum, except during streaming follow. Starting at touchstart or later missed
+  first-fling blanks. Verify pixels as well as row bounds.
 
 ## CSS
 
-- `build.cssTarget` must match the webview runtime. Older targets make the minifier wrap merged rules
-  in `:is()`, which Chromium cannot index by class and which raises specificity above development
-  builds.
-- Rightmost `:is()` lists and `:has()` on row containers are tested against many elements. For hot
-  rows, prefer classes toggled from state.
-- Verify CSS build changes with a computed-style diff of every harness scenario between builds,
-  including `::before` and `::after`. Screenshots alone miss specificity changes.
-- Measure before adding build workarounds. Tailwind's `color-mix()` fallbacks duplicate some rules,
-  but removing them showed no measurable style-recalculation saving.
-- Keep row-only custom properties out of Markdown descendants. Resetting
-  `--interactive-item-block-correction` at `.rendered-markdown` reduced a retained math remount's
-  rounding style pass from 8,531 elements to 91. The row spacer and outer activity guides still
-  inherit the real correction. Count affected elements, not just style passes: this avoids work
-  within an existing pass without reducing its count.
-- KaTeX's hidden MathML can defer offscreen layout only when VS Code supplies its accessibility
-  signal and screen-reader mode is inactive. `content-visibility: auto` reduces the retained math
-  remount's initial style work from about 8,477 to 6,576 elements and layout from 11,487 to 8,373
-  dirty objects. It also omits offscreen MathML from Chromium's accessibility tree. Always disable
-  it for `vscode-using-screen-reader` and standalone views. Real-editor mode changes must restore
-  every formula's semantics without changing row geometry or scroll position.
+- Match `build.cssTarget` to the webview. Older targets introduce `:is()` wrappers that prevent
+  Chromium class indexing and raise specificity. Prefer state classes over rightmost `:is()`
+  lists and row-container `:has()` in hot paths.
+- Compare computed styles in every harness scenario across CSS builds, including `::before`
+  and `::after`. Screenshots miss specificity changes. Measure before adding workarounds:
+  removing duplicate Tailwind `color-mix()` fallbacks showed no measurable recalculation saving.
+- Reset row-only `--interactive-item-block-correction` at `.rendered-markdown` while preserving
+  inheritance for spacers and outer activity guides. One retained math remount's rounding pass
+  went from 8,531 affected elements to 91 without reducing the pass count.
+- Defer offscreen KaTeX MathML with `content-visibility: auto` only with VS Code's accessibility
+  signal and screen-reader mode inactive. It reduced initial style work from about 8,477 to
+  6,576 elements and dirty layout objects from 11,487 to 8,373 but removes offscreen MathML from
+  Chromium's accessibility tree. Disable for `vscode-using-screen-reader` and standalone views.
+  Verify real-editor mode changes restore every formula without moving rows or scroll position.
 
 ## Webview transport
 
-- VS Code serializes webview messages with a per-value JSON replacer in the extension host, then
-  parses them on the workbench UI thread before cloning them into the webview. Large JSON payloads go
-  as bytes through `encodeLargeApiResponse` in `src/extension/webview-session.ts`. Create them with
-  `TextEncoder`; VS Code serializes Node `Buffer` values as JSON objects.
-- Streaming deltas are already coalesced by `src/extension/server-event-bridge.ts`. Do not add
-  per-event `postMessage` traffic.
+VS Code runs a per-value JSON replacer in the host, parses on the workbench UI thread and clones
+into the webview. Send large JSON as bytes via `encodeLargeApiResponse` in
+`src/extension/webview-session.ts`. Use `TextEncoder`; Node `Buffer` serializes as JSON objects.
+Keep delta coalescing in `src/extension/server-event-bridge.ts`. Never add per-event `postMessage` calls.
 
 ## Bundles and startup
 
-- A static import of a module matched by a `codeSplitting` group loads the whole group at startup.
-  After building, check the entry's static imports with
-  `grep -o 'from"./chunks/[^"]*"' dist/webview/webview.mjs`.
-- Lazy catalogs use a distinct import query, as the agent-icon catalog does, so static imports of the
-  same files stay with their importers.
-- Extension bundle compile and evaluation cost is small. Measure it before splitting activation code.
-- `webview.imports.json` lists only the entry's static imports, including transitive chunks. The host
-  preloads those hashed URLs without changing their cache keys or evaluating them early. Keep lazy
-  features out of the list. Measure transcript readiness as well as download completion; a smaller
-  entry or earlier composer does not prove that restored history appears sooner.
+- A static import loads its entire `codeSplitting` group. Inspect direct imports after build:
+  `grep -o 'from"./chunks/[^"]*"' dist/webview/webview.mjs`. Use distinct import queries for
+  lazy catalogs like agent icons so static uses stay with importers.
+- `webview.imports.json` includes only static imports, including transitive chunks. Preload
+  those hashed URLs without changing cache keys or evaluating early. Keep lazy features out.
+  Measure transcript readiness independently of entry size, downloads and composer appearance.
+  Measure extension compilation and evaluation before splitting activation code.
 
 ## Memory
 
-- Session reopening reuses bounded numeric row-height estimates to avoid mounting the whole loaded
-  transcript for bootstrap. Keep estimates separate from exact mounted measurements, invalidate
-  them with row layout changes, and scope them to the session's ordered message window and reset
-  generation. The AI-08 remount comparison and native-action evidence are retained under
-  `artifacts/ai-fuzzy/ai08-remount/`. Check transient mount counts, not just settled DOM size.
-- Finalized Markdown caches share a 2 MiB byte budget, with at most 256 entries per cache. The entry
-  cap must accommodate a 200-message history page: the old 100-entry cap evicted a large rendered
-  response during native scrolling even with most of the byte budget free, adding a parse/sanitize
-  pass to its remount. Keep the history-page reuse and shared-byte-budget regressions together.
-- History-cache sizing runs synchronously after reconciliation, which can materialize queued
-  streaming text and keep optimistic rows or extra parts. Check each retained store row against its
-  current `snapshot()` inside the transaction. Proxy identity alone misses nested writes. An
-  unchanged ordered suffix can reuse its byte count and weak set of visited objects. Walk only the
-  new prefix, newest first, and charge the current array keys separately. Shared objects count once
-  per cache entry. Changed snapshots, plain data and cursor-bearing pages require a fresh count.
-- Streaming completion can cache its sanitized stable/tail HTML when the append validator proves
-  the boundary independent. Never assemble a full-result cache entry across contextual HTML,
-  reference definitions, or an unfinished code fence. Core/overscan changes only need a Markdown
-  reparse when code or diagram rendering changes; code-free content keeps its existing HTML.
-- After scrolling a virtualized history repeatedly, a heap snapshot should contain no detached DOM and
-  heap growth should level off. Treat steady per-cycle growth as a lead to investigate.
+- Reopen with bounded numeric height estimates scoped to session, ordered message window and
+  reset generation. Invalidate on layout change. Keep separate from exact mounted measurements.
+  Count transient mounts too. See AI-08 evidence under `artifacts/ai-fuzzy/ai08-remount/`.
+- Finalized Markdown caches share 2 MiB with 256 entries per cache. Keep page reuse and byte
+  budget regressions together. A 100-entry cap evicted rendered content from a 200-message
+  page during native scrolling despite free bytes, forcing another parse/sanitize pass.
+- Size history synchronously after reconciliation, including materialized queued text, optimistic
+  rows and extra parts. Compare each retained row's `snapshot()` inside the transaction. Proxy
+  identity misses nested writes. For unchanged ordered suffixes reuse byte count and visited
+  weak set. Walk new prefix newest first, charge array keys separately and count shared objects
+  once per entry. Recount changed snapshots, plain data and cursor-bearing pages.
+- Cache sanitized stable/tail HTML on stream completion only across validated independent
+  boundaries. Never combine contextual HTML, reference definitions or unfinished fences.
+  Reparse on core/overscan changes only when code or diagram rendering changes. Reuse code-free HTML.
+- After repeated virtual scrolling expect no detached DOM in heap snapshots and leveling heap
+  growth. Investigate steady per-cycle growth.
 
 ## Acceptance
 
-- Report work counts, same-input baseline comparisons, and the environment that established each
-  result: headless harness, retained editor replay, or live editor.
-- Keep changes local, preserve the invariants above, and rerun the targeted e2e and AI checks.
+Keep changes local. Rerun targeted E2E and AI checks. Report work counts and same-input
+comparisons by environment: headless harness, retained editor replay or live editor.

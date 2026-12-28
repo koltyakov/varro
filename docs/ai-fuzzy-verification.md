@@ -1,36 +1,12 @@
-# AI Fuzzy Verification In VS Code
+# AI fuzzy verification in VS Code
 
-Start with the [controller workflow](ai-test-workflow.md) for input selection, automatic recovery,
-checkpointed replay, and independent scenario execution.
-
-> [!IMPORTANT]
-> Real-editor cases require a real, interactable VS Code Extension Development Host and their specified
-> models and preconditions. If these are unavailable, mark affected cases `BLOCKED` and coverage
-> incomplete, not failed. Reserve `FAIL` for evidenced issues. Report "No issues found in tested cases"
-> when exercised checks found none, or "Not verified" when no relevant checks could run. Follow the
-> [results and recommendations contract](ai-test-workflow.md#results-and-recommendations), including its
-> Markdown table, at the top of the ledger and in the final response. Automated preflight results cannot
-> establish a real-editor pass or fill missing visual coverage.
-
-This playbook verifies Varro in a real VS Code Extension Development Host using AI-generated
-transcripts and replayable, seed-driven interaction sequences. It targets timing, layout, and visual
-failures that deterministic browser fixtures or Extension Host API tests can miss.
-
-Use this playbook when the user asks to **Run AI tests** or **Run fuzzy tests**. The phrases are
-aliases. Unless the user narrows the scope, run the standard suite defined below and report every
-scenario as `PASS`, `FAIL`, or `BLOCKED`.
-
-**Run streaming tests** invokes the separate [AI streaming suite](ai-streaming-verification.md).
-It selects existing history and replays it in the real VS Code sandbox without new model calls.
-It does not replace the live-model scenarios in this playbook.
-
-This is exploratory verification, not a replacement for deterministic tests. Any failure found here
-must be reduced to the smallest repeatable action sequence and, when practical, preserved as a unit or
-Playwright regression.
+For **Run AI tests** or **Run fuzzy tests**, start with the [suite scope](ai-test-workflow.md#choose-the-suite)
+and [execution order](ai-test-workflow.md#controller-loop). **Run streaming tests** uses
+[read-only replay](ai-streaming-verification.md). Replay cannot establish live actions.
+Mark missing real-editor preconditions `BLOCKED`, continue independent cases and separate
+findings from coverage in the [ledger and report](#reporting).
 
 ## Test Boundaries
-
-Varro has three relevant verification environments:
 
 | Environment | What it proves | What it does not prove |
 | --- | --- | --- |
@@ -38,8 +14,9 @@ Varro has three relevant verification environments:
 | Playwright harness | Webview DOM, animation frames, fixtures, and measurable geometry | Extension Host lifecycle or the exact VS Code container |
 | VS Code sandbox or Extension Development Host | Real editor chrome, webview container, desktop mouse/wheel/keyboard event ordering, focus, reload, and live OpenCode streaming | Deterministic internal geometry unless separately instrumented |
 
-`npm run test:vscode-sandbox` currently covers disposable host startup, recovery, and file-link
-opening. It does not inspect the webview DOM. Do not report it as a real-editor virtualization pass.
+`npm run test:vscode-sandbox` checks startup, recovery and file links. Only
+[`transcript-selection`](onboarding-verification.md#vs-code-sandbox) inspects the webview.
+The disposable host exits after assertions and cannot establish interactive virtualization coverage.
 
 Read [Message List Virtualization](message-list-virtualization.md) before running or interpreting
 message-list scenarios. Visible row position is the user-facing truth; a changed `scrollTop` alone is
@@ -47,84 +24,56 @@ not a defect.
 
 ## Trigger Contract
 
-For an unqualified **Run AI tests** or **Run fuzzy tests** request:
+Before acting, record a fresh seed, commit, existing changes and planned
+[action cells by backend](ai-action-matrix.md) in `artifacts/ai-fuzzy/<timestamp>-<seed>.md`.
+Reuse the seed for reproduction. [Supervise](ai-test-workflow.md#run-long-work-through-the-supervisor)
+preflight, scenarios and cleanup; update the user after every watch.
 
-1. Check the worktree and record the tested commit plus existing uncommitted changes. Do not discard
-   or modify unrelated changes.
-   Run the preflight, scenarios, and cleanup through the
-   [supervisor](ai-test-workflow.md#run-long-work-through-the-supervisor), and update the user after
-   every watch.
-2. Run the automated preflight and the standard real-editor scenarios `AI-01` through `AI-08`.
-3. Use the OpenAI subscription for all AI test model calls. Use GPT-6 Luna Fast
-   (`openai/gpt-6-luna-fast`) for repeatable synthetic height streams and GPT-6 Luna Fast or GPT-6 Sol
-   for realistic reasoning, tool, and edit workflows. Current Sol (`openai/gpt-6.1-sol`) and legacy Sol
-   (`openai/gpt-6-sol`) are explicitly allowed. Prefer current Sol when
-   it produces more representative multi-step repository work. Record the exact provider/model for
-   every scenario and do not silently change models during a reproduction because output length,
-   reasoning cadence, tool concurrency, and timing are test inputs.
-4. Use a fresh run seed and record it before taking any actions. Reuse the same seed when reproducing
-   a failure.
-5. Save a run ledger under `artifacts/ai-fuzzy/<timestamp>-<seed>.md`. `artifacts/` is intentionally
-   ignored by Git.
-6. Roll back and verify every run-created change in `../opencode` using the fixture cleanup contract.
-7. Delete every temporary session created by the run, following the cleanup contract below. Complete
-   [per-machine file cleanup](ai-test-workflow.md#clean-up-each-run-on-every-machine) after saving evidence.
-8. Report findings and coverage separately in the required summary table. Include recommended fixes
-   for evidenced issues, then passes, blocked checks, model, VS Code version, viewport/layout, seed,
-   and artifact paths.
-9. A standard run is incomplete if it streams only synthetic prose or Markdown. It must include a
-   realistic repository task in `../opencode` that produces reasoning, separate tool calls, file edits,
-   test output, diffs, and final response text while the UI is observed for frame-level flicker.
-10. Include the [action coverage matrix](ai-action-matrix.md). Exercise composer sends, queue changes,
-    steering, inline editing, tools, actual subagents, permissions, questions, cancellation, and
-    ownership recovery. For parity requests, report each action row for each backend version.
-    Independent lifecycle checks must still run when a scrolling scenario is blocked.
+Use the OpenAI subscription for test model calls. Select GPT-6 Luna Fast (`openai/gpt-6-luna-fast`)
+for repeatable synthetic height streams. For realistic work use Luna Fast or GPT-6 Sol (current
+`openai/gpt-6.1-sol` or legacy `openai/gpt-6-sol`). Prefer current Sol when it better represents
+multi-step work. Use `--model` for these routes. Only an explicit user request for a different
+route permits `--user-requested-model <provider/model>` on the live controller or plan.
+Verify and record the exact provider/model before every scenario. Never switch silently during
+reproduction: timing, output length and tool concurrency depend on it.
+
+Standard coverage requires real reasoning, separate tool calls, file edits, test output, diffs
+and final text in `../opencode`, observed frame by frame. Keep deterministic tests too. Minimize
+each failure and preserve a unit or Playwright regression when implementing a fix.
 
 ### Controller Session Safety
 
-The Varro session handling the **Run AI tests** request is the controller session, not a disposable
-test fixture. Never call OpenCode's session abort or delete endpoints for the controller session,
-including through `curl`, scripts, or another tool. Do not abort the controller to recover an
-unresponsive test host or to stop a command launched by the controller; doing so immediately aborts
-the AI test run itself and can leave its child processes orphaned.
+Never abort or delete the controller session receiving the request, even to stop a command or
+recover a host. Recover the dedicated host by verified launch identity. An API abort requires:
 
-Use the dedicated host process recorded in its launch metadata to recover a failed Extension
-Development Host. A raw session abort is allowed only after all of these checks succeed:
+1. Fetch the target and verify its exact `VFZ <seed>` title prefix for this run.
+2. Confirm it belongs to the dedicated test host and differs from the controller.
+3. Log the ID and reason before sending the abort.
 
-1. Fetch the target session and verify that its title starts with the current run's exact `VFZ <seed>`
-   prefix.
-2. Verify that the target session belongs to the dedicated test host and is not the controller
-   session receiving the user's request.
-3. Record the target session ID and the reason for aborting it in the run ledger before sending the
-   abort.
-
-If any check cannot be completed, leave the session running, mark the affected scenario `BLOCKED`,
-and continue with cleanup that targets only the recorded dedicated host PID. Never infer an abort
-target from the currently active session, a recent transcript, or a session ID copied from the
-controller UI.
+Never infer identity from recency, active selection or the controller UI. If uncertain, leave the
+session alone, block that case and limit host recovery to the verified dedicated PID. ACT-13
+exercises the native Stop control in a disposable session.
 
 ### Temporary Session Cleanup
 
-Track the exact ID of every root or child session created while preparing or running the test. Before
-writing the final ledger or report, delete every session created by the run, including failed setup,
-reproduction, recovery, and generated child sessions. Perform this cleanup for `PASS`, `FAIL`, and
-`BLOCKED` runs, and verify that the recorded IDs no longer appear in the active session list.
+Record every temporary root and child ID, including failed setup, retries and reproductions.
+On every outcome, follow [per-machine cleanup](ai-test-workflow.md#clean-up-each-run-on-every-machine):
+save evidence, verify fixture rollback, delete temporary sessions before closing the final live host,
+verify shutdown and remove run-owned files. Finalize the ledger afterward.
 
-Apply the controller-session identity checks above before every deletion. Delete only IDs recorded as
-created by the current run whose root title starts with the current run's exact `VFZ <seed>` prefix.
-Never delete the controller session, a reused prepared session, or any unrecorded session. Do not use a
-bulk delete or empty-trash operation because the trash may contain unrelated user sessions. If session
-deletion is soft, permanently delete only the individually identified run-created roots from the
-trash. Record deleted IDs, verification, and any cleanup failure in the ledger. A cleanup failure does
-not change scenario evidence, but it must be reported prominently with the remaining session IDs.
+- Before each deletion, verify the dedicated host, exclude the controller, check the recorded ID
+  and trace children to a recorded root titled with this run's exact `VFZ <seed>` prefix.
+  Keep that prefix on renames. Never delete unrecorded sessions, reused histories or the source
+  [golden](#reusable-golden-history). Clean up additional sessions before manifest cleanup.
+- Never bulk delete or empty trash. For soft deletion, permanently remove only individually
+  verified run roots. Check recorded IDs against the active list and verify archived IDs separately;
+  disappearance from the active list alone cannot prove deletion. Record IDs and verification.
+  Report uncertain cleanup and remaining IDs prominently without changing scenario evidence.
 
 ### Repository Fixture Safety
 
-Realistic tool and edit scenarios run against the sibling OpenCode checkout at `<varro-root>/../opencode`,
-never against the Varro source worktree. The model may inspect, edit, and test OpenCode so Varro renders
-real reasoning, tools, patches, changed-file summaries, and command output without risking the code
-under test. The same checkout is used for upstream source inspection and version bumps, so every run
-must leave it exactly at its recorded baseline.
+Use only the sibling `../opencode` checkout for realistic tools, edits and tests. Restore its
+exact baseline. Never make Varro the editable fixture.
 
 1. From the Varro root, prepare the fixture before launching the host:
 
@@ -142,7 +91,7 @@ must leave it exactly at its recorded baseline.
    must forbid commits, branch changes, dependency upgrades, generated dependency trees, and edits
    outside the fixture.
    After any live prompt that could edit the fixture, the controller must atomically record the current
-   fixture commit, short status, and exact changed-path list before every exit. This includes CDP,
+   fixture commit, short status, exact changed paths and content hash before every exit. This includes CDP,
    webview, server, action, and result-oracle failures. Evidence capture never resets, restores, cleans,
    or otherwise changes the fixture.
 4. Launch the Extension Development Host with the fixture as its workspace while loading Varro from
@@ -165,27 +114,17 @@ must leave it exactly at its recorded baseline.
    do not guess at recovery. Also verify that the AI run created no changes in the Varro source worktree;
    never revert unrelated Varro changes made by the user or another agent.
 
-If credentials, a GUI, or Luna Fast/Sol are unavailable, continue with every feasible automated check and
-mark the affected real-editor scenarios `BLOCKED` with incomplete coverage. Unavailable prerequisites
-alone are not a failure. Never turn a blocked visual check into a pass or describe an automated-only
-run as completed real-editor verification.
-
 ## Automated Preflight
 
-Build first, then verify the deterministic contracts nearest to the fuzzy scenarios:
+Use the [generated preflight plan](ai-test-workflow.md#run-long-work-through-the-supervisor).
+It groups these checks:
 
 ```sh
 npm run build
-npm run test -- src/webview/components/MessageList
-npm run test -- src/webview/components/message-list/virtualization.test.ts
-npm run test -- src/webview/hooks/useOpenCode.sessionState.test.ts
+npm run test -- src/webview/components/MessageList src/webview/components/message-list/virtualization.test.ts src/webview/hooks/useOpenCode.sessionState.test.ts
 npm run test:e2e -- e2e/tests/sticky-cold-open.spec.ts e2e/tests/scroll-session-return.spec.ts
-npm run test:e2e -- e2e/tests/scroll-auto-scroll.spec.ts
-npm run test:e2e -- e2e/tests/scroll-streaming.spec.ts
-npm run test:e2e -- e2e/tests/scroll-viewport-coverage.spec.ts
-npm run test:e2e -- e2e/tests/layout.spec.ts
-npm run test:e2e -- e2e/tests/settings.spec.ts
-npm run test:e2e -- e2e/tests/performance.spec.ts
+npm run test:e2e -- e2e/tests/scroll-auto-scroll.spec.ts e2e/tests/scroll-streaming.spec.ts e2e/tests/scroll-viewport-coverage.spec.ts
+npm run test:e2e -- e2e/tests/layout.spec.ts e2e/tests/settings.spec.ts e2e/tests/performance.spec.ts
 npm run test:vscode-sandbox -- healthy-first-run
 ```
 
@@ -221,31 +160,27 @@ surviving or unverified process.
 
 ### Database isolation
 
-A separate VS Code profile does not isolate OpenCode storage. Live tests must use a dedicated
-OpenCode server with its database under `<varro-root>/artifacts/ai-test-data/`. The preparation,
-verification, live, cleanup, and editor-launch commands verify `/path` and inspect native ownership to confirm
-that the listener owns that database. They reject production storage and symlink/hard-link aliases.
-Port 4096 is no longer a default. Missing isolation is a blocked test, never permission to use the
-production server. Verification uses `lsof` on macOS/Linux. On Windows it uses the shared native
-IPv4/IPv6 listener-only TCP-table helper for explicit endpoint ownership and the read-only Restart
-Manager resource query for database ownership; it never invokes shutdown or restart APIs.
+Require [isolated editor state](ai-test-workflow.md#isolate-editor-state-as-well-as-the-backend)
+and a dedicated database under `<varro-root>/artifacts/ai-test-data/`. Launch, preparation,
+verification, live work and cleanup check `/path` where applicable and prove the listener owns
+the database. Reject production storage, symlink/hard-link aliases and mismatched paths. Never
+assume port 4096 or bypass a failed check. Use `lsof` on macOS/Linux; on Windows use the shared
+native IPv4/IPv6 listener-only helper for explicit endpoints and read-only Restart Manager for
+database ownership. Never call its shutdown/restart APIs.
 
-`node scripts/launch-ai-vscode.mjs` now starts a dedicated server automatically when `VARRO_AI_SERVER_URL` is
-unset. It uses `VARRO_OPENCODE_TEST_BINARY`, or discovers `opencode2` then `opencode`, and copies
-the host's global provider/model configuration and provider credentials into a fresh directory under
-`artifacts/ai-test-data/`. V1 credentials come from `auth.json`; v2 credentials come from a read-only
-query of the host database's credential table. No session rows are copied. The v2 server initializes
-its own schema before credentials are inserted while it is stopped, then restarts with those accounts.
-The copied files have owner-only permissions. The launcher prints the server URL and data directory;
-use those as `VARRO_AI_SERVER_URL` and `VARRO_AI_DATA_DIR` for subsequent controller commands.
-Load `OPENCODE_SERVER_USERNAME` and `OPENCODE_SERVER_PASSWORD` from the printed owner-only
-`controller-env.json` into those commands' environment without printing their values.
-The editor also inherits Varro's saved model-list preferences from the standard VS Code profile.
-Set `VARRO_AI_HOST_USER_DATA` to use a different VS Code user-data directory.
-Stop the server PID recorded in launch metadata during cleanup and remove its test credential copies.
-An explicit server URL and replay servers retain their supplied configuration.
+With `VARRO_AI_SERVER_URL` unset, `scripts/launch-ai-vscode.mjs` starts a dedicated server
+using `VARRO_OPENCODE_TEST_BINARY` or `opencode2` then `opencode`. It copies global provider/model
+config and credentials with owner-only permissions, never session rows. V1 uses `auth.json`.
+V2 reads the host credential table read-only, initializes the new schema, inserts credentials
+while the test server is stopped, then restarts it. Explicit URLs and replay keep their own config.
+The editor inherits model-list preferences from standard VS Code or `VARRO_AI_HOST_USER_DATA`.
 
-For a manually managed server, start it in a tracked terminal, for example with an available port:
+For subsequent commands use the printed URL and data directory as `VARRO_AI_SERVER_URL` and
+`VARRO_AI_DATA_DIR`. Load `OPENCODE_SERVER_USERNAME` and `OPENCODE_SERVER_PASSWORD` into the
+environment from the private `controller-env.json` without printing values. Record the server PID,
+verify it before stopping it and remove all test credential copies during cleanup.
+
+For manual V1 setup, use a fresh test root, a tracked process and a free port. Example:
 
 ```sh
 XDG_DATA_HOME="$PWD/artifacts/ai-test-data/data" \
@@ -256,103 +191,59 @@ OPENCODE_DB="$PWD/artifacts/ai-test-data/data/opencode/opencode.db" \
 opencode serve --hostname 127.0.0.1 --port 49001
 ```
 
-Reuse the user's existing OpenCode provider connection during isolated setup. A fresh `XDG_DATA_HOME`
-also isolates credentials, so provision only the required provider entry into the verified test data
-directory with owner-only permissions, without printing its contents. Record the test copy for removal
-during cleanup. This is routine test setup; do not ask the user to authenticate again when an existing
-connection is available. Never modify the source credential or copy production session storage.
-Copying `auth.json` alone does not provision a v2 server; use the automatic launcher above for v2.
-Select the required model in the isolated editor and verify it with a small marked request. A missing
-provider in `/provider`'s `connected` list alone does not establish an authentication failure. If selection
-or the request fails, inspect the isolated setup and exact error before asking the user for a missing
-prerequisite. Preserve database isolation throughout.
-Use `VARRO_AI_SERVER_URL=http://127.0.0.1:49001` for both
-`scripts/ai-fuzzy-preconditions.mjs` and `scripts/launch-ai-vscode.mjs`, or pass `--server` to preparation. The launcher pins the host's
-transport to that verified origin, isolates CLI storage, and disables automatic server startup and
-updates. Record the dedicated server PID and stop it during cleanup along with the test editor.
+Provision only the required existing provider entry in the verified test directory, owner-only.
+Never print or change source credentials, copy session storage or ask for needless reauthentication.
+Use the automatic launcher for V2. For the example, set `VARRO_AI_SERVER_URL=http://127.0.0.1:49001`
+for launcher and controllers (`--server` also works for preparation), and
+`VARRO_AI_DATA_DIR="$PWD/artifacts/ai-test-data/data/opencode"`. The data directory is mandatory
+through cleanup on V2 and when V1 `/path` omits `data`. Set the same authentication environment
+on server and controllers; launch metadata excludes secrets. The launcher pins the verified origin,
+isolates CLI storage and disables automatic startup and updates. Health detection records the exact
+version. V2 history, prompts, status, pending inputs, forks and cleanup use the extension adapter.
 
-The controller detects v1 and v2 from their health endpoints and records the backend version in
-isolation evidence. V2 operations use the extension's protocol adapter, including history, prompts,
-status, pending inputs, forks, and cleanup. The same commands work for either backend.
-For an authenticated dedicated server, set `OPENCODE_SERVER_PASSWORD` and, if needed,
-`OPENCODE_SERVER_USERNAME` in the server and controller environments. The launcher forwards them to
-the isolated editor without storing them in launch metadata.
+Keep production metadata, permissions and timestamps untouched. Only an explicit request for the
+specific production change authorizes a separate repair or migration. Use isolated copies or
+regenerate histories. Reject production-backed manifests.
 
-For OpenCode v2, and v1 versions whose `/path` response omits `data`, also set
-`VARRO_AI_DATA_DIR="$PWD/artifacts/ai-test-data/data/opencode"` on preparation, verification,
-live-controller, cleanup, and editor-launch commands. This explicit directory is subject to the same
-test-root, symlink/hard-link, and listener-owned database checks. When the server reports a data
-directory, it must agree with the configured directory. V2's native location endpoint does not
-report the database directory, so the explicit directory is required for v2.
+### Live host and observation
 
-Production session metadata, including permissions and timestamps, must remain unchanged. A request
-to run tests does not authorize a migration or repair. Such changes require an explicit user request
-identifying the intended production changes. Existing production golden histories must be imported
-as copies or regenerated in isolated storage before use. Old production-backed manifests are rejected.
-
-1. Prepare the clean `../opencode` fixture under Repository Fixture Safety, then run
-   `npm run build && VARRO_AI_WORKSPACE="$PWD/../opencode" node scripts/launch-ai-vscode.mjs` to build Varro and launch a persistent,
-   isolated Extension Development Host. Use the printed profile and workspace paths in the ledger. This
-   avoids reusing a normal VS Code singleton and uses a short temporary profile path that stays below
-   the macOS IPC socket-path limit. The host is not launched hidden and may take focus when it opens. A manually
-   launched **VS Code Extension Development** window is acceptable only when its editable workspace is
-   the clean `../opencode` fixture and the current environment can reliably control it. Opening Varro
-   itself in the test host does not satisfy AI-07 or AI-08.
-   Reuse this host for the complete run. After rebuilding Varro, reload the same Extension Development
-   Host instead of running `node scripts/launch-ai-vscode.mjs` again. Launch another isolated host only when a scenario
-   explicitly requires a fresh cold profile. Close the previous test host first unless simultaneous
-   hosts are strictly required by the scenario.
-2. Use a dedicated Extension Development Host window. Do not use a production Varro window that has
-   unrelated sessions or settings.
-3. Open the Varro view and explicitly select GPT-6 Luna Fast or GPT-6 Sol. Use Luna Fast for controlled text-height
-   streams and Luna Fast or Sol for realistic repository work; record the exact provider/model per scenario.
-   Apply and verify this selection before every live scenario, not only duplicate-delivery checks.
-4. Start with the secondary sidebar between 430 and 500 CSS pixels wide and the window at least 800
-   CSS pixels high. Record window size, zoom, sidebar side, panel visibility, theme, and font scaling.
-5. Use a new Varro session titled `VFZ <seed>` unless the scenario requires reopening a prepared long
-   session.
-6. Observe the complete run directly in the tracked Extension Development Host. Record the scenario,
-   step, marker, and preceding actions immediately when a suspected failure occurs and again after
-   settling. Screenshots are optional supporting evidence, not pass preconditions.
-   A marker is an exact painted DOM element whose bounding rectangle, after intersection with every
-   clipping ancestor and the transcript scrollport, intersects the viewport. A raw descendant rectangle
-   outside an `overflow: clip` entrance wrapper is not painted evidence. Capture and reuse that element's
-   stable message ID plus render key or a uniquely identifying descendant. If Varro preserves a
-   different visible render item during reflow, record both identities and do not infer a jump from movement of the
-   containing row or an adjacent card.
-7. Keep DevTools closed for the first pass because docking changes webview dimensions. Use it only for
-   diagnosis or metric capture, and record that the run became instrumented.
-8. Record every test host PID, profile path, workspace path, and debugging endpoint when it is launched.
-   Verify that the workspace shown by launch metadata is `../opencode`. Before writing the ledger or
-   final report, terminate every Extension Development Host launched by the run and verify that its
-   process and debugging endpoint have stopped. Delete run-created temporary sessions before terminating
-   the final host. Never leave persistent test hosts open.
-9. When more than one Varro iframe exists, enumerate all matching CDP targets and inspect
-   `__initialWebviewState.webviewContext`. Select the requested `surface`, stable `viewId`, and session
-   route. An absent or ambiguous match is a failure. Never choose the first matching iframe. After an
-   editor hides, reveals, or reloads, bind its recreated iframe by the same `viewId`.
-
-The existing F5 host can preserve extension state. For cold-load checks, close the Extension
-Development Host, start it again, and do not warm the target session by opening or scrolling it first.
-For onboarding isolation, use `npm run test:vscode-sandbox`; that runner exits after host assertions and
-is not the interactive geometry environment.
+1. Follow [fixture setup](#repository-fixture-safety). Record PID, profile, workspace and debug
+   endpoint at each launch. Verify `../opencode` in metadata. The visible host may take focus.
+   A manual development host needs the same clean fixture, isolation, identity checks and reliable
+   control. Never reuse a production window.
+2. Reuse the live host and reload it after rebuilds. Use separate hosts for replay and required
+   cold profiles. Close the previous host first unless concurrency is explicitly required. F5 can
+   retain state: restart for cold loads and leave the target unopened until observation.
+3. Start with a 430-500 CSS px secondary sidebar and window height at least 800 CSS px. Record
+   dimensions, zoom, sidebar side, panel visibility, theme and font scaling. Use `VFZ <seed>` for
+   new sessions unless reopening prepared history. Verify model access with a small marked request
+   in a disposable session. Absence from `/provider`'s `connected` list alone proves nothing.
+   Inspect the isolated setup and exact error before asking for credentials.
+4. Enumerate matching CDP targets. Match `__initialWebviewState.webviewContext` by `surface`,
+   stable `viewId` and session route. Rebind by that ID after hide/reveal or reload. Never pick
+   by list order. Stop on ambiguity or absence, attempt recovery, then block unless evidence
+   establishes a defect.
+5. Observe the entire run directly. Keep DevTools closed initially; record instrumentation when
+   diagnosing or measuring. Record the scenario, step, marker and preceding actions at first
+   suspicion and after settling. Screenshots are optional unless required, including AI-05's
+   companion and DIF.
+6. A painted marker must intersect the viewport after clipping by every ancestor and the
+   transcript scrollport, including `overflow: clip` entrance wrappers. Track the same message ID
+   plus render key or unique descendant. If reflow preserves another visible item, record both.
+   Neighbor or containing-row movement alone cannot prove a jump.
 
 ### When VS Code Is Blocked
 
 Do not stop after noticing that no Extension Development Host is already running. Attempt recovery in
 this order:
 
-1. Run `npm run build && VARRO_AI_WORKSPACE="$PWD/../opencode" node scripts/launch-ai-vscode.mjs` and verify that a window titled
-   `[Extension Development Host]` appears.
+1. Try the [fixture launcher](#repository-fixture-safety) and verify `[Extension Development Host]`.
 2. If launch fails, inspect the command output and running processes. On macOS, an IPC socket error such
    as `longer than 103 chars` means the user-data path is too long; use the launcher rather than a long
    hand-written `--user-data-dir`. A regular VS Code window without the development-host title usually
    means the existing VS Code singleton consumed the request; use the launcher's isolated profile.
-3. Verify that the available automation mechanism identifies the exact isolated VS Code process and
-   Varro webview, then can issue desktop mouse clicks, wheel events, keyboard events, scrollbar drags,
-   and resize events to that target. These are desktop input events, not touch gestures. They may be
-   delivered through OS desktop automation or Chromium/Electron input dispatch bound to the exact
-   tracked VS Code webview. Browser access to an unrelated preview page is not VS Code access.
+3. Verify [native input](#reproducible-fuzzing) against the isolated process and webview.
+   A preview page cannot establish VS Code access.
 4. If the host launches but desktop mouse/keyboard event automation cannot control it, ask the user
    before ending the run:
    **"The Extension Development Host is running, but I cannot control its VS Code window. Would you
@@ -364,11 +255,6 @@ this order:
 6. If the user stops, declines, or the problem remains unresolved, mark affected scenarios `BLOCKED`
    and coverage incomplete. Determine the overall result from evidenced issues, not the block itself.
    Preserve diagnostics and the recovery attempts in the ledger.
-
-`npm run test:vscode-sandbox -- healthy-first-run` is not a fallback for these steps. It launches a
-real disposable Extension Host, performs host-side assertions through `--extensionTestsPath`, and exits
-by design. A passing sandbox proves startup and recovery only; it does not provide the persistent,
-interactable window needed by AI scenarios.
 
 ## Reproducible Fuzzing
 
@@ -440,24 +326,18 @@ The default database and its SQLite sidecar files are ignored by Git. A capture 
 model output, command output, and source snippets. Inspect it before retaining or sharing it. Do not
 capture credentials or private repository content.
 
-Completed local sessions can also supply useful rendering cases even though their original SSE cadence
-is gone. Import one assistant turn with:
+For existing local history use [guarded selection](ai-streaming-verification.md#select-history).
+It checks ownership, activity, completeness and foreign references before choosing a response.
+`import-history` lacks those checks. Never use it to bypass a blocked selection. For an already
+verified isolated copy, specify its database explicitly:
 
 ```sh
-node scripts/ai-session-playback.mjs import-history --session <session-id> --message <assistant-message-id> \
+node scripts/ai-session-playback.mjs import-history --source <isolated-copy.db> --session <session-id> --message <assistant-message-id> \
   --label "reason this turn is useful"
 ```
 
-Historical imports use the real session, message, part, tool output, and timing records from OpenCode's
-local database. They retain up to 120 preceding messages and estimate text/reasoning cadence over valid
-part start/end times, with database creation/update times as fallback. Nonempty chunks cover the full
-span with gaps at most 250 ms where text length and the 4,096-chunk limit permit; sparse text and extreme
-spans can still be compressed. Missing trustworthy timing uses a 32 ms estimate bounded by the next
-part or message completion. Long idle CLI/subagent gaps cap at 1,500 ms without globally accelerating
-interleaved streaming. Existing captures are unchanged; select again or reimport for the new timing.
-Imports reconstruct tool parts through pending, running, and terminal states. Their scenario is `HISTORY` so
-they cannot be mistaken for exact live captures. Use live capture when the original sub-frame event
-spacing matters.
+`HISTORY` estimates cadence and reconstructs tool states as described in the selection guide.
+Use live captures for original sub-frame spacing.
 
 List and replay retained captures with:
 
@@ -481,22 +361,12 @@ playback traces are retained under `tmp/playwright-playback/` until the next loc
 an active browser evaluation. `scripts/ai-session-playback.test.mjs` covers the subprocess deadline,
 interruption, descendant cleanup, and fixture cleanup without relying on a working browser.
 
-Replay preserves source gaps of 250 ms or less. It caps longer waits at 1,500 ms, so token bursts and fast
-tool handoffs keep their original spacing while model and command idle time does not make the test drag.
-The cap stays above the 600 ms Thinking reappearance delay so replay still shows Thinking during waits.
-Use `--short-gap-ms` and `--max-gap-ms` to tune those limits. The replay runs through the normal webview
-event handlers in the Playwright harness and samples consecutive animation frames. It fails on blank
-transcript frames, duplicate message or activity identities, brief disappear/reappear flashes, rising
-opacity during an exit, or a final transcript that differs from the recorded canonical result.
-
-This variation replays the model/session event stream, not native wheel, keyboard, resize, or workbench
-actions. Keep those actions in the seeded real-editor run. A playback pass is useful regression evidence,
-but it cannot satisfy AI-07's real-editor precondition or change the overall AI test result.
-
-For reproduction in an actual VS Code host, pass the automatic capture JSON to `node scripts/ai-streaming.mjs inspect`
-and `node scripts/ai-streaming.mjs run`. Use checkpoints to position native actions at the same event boundary on each
-attempt. Keep continuous playback for cadence-sensitive evidence; report checkpointed replay separately
-from the live-model scenario.
+Apply the [timing contract](ai-streaming-verification.md#timing-contract). Playwright samples
+consecutive frames through normal webview handlers. Fail blank frames, duplicate message/activity
+IDs, disappear/reappear flashes, rising exit opacity or a final canonical mismatch. It replays
+events only. Keep native wheel, keyboard, resize and workbench actions in the seeded editor run.
+A browser replay pass cannot satisfy AI-07 or change the live verdict. For real-editor reproduction
+use the automatic JSON with [continuous and checkpointed replay](ai-test-workflow.md#replay-checkpoints).
 
 ## Transcript Recipes
 
@@ -540,7 +410,7 @@ with three to five separate read/search operations, make the smallest justified 
 existing source or test files, and run a focused test plus any broader check warranted by the change.
 Use parallel tool calls only for genuinely independent work. Do not pad activity with sleeps, no-op
 commands, duplicate status calls, or deliberately slow work. Keep a todo list and continue producing
-brief progress text between tool groups.
+brief progress text between tool groups. Do not spawn subagents or delegate work.
 Open and review the resulting diff, fix any issue found by the checks, and finish with a concise report
 containing VFZ-TOOLS-END. Do not commit, change branches, install or upgrade dependencies, generate
 dependency trees, touch files outside this repository, or undo changes you did not make.
@@ -576,18 +446,17 @@ in the manifest so cleanup has exact changed-path evidence. Stop prompting as so
 
 Bounded AI-07 and AI-08 prompts must forbid subagents and delegation. The controller inventories the
 root session's descendants before and after each scenario, records every new descendant, and fails the
-scenario if one appears. Do not delete an unrecorded descendant or infer that it is disposable from its
-recency.
+scenario if one appears. Preserve the failed controller check as a `FAIL` and identify model
+noncompliance separately from any demonstrated Varro defect. Never infer ownership from recency
+or delete an unrecorded descendant. ACT-08 and AI-18 require real delegation.
 
-After the retry budget, report the per-attempt missing gates and the first unavailable native action.
-Do not use the generic explanation that actions "were not executed." `BLOCKED` is valid only when the
-recorded recovery attempts exhausted their budget, the tracked host or session disappeared, a required
-control truly was unavailable, or continuing would violate fixture safety. Never replace the realistic
-task with injected DOM state or edits to Varro.
+Report each attempt's missing gates and first unavailable native action. Apply the
+[recovery budget](#scenario-recovery-budget). Never substitute injected DOM state or Varro edits.
 
 ### Long Session Preparation
 
-Virtualization starts above 50 message rows. Create at least 32 user/assistant turns with the varied
+The normal virtualization threshold is 50 messages, inclusive. Verify actual virtualization.
+Create at least 32 user/assistant turns with the varied
 height recipe for ordinary virtualization. A real cold pagination run needs more than the production
 200-message initial window. Prepare at least 110 completed turns in one session, preferably 210 turns
 to cross two full boundaries. Compact outputs are acceptable except every tenth turn, which must use
@@ -605,16 +474,16 @@ Use the precondition helper instead of regenerating long history for every run:
 node scripts/ai-fuzzy-preconditions.mjs prepare-run --seed <seed> --model openai/gpt-6-luna-fast
 ```
 
-The helper validates a workspace-scoped `VFZ GOLDEN` session, forks it without opening it in the
-webview, records the fork and a deterministic 50-action plan in an ignored manifest, and reports the
-static gate for every scenario. If no valid golden exists, it creates one once with
-`openai/gpt-6-luna-fast` when invoked as above. Use `--golden <session-id>` to adopt and validate an older prepared
-history. The source golden is never a run-created session and must not be deleted during run cleanup.
+The helper validates a workspace `VFZ GOLDEN` history (`--golden <session-id>` for a chosen
+source) or generates one with the specified model. It forks without opening the webview, then
+records static checks and a deterministic 50-action plan in an ignored manifest. Repair failed
+checks before timing. Static readiness prepares AI-01 through AI-06; AI-06 still needs a live
+stream. AI-07/08 each need their own live edit, disclosure and virtualized state.
 
-Static history can establish AI-01 through AI-06 cheaply. It cannot satisfy AI-07 or AI-08 by itself.
-The manifest keeps those gates pending until the live stream proves the required edit, disclosure, and
-virtualized state. Treat a failed static gate as setup work to repair or
-regenerate before launching the timed scenario, not as a late scenario surprise.
+The manifest separates `golden` from `runSessions`. Never target a completed golden for session
+deletion. Reuse it while its isolated database exists. A run-owned database goes away in machine
+cleanup, including its golden and copied credentials. Never remove an existing shared fixture.
+An incomplete `VFZ <seed> golden-build` still needs guarded cleanup by recorded ID.
 
 After launching or restarting the dedicated host, verify that the fork survived into the exact server
 instance before opening it in Varro:
@@ -634,8 +503,8 @@ path printed during preparation:
 node scripts/ai-fuzzy-preconditions.mjs cleanup --manifest <manifest-path>
 ```
 
-Cleanup fetches each recorded session, verifies the exact run title prefix, deletes only those IDs,
-and verifies that they no longer appear in the scoped root-session list.
+Cleanup checks listed roots by prefix and descendants by ancestry, then rechecks the scoped
+session list. Follow [temporary session cleanup](#temporary-session-cleanup) for archived IDs.
 
 #### Scenario Recovery Budget
 
@@ -648,12 +517,9 @@ remain incomplete merely because the next native action was not attempted.
    correctly targeted action that exposed a product invariant failure.
 3. If an active stream settles too early, start at most two fresh bounded streams with the same seed.
    AI-07 and AI-08 use the targeted live controller above instead of repeating the full general prompt.
-4. End as `BLOCKED` only with a concrete terminal condition and the attempts made. Examples are a
-   missing control after reload, a model that settled after all prompt attempts without the required
-   content, or a nested tray that never gained real scroll range.
-
-This budget is intentionally small. It removes avoidable setup misses without turning fuzzy verification
-into an unbounded model loop or hiding genuine failures.
+4. Mark `BLOCKED` only with the exact attempts and terminal condition: exhausted retries, lost
+   host/session, unavailable prerequisite, control or scroll range, unsafe fixture, user stop or
+   exhausted run budget. Mark untouched cases "not started". Preserve any demonstrated failure.
 
 ## Standard Scenarios
 
@@ -673,9 +539,10 @@ Precondition: a completed 32-turn varied-height session, opened at the latest me
 4. Hold `Alt` or `Option` to expose prompt numbers and verify their ordering at each location.
 5. Return to the bottom with the visible jump-to-latest control when available.
 
-Repeat wheel and held-thumb checks with file diffs disabled and enabled in the prepared diff history.
-Include full drags to the top, return through previously unloaded rows, and frame-level responsiveness
-as specified by DIF-03 through DIF-05; the three fractional thumb destinations alone are insufficient.
+Repeat wheel and held-thumb checks with diffs off and on, including full drags to the top,
+return through unloaded rows and frame-level responsiveness. If the initial history has no
+diffs, perform and record this required repeat under DIF-03 through DIF-05. Score the AI-01
+base sequence separately; the three fractional drags alone cannot satisfy DIF.
 
 Pass invariants:
 
@@ -808,8 +675,8 @@ Pass invariants:
 
 Precondition: the 32-turn session is at the bottom.
 
-1. Send the controlled text stream recipe with Luna Fast or Sol and make no input for the first 20 visible
-   sections.
+1. Send the controlled text stream recipe with Luna Fast (AI-06 also permits Sol for a recorded
+   variation). Make no input for the first 20 visible sections.
 2. Wheel upward beyond one viewport while the model is still streaming and record a visible marker
    offset.
 3. Wait for 10 more sections, then scroll slowly farther upward.
@@ -985,8 +852,8 @@ invariants relevant to the changed component.
 
 ### AI-17 Duplicate Delivery During Send And Streaming
 
-Precondition: a dedicated Extension Development Host with a prepared run session open at the latest
-message and Luna Fast or Sol selected.
+Precondition: clean fixture baseline and dedicated Extension Development Host with the prepared
+run session open at latest and Luna Fast or Sol selected. Forbid delegation and tools.
 
 Run the frame-level duplicate oracle through the live controller:
 
@@ -1008,15 +875,14 @@ Pass invariants:
   across its answer parts in any sampled frame. Reasoning mentions neither satisfy nor fail this check.
   Count answer text during entrance animations and while clipped. The first violation records message
   IDs, render keys, available part IDs, and part and marker visibility for diagnosis.
-- The stream enters busy state, settles, and does not modify the repository fixture.
+- The stream enters busy state, settles, creates no descendants and leaves the fixture unchanged.
 - Canonical session history contains exactly one marked user and exactly one assistant whose
   `parentID` is that user. The assistant has `finish: stop`, a completion time, and no error.
 - Canonical assistant text contains every requested token exactly once and in the requested order.
 
 ### AI-18 Multi-Webview Editor Tabs And Queue Ownership
 
-This extended scenario covers unpublished multi-webview editor functionality. Run it through the live
-controller:
+Run through the live controller:
 
 ```sh
 node scripts/ai-fuzzy-live.mjs run --manifest <manifest-path> --launch <launch.json> --scenario AI-18 \
@@ -1024,10 +890,9 @@ node scripts/ai-fuzzy-live.mjs run --manifest <manifest-path> --launch <launch.j
 ```
 
 Precondition: the fixture is at its clean baseline or matches the latest recorded fixture exit evidence,
-including content hash. Prepare a real file-change card for the diff-toggle step; this requires a fixture
-edit, not a successful AI-07 scrolling verdict. The root session is openable in the sidebar. The controller creates
-and inventories one child session for route testing. Cleanup must remove that run-created child and
-verify its recorded ancestry.
+including content hash. The sidebar can open the root. The controller asks the model to launch one
+real child, inventories it and uses its edit for the diff-toggle check. No AI-07 verdict is needed.
+Verify the recorded ancestry before deleting the child.
 
 The child appends one uniquely marked comment to `packages/util/src/bom.ts`. Use
 `--fixture-edit-path <workspace-relative-path>` for a different pinned fixture layout. The controller
@@ -1119,8 +984,9 @@ Treat any of the following as a failure even if the final screen settles correct
 - A disclosure, image, diff, font, or width change leaves stale empty space or clips content.
 - History loading repeats, stalls, skips markers, or makes the real top unreachable.
 - Session switching leaks messages, activity, permissions, sticky state, or pending navigation.
-- The webview freezes for more than two seconds during ordinary input, excluding a known model or
-  network wait that leaves the UI responsive.
+- The webview freezes for more than two seconds during ordinary input. Exclude known model/network
+  waits with responsive UI. Shorter stalls still need the [DIF checks](ai-test-workflow.md#required-diff-scrolling-coverage):
+  sustained drag pauses fail and gaps or long tasks above 100 ms require reproduction and attribution.
 
 A visual suspicion is not yet a root cause. Preserve the observation time, marker, preceding actions,
 and layout. Capture a screenshot when available, then replay before editing production code.
@@ -1145,7 +1011,8 @@ Create `artifacts/ai-fuzzy/<timestamp>-<seed>.md` from this template:
 | Scope | Tested behavior | Issues found | All cases complete |
 | --- | --- | --- | --- |
 | AI scenarios | OK in tested cases / Has issues / Not verified | None found / issue summary / Unknown | Yes or No, counts and blocks |
-| Action matrix | OK in tested cases / Has issues / Not verified | None found / issue summary / Unknown | Yes or No, counts and blocks |
+| DIF-01 through DIF-07: <backend/capture> | OK in tested cases / Has issues / Not verified | None found / issue summary / Unknown | Yes or No, counts and blocks |
+| Action matrix: <backend version> | OK in tested cases / Has issues / Not verified | None found / issue summary / Unknown | Yes or No, counts and blocks |
 | Automated checks | OK in tested cases / Has issues / Not verified | None found / issue summary / Unknown | Yes or No, counts and blocks |
 
 - Date:
@@ -1205,6 +1072,7 @@ Create `artifacts/ai-fuzzy/<timestamp>-<seed>.md` from this template:
 - None.
 ```
 
+Repeat backend rows per version and attach the planned and observed ACT cells.
 Do not write `PASS` without evidence that the scenario reached its precondition. Record unavailable
 attachments, insufficient history, missing controls, credentials, or model access as explicit blocks.
 For AI-07 and AI-08, also record the realistic task, actual reasoning/tool/edit/test/diff content
@@ -1216,10 +1084,6 @@ toggle samples, reload duplicate samples, canonical delivery order, queue counts
 final focus owner.
 For AI-19, attach permission synchronization samples, the exact queue item and owner IDs, paused/edit
 state samples, hide/reveal `viewId` evidence, manual-steer delivery, and the final composer draft check.
-Apply the [results and recommendations contract](ai-test-workflow.md#results-and-recommendations).
-Evidenced issues make the overall result `FAIL`; blocked required cases only make coverage incomplete.
-An overall `PASS` describes the exercised checks, not untested scenarios. Use `BLOCKED` when no relevant
-behavior was verified, and never claim all cases completed without the required real-editor evidence.
 
 ## Turning A Fuzzy Failure Into A Regression
 
@@ -1227,7 +1091,7 @@ behavior was verified, and never claim all cases completed without the required 
 2. Identify the first visible failing frame and the message marker that should have remained stable.
 3. Determine the active scroll owner and the mutation: append, prepend, measurement, resize,
    disclosure, sticky navigation, edit, session replacement, or direct input.
-4. Reproduce the same ordering with the smallest existing harness fixture. Prefer extending an
+4. When implementing a regression, reproduce that ordering with the smallest existing harness fixture. Prefer extending an
    existing scenario over creating a near-duplicate fixture.
 5. Assert the same message ID and its viewport top across every relevant frame. Also assert viewport
    coverage and bounded mounted rows for virtualization failures.
@@ -1252,10 +1116,7 @@ Likely deterministic homes include:
 
 ## Reporting
 
-Lead with "No issues found in tested cases", "Issues found", or "Not verified", and include the required
-Markdown table with `Issues found` and `All cases complete` columns. Do not describe incomplete coverage
-alone as a failure. For issues, include severity, the exact marker, seed, dimensions, minimal action
-prefix, reproduction rate, artifact path, and recommended fix or next diagnostic with verification.
-Then list passed and blocked scenarios and every command run. State clearly whether verification
-happened in Playwright, the host-only sandbox, a real Extension Development Host, or more than one
-environment. Link the ledger and keep coverage follow-ups separate from product fixes.
+Apply [results and recommendations](ai-test-workflow.md#results-and-recommendations) at the top
+of the ledger and final response. Include each issue's marker, seed, dimensions, minimal action
+prefix, reproduction rate and artifact path. List passed and blocked scenarios, recovery attempts
+and every command. Distinguish Playwright, host-only sandbox and interactive editor results.

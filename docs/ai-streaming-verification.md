@@ -1,26 +1,18 @@
 # AI streaming tests in VS Code
 
-Start with the [controller workflow](ai-test-workflow.md). The controller handles launch, native input,
-and recovery without asking the user to perform routine setup. Use its
-[supervisor](ai-test-workflow.md#run-long-work-through-the-supervisor) for series of captures.
+For **Run streaming tests** (case-insensitive), follow the [shared workflow](ai-test-workflow.md).
+Replay existing responses through normal extension transport in a disposable VS Code Extension
+Development Host. Never call models or execute recorded tools.
 
-Use this playbook when the user asks to **Run streaming tests**, case-insensitively. This is a
-separate extension of [AI/fuzzy testing](ai-fuzzy-verification.md), not an alias for its live-model
-suite. It selects existing OpenCode responses and replays their output through the normal extension
-transport in a disposable VS Code Extension Development Host. No model is called and no recorded
-tool is executed.
-
-A streaming case passes only after an AI watcher observes the actual editor during playback and reviews
-the frame and timing evidence. The runner deliberately reports `NEEDS_AI_REVIEW`, even after successful
-delivery and canonical transcript comparison. Missing editor access or incomplete required coverage
-makes affected scenarios `BLOCKED`, not failed. Reserve overall `FAIL` for evidenced issues and follow
-the [results and recommendations contract](ai-test-workflow.md#results-and-recommendations). Browser-harness
-tests, host startup assertions, or a final screenshot cannot substitute for watching the stream.
+The runner reports `NEEDS_AI_REVIEW` even after successful delivery and canonical comparison.
+Only an AI watcher observing the actual editor during playback and reviewing frame and timing
+evidence can pass a case. Block missing editor coverage. Browser tests, host startup checks
+and final screenshots cannot establish a visual pass.
 
 ## Performance captures
 
-For an uninstrumented process-CPU baseline, launch `run` with `--observer off`.
-While that isolated host is armed or running, use:
+For a CPU baseline, add `--observer off` to the [replay command](#launch-and-watch).
+While the isolated host is armed or running, write to a new output file:
 
 ```sh
 node scripts/ai-performance.mjs --control <run>/control.json --output <run>/idle.json --duration 10000 --scenario visible-idle
@@ -172,7 +164,9 @@ permissions and the control token do not prevent another local process from read
 
 ## Launch and watch
 
-Run one selected capture in a long-running terminal task. Build first; `run` does not build for you.
+Build first. Put each `run` in a background
+[supervisor plan](ai-test-workflow.md#run-long-work-through-the-supervisor), even for one capture.
+Allow for setup, watcher attachment, replay, pauses and shutdown in its step and run budgets.
 Owned-process cleanup verifies host birth time and argv before signaling: macOS/Linux use `ps`, and
 Windows reads PowerShell `Win32_Process` creation time and command line.
 
@@ -196,8 +190,8 @@ authorizes a separate repair or migration; a streaming-test request does not.
 The command prints a private `control.json` path immediately and reports `phase: armed` after it has
 opened the replay session in the exact Varro sidebar. The run's `run.json` identifies the host,
 debugging endpoint, inner frame, session route, workspace, and profile. Use only those targets for
-inspection and native input. An absent or ambiguous target is a failure, not permission to use the
-production editor or a browser preview.
+inspection and native input. Stop on an absent or ambiguous target. Recover or mark the case
+`BLOCKED` unless evidence establishes a defect. Never substitute a production editor or preview.
 
 Attach the AI watcher before issuing `start`. The controlling AI can watch directly. If separate
 watchers are available, assign one to streaming correctness and one to performance evidence; share
@@ -233,9 +227,10 @@ Inspect a selected or automatically retained live capture before launching:
 node scripts/ai-streaming.mjs inspect --capture <capture.json>
 ```
 
-The output lists part creation, tool-state transitions, status changes, and diff boundaries with exact
-`afterEvents` counts. It includes timing and identities, without printing tool output. Use those counts
-to stop at repeatable states:
+The output lists V1 part updates, native V2 text/reasoning starts and tool states
+(pending/running/completed/error), status changes and diff boundaries. It shows timing and identities
+without tool output. Replace `12,34` with inspected `afterEvents` counts. Supervise `run` as above,
+check for `armed` and attach the watcher before `start`:
 
 ```sh
 node scripts/ai-streaming.mjs run --capture <capture.json> --output <new-output> --checkpoints 12,34
@@ -333,9 +328,7 @@ The runner leaves workspaces and profiles on disk for diagnosis. After saving th
 [per-machine cleanup](ai-test-workflow.md#clean-up-each-run-on-every-machine) for every attempt.
 Never abort/delete a source or controller session, and never bulk-kill VS Code processes.
 
-Before the final report, verify every launched host stopped and every run reached a terminal state.
-Any cleanup error must be prominent, with exact remaining IDs/paths. Write watcher verdicts separately
-from the runner's `NEEDS_AI_REVIEW`. Lead the ledger and final response with the tested behavior outcome
-and the required Markdown table with `Issues found` and `All cases complete` columns. Include recommended
-fixes or next diagnostics and verification for each evidenced issue, then list passes, blocked coverage,
-timing provenance, and artifact paths. Incomplete coverage alone is not a failure.
+Verify terminal state and host shutdown for every attempt. Highlight cleanup errors and remaining
+IDs/paths. Apply [results and recommendations](ai-test-workflow.md#results-and-recommendations)
+to the ledger and final response. Separate watcher verdicts from `NEEDS_AI_REVIEW`; include
+passes, blocked coverage, timing provenance and artifact paths.
