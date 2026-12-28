@@ -23,22 +23,24 @@ import {
   isUnmatchedStepFilesPart,
   shouldCompactAssistantActivityPart,
   type AssistantActivityGroupInfo,
-  type AssistantActivityKind,
   type AssistantActivityPart,
 } from '../../lib/assistant-activity';
 import { groupActiveEdits, isLoading } from '../../lib/state';
 import {
   editPencilIcon,
-  emptyPageIcon,
   expandIcon,
   fingerprintCircleIcon,
+  flashIcon,
   helpCircleIcon,
   languageIcon,
   lightBulbIcon,
+  multiplePagesEmptyIcon,
   navArrowRightIcon,
+  pageIcon,
   searchIcon,
   sparksIcon,
   terminalIcon,
+  triangleIcon,
   undoIcon,
   warningCircleIcon,
   wrenchIcon,
@@ -1597,6 +1599,7 @@ function AssistantActivitySummaryText(props: {
   status: ReturnType<typeof getAssistantActivityStatus>;
 }) {
   const [compactCount, setCompactCount] = createSignal(0);
+  const [iconTrim, setIconTrim] = createSignal<string>();
   let textElement: HTMLSpanElement | undefined;
   let measurementElement: HTMLSpanElement | undefined;
 
@@ -1635,7 +1638,16 @@ function AssistantActivitySummaryText(props: {
       candidateWidth -= nounWidths[itemIndex]! - iconWidths[itemIndex]!;
       nextCompactCount += 1;
     }
-    return () => setCompactCount(nextCompactCount);
+    // Once every noun is an icon, share any remaining shortfall across the count-icon gaps.
+    // Only the visible row tightens, so the next measurement still sees the natural widths.
+    const trim =
+      nextCompactCount > 0 && candidateWidth > availableWidth
+        ? `${Math.ceil(candidateWidth - availableWidth) / nextCompactCount}px`
+        : undefined;
+    return () => {
+      setCompactCount(nextCompactCount);
+      setIconTrim(trim);
+    };
   };
 
   createEffect(fullLabel, () => {
@@ -1663,6 +1675,7 @@ function AssistantActivitySummaryText(props: {
       <span
         ref={(element) => (textElement = element)}
         class="assistant-activity-summary-text"
+        style={{ '--activity-icon-trim': iconTrim() }}
         aria-live="polite"
         aria-atomic="true"
         aria-label={fullLabel()}
@@ -1712,14 +1725,14 @@ function AssistantActivitySummaryCandidate(props: {
                   {item().count}{' '}
                   <Show
                     when={index() < compactFrom()}
-                    fallback={<AssistantActivityKindIcon kind={item().kind} />}
+                    fallback={<AssistantActivityKindIcon item={item()} />}
                   >
                     <span class="assistant-activity-summary-noun">
                       {item().label.slice(String(item().count).length + 1)}
                     </span>
                   </Show>
                   <Show when={props.measureIcons}>
-                    <AssistantActivityKindIcon kind={item().kind} measure />
+                    <AssistantActivityKindIcon item={item()} measure />
                   </Show>
                 </span>
               </>
@@ -1743,11 +1756,11 @@ function AssistantActivitySummaryCandidate(props: {
   );
 }
 
-function AssistantActivityKindIcon(props: { kind: AssistantActivityKind; measure?: boolean }) {
+function AssistantActivityKindIcon(props: { item: AssistantActivityCountItem; measure?: boolean }) {
   const source = () => {
-    switch (props.kind) {
+    switch (props.item.kind) {
       case 'files':
-        return emptyPageIcon;
+        return props.item.count === 1 ? pageIcon : multiplePagesEmptyIcon;
       case 'reasoning':
         return lightBulbIcon;
       case 'searches':
@@ -1763,17 +1776,18 @@ function AssistantActivityKindIcon(props: { kind: AssistantActivityKind; measure
       case 'skills':
         return sparksIcon;
       case 'actions':
+        return flashIcon;
       case 'tools':
         return wrenchIcon;
       case 'changes':
-        return emptyPageIcon;
+        return triangleIcon;
     }
   };
 
   return (
     <span
       class={`assistant-activity-kind-icon${props.measure ? ' is-measurement' : ''}`}
-      data-kind={props.kind}
+      data-kind={props.item.kind}
       aria-hidden="true"
     >
       <UiIcon source={source()} width="1.1em" height="1.1em" />

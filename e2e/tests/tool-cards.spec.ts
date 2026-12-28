@@ -319,6 +319,43 @@ test('uses one bordered-block gap throughout compact file-edit stacks', async ({
 });
 
 for (const theme of ['dark', 'light']) {
+  for (const width of [340, 342]) {
+    test(`${theme} fits the full Explored row at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`/e2e/harness/index.html?scenario=tool-cards&fullActivity=1&theme=${theme}`);
+      const summaries = page.locator('button.assistant-activity-summary');
+      await expect(summaries).toHaveCount(3);
+      for (const [index, files] of ['1 file', '2 files', '6 files'].entries()) {
+        const summary = summaries.nth(index);
+        await expect(summary.locator('.assistant-activity-summary-text')).toHaveAttribute(
+          'aria-label',
+          `Explored: ${files}, 5 thoughts, 11 searches, 1 edit, 42 commands, 1 skill, 5 actions, 9 tool calls`
+        );
+        await expect(summary.locator('.assistant-activity-kind-icon')).toHaveCount(8);
+        const bounds = await summary.evaluate((button) => {
+          const label = button.querySelector('.assistant-activity-summary-main')!;
+          const last = label.querySelector('[data-kind="tools"]')!;
+          const chevron = button
+            .querySelector('.assistant-activity-chevron')!
+            .getBoundingClientRect();
+          return {
+            available: label.clientWidth,
+            required: label.scrollWidth,
+            lastRight: last.getBoundingClientRect().right,
+            labelRight: label.getBoundingClientRect().right,
+            chevronLeft: chevron.left,
+            chevronRight: chevron.right,
+            groupRight: button.parentElement!.getBoundingClientRect().right,
+          };
+        });
+        expect.soft(bounds.required, files).toBeLessThanOrEqual(bounds.available);
+        expect.soft(bounds.lastRight, files).toBeLessThanOrEqual(bounds.labelRight);
+        expect(bounds.labelRight).toBeLessThanOrEqual(bounds.chevronLeft);
+        expect(bounds.chevronRight).toBeLessThanOrEqual(bounds.groupRight);
+      }
+    });
+  }
+
   test(`${theme} shows a compact activity log and frames only opened tool details`, async ({
     page,
   }, testInfo) => {

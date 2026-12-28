@@ -17,6 +17,7 @@ import {
 import { getToolCallExpanded, setToolCallExpanded } from '../lib/tool-call-expansion-state';
 import { publishFileEditTotals } from '../lib/file-edit-totals';
 import { getToolFileChanges } from '../lib/tool-file-change';
+import { STEP_FILES_TOOL } from '../lib/tool-normalization';
 import { client } from '../lib/client';
 import { clearDirectSessionReturn, getDirectSessionReturnId } from '../lib/session-navigation';
 import { fixture } from '../test-fixtures';
@@ -29,10 +30,13 @@ import {
   copyIcon,
   editPencilIcon,
   eyeIcon,
+  flashIcon,
   hourglassIcon,
   languageIcon,
   searchIcon,
   terminalIcon,
+  toolsIcon,
+  triangleIcon,
 } from '../lib/ui-icons';
 import { toCssUrl } from './UiIcon';
 import { getFileTypeIcon } from './FileTypeIcon';
@@ -771,6 +775,22 @@ describe('ToolCall', () => {
     expect(icon?.style.getPropertyValue('--ui-icon-width')).toBe('12px');
     expect(icon?.style.getPropertyValue('--ui-icon-height')).toBe('12px');
     expect(icon?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(terminalIcon));
+  });
+
+  it.each([
+    ['automatic_action', flashIcon],
+    ['custom_tool', toolsIcon],
+  ] as const)('shows the %s icon in the activity details', (tool, source) => {
+    renderToolCall(toolPart(tool, completedState({}, 'Done')));
+    const icon = container?.querySelector<HTMLElement>('.tool-call-icon');
+    expect(icon?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(source));
+  });
+
+  it('uses a delta for other changes in the activity details', () => {
+    const state = completedState({}, '', '', { stepFiles: { otherCount: 3 } });
+    renderToolCall(toolPart(STEP_FILES_TOOL, state));
+    const icon = container?.querySelector<HTMLElement>('.step-other-files .tool-call-icon');
+    expect(icon?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(triangleIcon));
   });
 
   it('keeps an expanded generic tool body mounted in lightweight mode', () => {

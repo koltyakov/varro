@@ -665,19 +665,18 @@
   padding-left: 0.28em;
 }
 
+/* A positioned wrapper can keep the last icon hidden after Chromium removes an ellipsis on resize. */
 .assistant-activity-kind-icon {
-  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   justify-content: flex-end;
-  width: 1.38em;
+  width: max(1.1em, 1.38em - var(--activity-icon-trim, 0px));
   height: 1.1em;
   align-self: center;
 }
 
 .assistant-activity-kind-icon > .ui-icon {
-  position: relative;
   width: 0.86em;
   height: 0.86em;
   margin: 0.12em;

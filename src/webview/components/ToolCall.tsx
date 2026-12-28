@@ -103,6 +103,7 @@ import {
   codeIcon,
   editPencilIcon,
   eyeIcon,
+  flashIcon,
   helpCircleIcon,
   hourglassIcon,
   languageIcon,
@@ -112,6 +113,7 @@ import {
   taskListIcon,
   terminalIcon,
   toolsIcon,
+  triangleIcon,
 } from '../lib/ui-icons';
 import { createAltKeyTracker } from './alt-key-tracker';
 import { UiIcon } from './UiIcon';
@@ -132,7 +134,7 @@ export function getToolCallExpansionKey(part: ToolPart) {
 
 function ToolCallIcon(props: {
   toolName?: string;
-  kind?: ToolKind;
+  kind?: ToolKind | 'changes';
   statusClass?: string;
   statusLabel?: string;
   waiting?: boolean;
@@ -160,6 +162,8 @@ function ToolCallIcon(props: {
         return eyeIcon;
       case 'edit':
         return editPencilIcon;
+      case 'changes':
+        return triangleIcon;
       case 'task':
         return props.statusClass === 'tool-status-completed' ? checkCircleIcon : cableTagIcon;
       case 'todo':
@@ -171,7 +175,7 @@ function ToolCallIcon(props: {
       case 'skill':
         return bookIcon;
       case 'tools':
-        return toolsIcon;
+        return props.toolName === 'automatic_action' ? flashIcon : toolsIcon;
     }
   };
 
@@ -934,7 +938,7 @@ function StepOtherFiles(props: {
           aria-controls={bodyId}
           title="OpenCode recorded these changes while the step ran. Its commands do not name them, so another chat, a script, or you may have made them."
         >
-          <ToolCallIcon kind="edit" statusClass="tool-status-completed" />
+          <ToolCallIcon kind="changes" statusClass="tool-status-completed" />
           <span class="tool-invocation-title">{title()}</span>
           <UiIcon
             source={navArrowRightIcon}

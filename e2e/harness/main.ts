@@ -3408,6 +3408,53 @@ function createScenarioState(name: ScenarioName): ScenarioState {
         },
       },
     ];
+    if (new URLSearchParams(window.location.search).get('fullActivity') === '1') {
+      const ids = { sessionID: session.id, messageID: assistant.info.id };
+      const time = { start: BASE_TIME - 5_000, end: BASE_TIME - 4_900 };
+      const completed = {
+        status: 'completed' as const,
+        input: {},
+        output: 'Done',
+        metadata: {},
+        time,
+      };
+      assistant.parts = [];
+      for (const read of [1, 2, 6]) {
+        if (assistant.parts.length) {
+          assistant.parts.push(
+            makeTextPart(session.id, ids.messageID, `text-${read}`, 'Next step.')
+          );
+        }
+        const counts = {
+          read,
+          reasoning: 5,
+          grep: 11,
+          edit: 1,
+          bash: 42,
+          skill: 1,
+          automatic_action: 5,
+          custom_tool: 9,
+        };
+        for (const [tool, count] of Object.entries(counts)) {
+          for (let i = 0; i < count; i++) {
+            const id = `${read}-${tool}-${i}`;
+            if (tool === 'reasoning') {
+              assistant.parts.push({ ...ids, id, type: 'reasoning', text: 'Checking files', time });
+            } else {
+              const toolState = { ...completed, title: tool };
+              assistant.parts.push({
+                ...ids,
+                id,
+                type: 'tool',
+                tool,
+                callID: id,
+                state: toolState,
+              });
+            }
+          }
+        }
+      }
+    }
     const activeTray = new URLSearchParams(window.location.search).get('activeTray') === '1';
     const activeTrayCount =
       Number.parseInt(

@@ -10,7 +10,16 @@ import {
 } from '../../lib/state';
 import { resetToolCallExpansionState } from '../../lib/tool-call-expansion-state';
 import { getInlinePreviewLayoutSignatures } from '../message-list/row-layout';
-import { emptyPageIcon, searchIcon, terminalIcon } from '../../lib/ui-icons';
+import { STEP_FILES_TOOL } from '../../lib/tool-normalization';
+import {
+  flashIcon,
+  multiplePagesEmptyIcon,
+  pageIcon,
+  searchIcon,
+  terminalIcon,
+  triangleIcon,
+  wrenchIcon,
+} from '../../lib/ui-icons';
 import type { AssistantMessage, Part, ReasoningPart, TextPart, ToolPart } from '../../types';
 import { toCssUrl } from '../UiIcon';
 import {
@@ -365,6 +374,49 @@ describe('AssistantMessageContent', () => {
     expect(item?.classList).not.toContain('assistant-flow-block-starts-bordered');
   });
 
+  it('switches from a text page to stacked pages as the file count grows', () => {
+    const [parts, setParts] = createSignal([toolPart('read-1', 'read')]);
+    cleanup = render(
+      () => (
+        <AssistantMessageContent
+          info={createAssistantMessage()}
+          parts={parts()}
+          textForPart={() => null}
+        />
+      ),
+      container!
+    );
+    flushSolid();
+
+    const fileIcon = () =>
+      document
+        .querySelector<HTMLElement>(
+          '.assistant-activity-summary-measure [data-kind="files"] .ui-icon'
+        )
+        ?.style.getPropertyValue('--ui-icon-mask');
+    expect(fileIcon()).toBe(toCssUrl(pageIcon));
+
+    setParts((current) => [...current, toolPart('read-2', 'read')]);
+    flushSolid();
+    expect(fileIcon()).toBe(toCssUrl(multiplePagesEmptyIcon));
+  });
+
+  it('uses a delta for other changes in the compact summary', () => {
+    const part = toolPart('changes', STEP_FILES_TOOL);
+    part.state = {
+      ...completedToolState({}, ''),
+      metadata: { stepFiles: { otherCount: 3 } },
+    };
+    renderAssistantMessageContent({ parts: [part] });
+    flushSolid();
+
+    expect(container?.textContent).toContain('Explored: 3 other changes');
+    const icon = document.querySelector<HTMLElement>(
+      '.assistant-activity-summary-measure [data-kind="changes"] .ui-icon'
+    );
+    expect(icon?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(triangleIcon));
+  });
+
   it('replaces activity words with icons from right to left as space narrows', () => {
     let resize: ResizeObserverCallback | undefined;
     vi.stubGlobal(
@@ -383,6 +435,8 @@ describe('AssistantMessageContent', () => {
         reasoningPart('reasoning-1'),
         toolPart('grep-1', 'grep'),
         toolPart('bash-1', 'bash'),
+        toolPart('action-1', 'automatic_action'),
+        toolPart('tool-1', 'custom_tool'),
       ],
     });
     flushSolid();
@@ -392,12 +446,7 @@ describe('AssistantMessageContent', () => {
     const measurement = document.querySelector<HTMLElement>('.assistant-activity-summary-measure');
     const nouns = measurement?.querySelectorAll<HTMLElement>('.assistant-activity-summary-noun');
     const icons = measurement?.querySelectorAll<HTMLElement>('.assistant-activity-kind-icon');
-    expect(
-      measurement
-        ?.querySelector<HTMLElement>('[data-kind="files"] .ui-icon')
-        ?.style.getPropertyValue('--ui-icon-mask')
-    ).toBe(toCssUrl(emptyPageIcon));
-    Object.defineProperty(host, 'clientWidth', { configurable: true, value: 256 });
+    Object.defineProperty(host, 'clientWidth', { configurable: true, value: 206 });
     if (measurement) {
       measurement.getBoundingClientRect = () => fixture<DOMRect>({ width: 300 });
     }
@@ -415,19 +464,18 @@ describe('AssistantMessageContent', () => {
     flushSolid();
 
     const summary = container?.querySelector('.assistant-activity-summary-text');
-    expect(summary?.getAttribute('aria-label')).toBe(
-      'Explored: 1 file, 1 thought, 1 search, 1 command'
-    );
+    const fullLabel = 'Explored: 1 file, 1 thought, 1 search, 1 command, 1 action, 1 tool call';
+    expect(summary?.getAttribute('aria-label')).toBe(fullLabel);
     expect(
       [...(summary?.querySelectorAll('.assistant-activity-kind-icon') || [])].map((icon) =>
         icon.getAttribute('data-kind')
       )
-    ).toEqual(['searches', 'commands']);
+    ).toEqual(['searches', 'commands', 'actions', 'tools']);
     expect(
       [...(summary?.querySelectorAll('.assistant-activity-kind-icon') || [])].map((icon) =>
         icon.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
       )
-    ).toEqual([toCssUrl(searchIcon), toCssUrl(terminalIcon)]);
+    ).toEqual([searchIcon, terminalIcon, flashIcon, wrenchIcon].map(toCssUrl));
 
     Object.defineProperty(host, 'clientWidth', { configurable: true, value: 340 });
     // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
@@ -435,7 +483,7 @@ describe('AssistantMessageContent', () => {
     flushSolid();
 
     expect(summary?.querySelector('.assistant-activity-kind-icon')).toBeNull();
-    expect(summary?.textContent).toBe('Explored: 1 file, 1 thought, 1 search, 1 command');
+    expect(summary?.textContent).toBe(fullLabel);
   });
 
   it('keeps inline file edits outside the compact activity disclosure while streaming', () => {
