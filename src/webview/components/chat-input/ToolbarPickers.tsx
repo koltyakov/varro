@@ -1408,12 +1408,7 @@ export function ProviderLimitChip(props: {
           aria-expanded={ariaBoolean(props.expanded)}
         >
           <Show when={props.stale}>
-            <UiIcon
-              source={warningTriangleIcon}
-              class="toolbar-limit-chip-stale"
-              width={11}
-              height={11}
-            />
+            <UiIcon source={warningTriangleIcon} class="toolbar-limit-chip-stale" />
           </Show>
           <span class="toolbar-limit-chip-label">
             <span class="toolbar-meta-full-label">Limits:</span>

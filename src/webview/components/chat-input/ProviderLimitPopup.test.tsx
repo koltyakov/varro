@@ -202,18 +202,52 @@ describe('ProviderLimitPopup', () => {
           ? 'Z.ai quota endpoint rejected credentials (401)'
           : 'Z.ai quota endpoint returned invalid quota data',
     }));
-    const message = container.querySelector('[role="status"]')?.textContent;
-    expect(message).toContain(
+    const warning = container.querySelector('.provider-limit-popup-warning[role="status"]');
+    expect(warning?.textContent).toContain(
       status === 'unsupported' ? 'Authentication failed' : 'invalid quota data'
     );
-    expect(container.textContent).toContain('Retry available at');
-    expect(container.textContent).toContain(
+    expect(
+      warning?.querySelector('.provider-limit-popup-warning-icon')?.getAttribute('aria-hidden')
+    ).toBe('true');
+    const retry = warning?.querySelector('.provider-limit-popup-retry')?.textContent;
+    expect(retry).toContain('Retry available at');
+    expect(retry).toContain(
       new Intl.DateTimeFormat(undefined, {
         dateStyle: 'short',
         timeStyle: 'medium',
       }).format(retryAt)
     );
     expect(container.querySelector('.provider-limit-row')).toBeNull();
+  });
+
+  it('shows one warning without a retry for stale empty quotas and clears it on refresh', () => {
+    const fresh: ProviderLimitStatus = {
+      providerID: 'claude-agent',
+      status: 'available',
+      source: 'provider',
+      checkedAt: Date.now(),
+      windows: [],
+    };
+    const [limit, setLimit] = createSignal<ProviderLimitStatus>({
+      ...fresh,
+      stale: true,
+      note: 'Refresh failed.',
+    });
+    mount('Claude Agent', limit);
+
+    const warnings = container.querySelectorAll('[role="status"]');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.textContent).toBe('Quota data is stale. Refresh failed.');
+    expect(container.querySelector('.provider-limit-popup-retry')).toBeNull();
+    expect(container.querySelector('.provider-limit-popup-empty')).toBeNull();
+    expect(warnings[0]?.nextElementSibling?.classList).toContain('provider-limit-popup-provider');
+
+    setLimit(fresh);
+    flushSolid();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(container.querySelector('.provider-limit-popup-empty')?.textContent).toBe(
+      'No active limits'
+    );
   });
 
   it('marks retained quotas stale and expires their rows without another response', async () => {

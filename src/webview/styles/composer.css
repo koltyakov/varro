@@ -904,11 +904,12 @@
 
 .toolbar-limit-chip-stale {
   margin-right: 2px;
-  color: color-mix(in srgb, var(--color-vscode-warning) 60%, transparent);
 }
 
-.toolbar-limit-chip:hover .toolbar-limit-chip-stale {
+.toolbar-limit-chip-stale,
+.provider-limit-popup-warning-icon {
   color: var(--color-vscode-warning);
+  transform: translateY(-0.5px);
 }
 
 .toolbar-limit-chip-label {
@@ -1186,6 +1187,35 @@
   padding: 4px 0;
 }
 
+.provider-limit-popup-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 16px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  background: color-mix(
+    in srgb,
+    var(--color-vscode-warning) 9%,
+    var(--color-vscode-surface-raised)
+  );
+  color: var(--color-vscode-fg);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.provider-limit-popup-warning-icon {
+  margin-top: calc((1lh - 16px) / 2);
+}
+
+.provider-limit-popup-retry {
+  margin-top: 6px;
+  color: var(--color-vscode-muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+
 .provider-limit-popup-rows {
   display: flex;
   flex-direction: column;
@@ -1386,6 +1416,12 @@
   border-top: 1px solid var(--color-vscode-border-soft);
   color: var(--color-vscode-fg-soft);
   font-size: 10.5px;
+}
+
+.provider-limit-popup-warning + .provider-limit-popup-provider {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .toolbar-picker.icon-only {
