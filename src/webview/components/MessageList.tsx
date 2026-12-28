@@ -10848,6 +10848,18 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             )}
           </Show>
           <FollowupSuggestions
+            onShow={() => {
+              if (initialPositioningSessionId() || !canResumeFollow()) return;
+              // The card can fill space left by a previous collapse. Commit the smaller
+              // spacer before placing the card at the bottom on its first frame.
+              if (appendBottomReserve() > 0) {
+                reconcileAppendBottomReserve();
+                flush();
+              }
+              if (shouldCorrectBottomAfterResize()) {
+                performScroll({ force: true, immediate: true, reconcileReserve: false });
+              }
+            }}
             onRestoreStart={() => {
               const sessionId = state.activeSessionId;
               if (

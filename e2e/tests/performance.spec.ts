@@ -55,6 +55,20 @@ test('persistent status pulses visibly alternate between held states', async ({ 
         throw new Error('status-pulse keyframes are unavailable');
       }
 
+      // Chromium can report a running animation while its start time is still pending.
+      let timer: number | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = window.setTimeout(
+          () => reject(new Error('Timed out waiting for status-pulse to start')),
+          2_000
+        );
+      });
+      try {
+        await Promise.race([animation.ready, timeout]);
+      } finally {
+        window.clearTimeout(timer);
+      }
+
       const startTime = Number(animation.currentTime);
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));

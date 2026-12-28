@@ -48,6 +48,7 @@ export function FollowupSuggestions(props: {
   working: boolean;
   blocked: boolean;
   onRestoreStart?: () => (() => void) | undefined;
+  onShow?: () => void;
 }) {
   const [ready, setReady] = createSignal<ReadyFollowups | null>(null);
   const [sending, setSending] = createSignal(false);
@@ -60,7 +61,6 @@ export function FollowupSuggestions(props: {
     /** The composer held the caret when the menu opened. */
     composerFocused: boolean;
   } | null>(null);
-  // oxlint-disable-next-line no-unassigned-vars -- Assigned by Solid's ref binding.
   let element: HTMLDivElement | undefined;
   let previousScope = '';
   let armedTurn: string | null = null;
@@ -137,6 +137,14 @@ export function FollowupSuggestions(props: {
       )
     );
   });
+
+  function mountSuggestions(node: HTMLDivElement) {
+    element = node;
+    // Let the card and its buttons finish mounting before measuring the new bottom.
+    queueMicrotask(() => {
+      if (node.isConnected) props.onShow?.();
+    });
+  }
 
   function clear() {
     if (element?.isConnected) prepareForMessageBlockRemoval(element);
@@ -527,7 +535,7 @@ export function FollowupSuggestions(props: {
         {(value) => (
           <div
             class="followup-suggestions"
-            ref={element}
+            ref={mountSuggestions}
             role="group"
             aria-label="Suggested next actions"
           >

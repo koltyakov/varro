@@ -470,6 +470,12 @@ for (const cached of [false, true]) {
   });
 }
 
+function expectImmediateFollowups(frames: { card: boolean; bottomGap: number }[]) {
+  const arriving = frames.filter((frame) => frame.card);
+  expect(arriving.length).toBeGreaterThan(0);
+  expect(Math.max(...arriving.map((frame) => frame.bottomGap))).toBeLessThanOrEqual(1);
+}
+
 for (const width of [480, 1280]) {
   for (const turns of [8, 31]) {
     for (const { cacheDelayMs, cacheHit } of [
@@ -582,22 +588,14 @@ for (const width of [480, 1280]) {
           const visible = frames.filter((frame) => frame.visible);
           expect(visible.length).toBeGreaterThan(5);
           expect(visible.every((frame) => frame.answerTop !== null)).toBe(true);
+          expectImmediateFollowups(visible);
           if (cacheHit) {
             expect(visible.every((frame) => frame.card)).toBe(true);
-            expect(Math.max(...visible.map((frame) => frame.bottomGap))).toBeLessThanOrEqual(1);
             const tops = visible.map((frame) => frame.answerTop!);
             expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
           } else {
+            // A cache miss must reveal history before inference completes.
             expect(visible[0]!.card).toBe(false);
-            const arriving = visible.filter((frame) => frame.card);
-            // A miss must reveal history before inference completes, then follow its growth smoothly.
-            expect(arriving.some((frame) => frame.bottomGap > 2)).toBe(true);
-            expect(
-              arriving.some(
-                (frame, index) => index > 0 && frame.bottomGap < arriving[index - 1]!.bottomGap - 1
-              )
-            ).toBe(true);
-            expect(arriving.at(-1)!.bottomGap).toBeLessThanOrEqual(1);
           }
           if (cacheDelayMs)
             expect(frames.some((frame) => !frame.visible && !frame.card)).toBe(true);
@@ -885,15 +883,7 @@ for (const width of [480, 1280]) {
         JSON.stringify(arrivalFrames, null, 2)
       );
       expect(arrivalFrames.every((frame) => frame.visible)).toBe(true);
-      if (!detached) {
-        const arriving = arrivalFrames.filter((frame) => frame.card);
-        expect(arriving.some((frame) => frame.bottomGap > 2)).toBe(true);
-        expect(
-          arriving.some(
-            (frame, index) => index > 0 && frame.bottomGap < arriving[index - 1]!.bottomGap - 1
-          )
-        ).toBe(true);
-      }
+      if (!detached) expectImmediateFollowups(arrivalFrames);
       const suggestions = page.getByRole('group', { name: 'Suggested next actions' });
       await expect(suggestions).toBeVisible();
       await expect(suggestions.locator('.followup-suggestions-actions button')).toHaveCount(3);

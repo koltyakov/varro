@@ -878,8 +878,8 @@ Never show loading and a summary together. Preserve spacing and prevent backward
   Rejections leave cache intact. Persist dismissal only on explicit close or accepted action.
 - On history open, allow at most two seconds behind the cover for cache-only lookup and include hits
   in initial placement. Never generate or wait for pending inference there. Reveal before requesting
-  on a miss. Ease late and live cards without hiding again, stealing focus or reattaching. Reserve
-  dismissal through normal block removal.
+  on a miss. When following, place late and live cards at the bottom on their first frame without
+  easing. Preserve detached reading positions and focus. Reserve dismissal through normal block removal.
 - Show a bounded plain-text summary and zero to three title/prompt pairs with shared tooltips and
   close icon. Send immediately to the owning session, preserving draft and attachments. Disable
   pending buttons. Replace the card with its action in the optimistic batch. On rejection restore
