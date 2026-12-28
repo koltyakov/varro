@@ -106,7 +106,11 @@ import { isFunction } from '../lib/runtime-values';
 import { asRecord, isString } from '../../shared/type-utils';
 import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { BackgroundProcessDialog } from './BackgroundProcessDialog';
-import { discardSideQuestions, staleSideQuestions, toggleSideQuestion } from './chat/side-question';
+import {
+  discardSideQuestions,
+  sideQuestionChanges,
+  toggleSideQuestion,
+} from './chat/side-question';
 import { backgroundProcessView, closeBackgroundProcessView } from '../lib/background-process-view';
 import {
   clearSubagentSessionsRequest,
@@ -213,7 +217,8 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     }
   );
   onCleanup(closeBackgroundProcessView);
-  createEffect(staleSideQuestions, (stale) => {
+  createEffect(sideQuestionChanges, ({ stale, reconnected, url }) => {
+    if (url) for (const view of reconnected) view.serverURL = url;
     if (stale.length) discardSideQuestions((view) => stale.includes(view));
   });
   onCleanup(() => discardSideQuestions());

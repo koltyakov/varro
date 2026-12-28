@@ -90,17 +90,26 @@ export const [sideQuestionParkedKey, setSideQuestionParkedKey] = createSignal(0,
   ownedWrite: true,
 });
 
-/** Threads that can no longer be continued, whether or not their conversation is active. */
-export function staleSideQuestions(): SideQuestionView[] {
+// A managed OpenCode process can get a new port when it restarts.
+const LOCAL_SERVER = /^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/;
+
+/** Check every thread, including minimized ones and those in background conversations. */
+export function sideQuestionChanges() {
   const status = state.serverStatus;
-  return sideQuestionViews().filter((view) => {
-    if (status.state !== 'running' || status.apiVersion !== 2 || status.url !== view.serverURL) {
-      return true;
-    }
+  const reconnected: SideQuestionView[] = [];
+  const stale = sideQuestionViews().filter((view) => {
     // A missing record only means that the conversation is not loaded, not that it was deleted.
     const session = state.sessions.find((entry) => entry.id === view.sessionID);
-    return !!session && session.directory !== view.directory;
+    if (session && session.directory !== view.directory) return true;
+    if (status.state === 'starting' && state.serverReconnecting) return false;
+    if (status.state !== 'running' || status.apiVersion !== 2) return true;
+    if (status.url === view.serverURL) return false;
+    const host = state.serverReconnecting && status.url.match(LOCAL_SERVER)?.[1];
+    if (!host || view.serverURL.match(LOCAL_SERVER)?.[1] !== host) return true;
+    reconnected.push(view);
+    return false;
   });
+  return { stale, reconnected, url: status.state === 'running' ? status.url : undefined };
 }
 
 /** Already sent, but its largest item still explains why a conversation is full. */
@@ -109,7 +118,8 @@ function withoutContext({ largestContext }: CapturedContext): CapturedContext {
 }
 
 function serverUnavailableReason(): string | null {
-  if (state.serverStatus.state !== 'running') return 'Connect to OpenCode';
+  if (state.serverReconnecting || state.serverStatus.state !== 'running')
+    return 'Connect to OpenCode';
   if (state.serverStatus.apiVersion !== 2) return 'Requires OpenCode V2';
   return null;
 }

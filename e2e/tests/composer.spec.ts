@@ -1120,6 +1120,36 @@ test('centers queued message labels without font-specific offsets', async ({ pag
   }
 });
 
+test('switching sessions saves edits to a paused message without another Cmd+S', async ({
+  page,
+}) => {
+  await page.goto('/e2e/harness/index.html?scenario=session-search');
+  await waitForHarnessStartup(page);
+  const open = (sessionId: string) =>
+    postWebviewMessage(page, { type: 'command/open-session', payload: { sessionId } });
+  await open('session-search-alpha');
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  await composer.fill('Draft for later');
+  await composer.press('Meta+s');
+  const row = page.locator('.chat-queue-item.is-paused');
+  await row.hover();
+  await row.getByRole('button', { name: 'Edit queued message' }).click();
+  await expect(composer).toHaveText('Draft for later');
+  await composer.fill('Revised draft for later');
+  await open('session-search-beta');
+  await expect(page.locator('.chat-header-session-title:visible')).toContainText(
+    'Beta rollout notes'
+  );
+  await expect(composer).toHaveText('');
+  await expect(row).toHaveCount(0);
+  await open('session-search-alpha');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('Revised draft for later');
+  await row.hover();
+  await row.getByRole('button', { name: 'Edit queued message' }).click();
+  await expect(composer).toHaveText('Revised draft for later');
+});
+
 test('reorders and edits queued follow-up messages in place', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=todo-queue');
 

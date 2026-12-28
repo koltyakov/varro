@@ -463,6 +463,35 @@ describe('SideQuestionDialog', () => {
     ).toEqual(['2s', '250ms']);
   });
 
+  it.each(['Copy', 'Copy markdown'])(
+    'offers %s for a selected part of a side answer',
+    async (action) => {
+      mount('Why?');
+      flushSolid();
+      await settle();
+      flushSolid();
+      const passage = dialog().querySelector('strong')!;
+      const range = document.createRange();
+      range.selectNodeContents(passage);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      passage.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      flushSolid();
+      await settle();
+      const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+      expect(items.map((item) => item.textContent)).toEqual(['Copy', 'Copy markdown']);
+      expect(document.activeElement).toBe(items[0]);
+      items.find((item) => item.textContent === action)!.click();
+      flushSolid();
+      expect(clipboard.writeClipboard).toHaveBeenCalledExactlyOnceWith(
+        action === 'Copy' ? 'Because' : '**Because**'
+      );
+      expect(document.querySelector('.chat-annotation-popup')).toBeNull();
+      expect(document.activeElement).toBe(dialog());
+      expect(inputText()).toBe('Unsent task draft');
+    }
+  );
+
   it('puts Copy below the answer in a divider row without an extra composer toolbar and preserves the main task', async () => {
     const messages = state.messages;
     mount('Why did the migration fail?');

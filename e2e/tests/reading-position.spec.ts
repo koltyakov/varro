@@ -1,6 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
+import { createChatAnnotation } from '../../src/shared/chat-annotation';
+import type { InitialWebviewState } from '../../src/shared/protocol';
 import type { MessageEntry } from '../../src/webview/types';
 import { installPlaybackCapture, postWebviewMessage } from './helpers';
+import {
+  answerSideQuestion,
+  captureSideQuestions,
+  sidePanel,
+  sideRow,
+} from './side-question-fixture';
 
 const created = 1_780_000_000_000;
 const directory = '/workspace';
@@ -264,16 +272,130 @@ test('closing and reopening the active chat keeps its place', async ({ page }) =
   const block = await readAt(page, 6_000);
   await openFromList(page, 'Reading chat');
   await expect(page.locator('.interactive-list [data-msg-id]').first()).toBeAttached();
+  await expect(page.locator('.chat-messages-loading')).toHaveCount(0);
   await expect.poll(async () => (await firstBlock(page)).id).toBe(block.id);
   expect(Math.abs((await firstBlock(page)).top - block.top)).toBeLessThanOrEqual(1);
 });
 
+const longAnswer = (index: number) =>
+  index === 5
+    ? Array.from({ length: 80 }, (_, line) => `Paragraph ${line}. ${paragraph}`).join('\n\n')
+    : shortAnswer(index);
+
+for (const [kind, shortcut] of [
+  ['new draft', 'Control+s'],
+  ['paused edit', 'Meta+s'],
+  ['paused edit', 'Enter'],
+] as const) {
+  test(`saving a ${kind} with ${shortcut} keeps the paragraph being read`, async ({ page }) => {
+    await open(page, history(reading, 8, longAnswer));
+    const composer = page.getByRole('textbox', { name: 'Message composer' });
+    const row = page.locator('.chat-queue-item.is-paused');
+    if (kind === 'paused edit') {
+      await composer.fill('Draft for later');
+      await composer.press('Meta+s');
+      await row.hover();
+      await row.getByRole('button', { name: 'Edit queued message' }).click();
+      await expect(composer).toHaveText('Draft for later');
+    }
+    const block = await readAt(page, 5_000);
+    expect(block.id).toBe(`${reading}-0005`);
+    expect(block.index).toBeGreaterThan(5);
+    await composer.fill('Revised draft\nwith several lines\nwhile reading the answer.');
+    await expect(jumpButton(page)).toBeVisible();
+    await sampleReveal(page, block);
+    await composer.press(shortcut);
+    await expect(row).toContainText('Revised draft');
+    await expect(composer).toHaveText('');
+    await expectSteadyReveal(page, block);
+    await expect(jumpButton(page)).toBeVisible();
+  });
+}
+
+test('switching chats from the right pane preserves a paused review and reading position', async ({
+  page,
+}) => {
+  const notes = Array.from({ length: 11 }, (_, i) => `Review comment ${i + 1}`);
+  const files = notes.map((note, i) => createChatAnnotation(`Passage ${i + 1}`, note, reading));
+  await page.addInitScript(
+    (varroInitialStateOverrides) => {
+      Object.assign(window, { varroInitialStateOverrides });
+    },
+    {
+      desktopSessionPaneSide: 'right',
+      queuedMessages: [
+        {
+          id: 'paused-review',
+          sessionId: reading,
+          text: files.map((file) => `@${file.relativePath}`).join(' '),
+          paused: true,
+          droppedFiles: files,
+          clipboardImages: [],
+          terminalSelection: null,
+        },
+      ],
+    } satisfies Partial<InitialWebviewState>
+  );
+  await open(page, history(reading, 8, longAnswer));
+  await page.setViewportSize({ width: 1600, height: 960 });
+  await captureSideQuestions(page);
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  await composer.fill('/btw What should we change?');
+  await composer.press('Enter');
+  const panel = sidePanel(page);
+  await expect(panel.getByRole('status')).toBeVisible();
+  await answerSideQuestion(page);
+  await panel.getByLabel('Follow-up question').fill('What about the other case?');
+  await panel.getByRole('button', { name: 'Minimize' }).click();
+  await expect(sideRow(page)).toBeVisible();
+
+  const row = page.locator('.chat-queue-item.is-paused');
+  const edit = async () => {
+    await row.hover();
+    await row.getByRole('button', { name: 'Edit queued message' }).click();
+  };
+  await edit();
+  const chips = composer.locator('.inline-chip');
+  await expect(chips).toHaveText(notes);
+  const block = await readAt(page, 2_500);
+  expect(block.id).toBe(`${reading}-0005`);
+  const passage = page
+    .locator(`[data-msg-id="${block.id}"] .rendered-markdown p`)
+    .nth(block.index + 2);
+  await passage.click({ clickCount: 3 });
+  await passage.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Annotate', exact: true }).click();
+  const note = page.getByRole('textbox', { name: 'Annotation', exact: true });
+  await note.fill('Поддерживаю');
+  await note.press('ControlOrMeta+Enter');
+  await expect(chips).toHaveText([...notes, 'Поддерживаю']);
+  await page.keyboard.insertText('Ещё один вопрос');
+  const sessions = page.locator('.chat-session-sidebar .session-item');
+  await sessions.filter({ hasText: 'Other chat' }).click();
+  await expect(page.locator(`[data-msg-id="${other}-0039"]`)).toBeInViewport();
+  await expect(composer).toHaveText('');
+  await expect(row).toHaveCount(0);
+  await expect(sideRow(page)).toHaveCount(0);
+
+  await sampleReveal(page, block);
+  await sessions.filter({ hasText: 'Reading chat' }).click();
+  await expectSteadyReveal(page, block);
+  await expect(row.getByLabel('12 attachments', { exact: true })).toBeVisible();
+  await expect(row).toContainText('Ещё один вопрос');
+  await edit();
+  await expect(chips).toHaveText([...notes, 'Поддерживаю']);
+  await expect(composer).toContainText('Ещё один вопрос');
+  await chips.last().hover();
+  await expect(page.locator('.chat-annotation-tooltip-quote')).toContainText(
+    `Paragraph ${block.index + 2}.`
+  );
+  await sideRow(page).click();
+  await expect(panel.getByLabel('Follow-up question')).toHaveText('What about the other case?');
+  await expect(panel.locator('strong')).toHaveText('The default was missing.');
+});
+
 test('returning inside one very long reply keeps the same paragraph', async ({ page }) => {
-  const long = (index: number) =>
-    index === 5
-      ? Array.from({ length: 80 }, (_, line) => `Paragraph ${line}. ${paragraph}`).join('\n\n')
-      : shortAnswer(index);
-  await open(page, history(reading, 8, long));
+  await open(page, history(reading, 8, longAnswer));
   const block = await readAt(page, 5_000);
   expect(block).toMatchObject({ id: `${reading}-0005` });
   expect(block.index).toBeGreaterThan(5);

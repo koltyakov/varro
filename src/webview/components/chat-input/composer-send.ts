@@ -552,7 +552,6 @@ export function createComposerSend(options: SendOptions) {
       sendSessionId &&
       (sendableText.trim() || hasQueuedAttachments)
     ) {
-      requestMessageListScrollToBottom();
       const sessionId = sendSessionId;
       const existingQueuedMessage =
         queuedEdit && state.queuedMessages.find((item) => item.id === queuedEdit.id);
@@ -635,6 +634,8 @@ export function createComposerSend(options: SendOptions) {
           visionDelegationAvailable: canDelegateCurrentImages(),
         },
       };
+      // Saving a paused draft leaves the reader where they are until the message is sent.
+      if (!message.paused) requestMessageListScrollToBottom();
       const replaced =
         queuedEdit?.sessionId === sessionId && replaceQueuedMessage(queuedEdit.id, message);
       holdComposerHeightUntilMessageAppend(sessionId);

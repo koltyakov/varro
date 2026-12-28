@@ -34,6 +34,7 @@ import {
 } from '../lib/ui-icons';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { showSessionActionFeedback } from './chat/SessionActionFeedback';
+import { ChatTextAnnotation } from './chat-input/ChatTextAnnotation';
 import { RichComposerArea } from './chat-input/RichComposerArea';
 import { SendControls } from './chat-input/SendControls';
 import { StopButton } from './chat-input/StopButton';
@@ -256,6 +257,7 @@ export function SideQuestionDialog(props: {
           leave(props.onClose);
         }}
       >
+        <ChatTextAnnotation chatRoot={() => dialogRef ?? null} sessionId={props.sessionID} />
         <header class="side-question-header">
           <h2 id={titleID}>Side question</h2>
           <div class="side-question-header-actions">
@@ -336,7 +338,7 @@ export function SideQuestionDialog(props: {
                             { 'is-copied': copied() === index() },
                           ]}
                           aria-label={copied() === index() ? 'Answer copied' : 'Copy answer'}
-                          title={copied() === index() ? 'Copied' : 'Copy answer'}
+                          title={copied() === index() ? 'Copied' : 'Copy answer as Markdown'}
                           onClick={() => void copyAnswer(index())}
                         >
                           <UiIcon

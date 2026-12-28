@@ -49,6 +49,7 @@ import {
   setInputText,
   composerFocusKey,
   setComposerFocusKey,
+  messageListScrollRequestKey,
   currentDraftKey,
   addContextFile,
   addClipboardImage,
@@ -6542,9 +6543,11 @@ describe('ChatInput', () => {
         sendToExtension;
       renderChatInput();
 
+      const scrollKey = messageListScrollRequestKey();
       expect(pressSave({ metaKey, ctrlKey: !metaKey }).defaultPrevented).toBe(true);
       flushSolid();
 
+      expect(messageListScrollRequestKey()).toBe(scrollKey);
       expect(inputText()).toBe('');
       expect(state.droppedFiles).toEqual([]);
       expect(state.terminalSelection).toBeNull();
@@ -6621,6 +6624,149 @@ describe('ChatInput', () => {
       );
       expect(state.queuedMessages).toEqual([]);
     });
+
+    it.each(['shared', 'perSession'] as const)(
+      'keeps unsaved changes to a paused draft when switching chats with %s drafts',
+      async (scope) => {
+        vi.useFakeTimers();
+        setStateAndFlush('draftScope', scope);
+        const otherDraft = scope === 'perSession' ? 'Other chat draft' : '';
+        setStateAndFlush('activeSessionId', 'session-2');
+        setInputTextAndFlush(otherDraft);
+        setStateAndFlush('activeSessionId', 'session-1');
+        setInputTextAndFlush('Draft for later');
+        renderChatInput();
+        pressSave();
+        flushSolid();
+        clickSelectorAndFlush('[aria-label="Edit queued message"]');
+        const file = { path: '/repo/note.txt', relativePath: 'note.txt', type: 'file' as const };
+        addContextFile(file);
+        // Navigation can happen before Solid publishes the attachment or the last keystroke.
+        setInputText('Revised draft @note.txt');
+        setStateAndFlush('activeSessionId', 'session-2');
+        expect(inputText()).toBe(otherDraft);
+        expect(state.droppedFiles).toEqual([]);
+        expect(state.queuedMessageEdit).toBeNull();
+        expect(state.queuedMessages).toHaveLength(1);
+        expect(state.queuedMessages[0]).toMatchObject({
+          sessionId: 'session-1',
+          paused: true,
+          text: 'Revised draft @note.txt',
+          droppedFiles: [file],
+        });
+
+        setInputTextAndFlush('');
+        setStateAndFlush('activeSessionId', 'session-1');
+        await vi.advanceTimersByTimeAsync(1_000);
+        flushSolid();
+        expect(sendMessageMock).not.toHaveBeenCalled();
+        clickSelectorAndFlush('[aria-label="Edit queued message"]');
+        expect(inputText()).toBe('Revised draft @note.txt');
+        expect(state.droppedFiles).toMatchObject([file]);
+        setInputTextAndFlush('Discard these changes');
+        clickSelectorAndFlush('[aria-label="Cancel queued message edit"]');
+        expect(state.queuedMessages[0]?.text).toBe('Revised draft @note.txt');
+      }
+    );
+
+    it('saves attachment-only changes to the paused row and retains its captured document', () => {
+      setStateAndFlush('activeSessionId', 'session-1');
+      setStateAndFlush('editorContext', activeFileContext('old.ts', 'typescript'));
+      setInputTextAndFlush('Check this');
+      renderChatInput();
+      pressSave();
+      flushSolid();
+      setStateAndFlush('editorContext', activeFileContext('other.ts', 'typescript'));
+      clickSelectorAndFlush('[aria-label="Edit queued message"]');
+      const sent = captureBridgeMessages();
+      const attachments = queuedRowAttachments();
+      addClipboardImage(attachments.clipboardImages[0]!);
+      setStateAndFlush('terminalSelection', attachments.terminalSelection);
+      setStateAndFlush('activeSessionId', 'session-2');
+      expect(state.clipboardImages).toEqual([]);
+      expect(state.terminalSelection).toBeNull();
+      expect(
+        sent.find((message) => message.type === 'queued-messages/update')?.payload.messages
+      ).toMatchObject([
+        {
+          sessionId: 'session-1',
+          paused: true,
+          text: 'Check this',
+          droppedFiles: [{ path: '/repo/old.ts' }],
+          clipboardImages: attachments.clipboardImages,
+          terminalSelection: attachments.terminalSelection,
+          queuedContext: { autoAttachedFilePath: '/repo/old.ts' },
+        },
+      ]);
+    });
+
+    it('resets a prior dispatch attempt and respects an excluded document when leaving a paused edit', () => {
+      onTestFinished(() => {
+        setStateAndFlush('currentDocumentEnabled', true);
+        replaceStateAndFlush('currentDocumentEnabledBySession', {});
+      });
+      setStateAndFlush('activeSessionId', 'session-1');
+      const editorContext = activeFileContext('old.ts', 'typescript');
+      setStateAndFlush('editorContext', editorContext);
+      setStateAndFlush('queuedMessages', [
+        {
+          id: 'q1',
+          messageId: 'msg_prior',
+          sessionId: 'session-1',
+          text: 'Original',
+          agent: 'plan',
+          paused: true,
+          droppedFiles: [{ path: '/repo/old.ts', relativePath: 'old.ts', type: 'file' }],
+          queuedContext: {
+            editorContext,
+            currentDocumentEnabled: true,
+            autoAttachedFilePath: '/repo/old.ts',
+          },
+        },
+      ]);
+      renderChatInput();
+      clickSelectorAndFlush('[aria-label="Edit queued message"]');
+      clickSelectorAndFlush('.chat-attachments-container [role="button"][aria-pressed="true"]');
+      setInputTextAndFlush('Updated');
+      setStateAndFlush('activeSessionId', 'session-2');
+      expect(inputText()).toBe('');
+      expect(state.queuedMessageEdit).toBeNull();
+      expect(state.queuedMessages).toMatchObject([
+        {
+          text: 'Updated',
+          sessionId: 'session-1',
+          paused: true,
+          agent: 'plan',
+          droppedFiles: [],
+          queuedContext: { currentDocumentEnabled: false },
+        },
+      ]);
+      expect(state.queuedMessages[0]?.id).not.toBe('q1');
+      expect(state.queuedMessages[0]?.messageId).toBeUndefined();
+    });
+
+    it.each(['unchanged', 'empty', 'unpaused'])(
+      'leaves an %s queue edit alone on navigation',
+      (kind) => {
+        showLoadingSession1();
+        const queued = {
+          id: 'q1',
+          messageId: 'msg_prior',
+          sessionId: 'session-1',
+          paused: kind !== 'unpaused',
+          text: 'Keep the original',
+        };
+        setStateAndFlush('queuedMessages', [queued]);
+        renderChatInput();
+        clickSelectorAndFlush('[aria-label="Edit queued message"]');
+        const sent = captureBridgeMessages();
+        if (kind !== 'unchanged') setInputTextAndFlush(kind === 'empty' ? '' : 'Updated');
+        setStateAndFlush('activeSessionId', 'session-2');
+        expect(sent.some((message) => message.type === 'queued-messages/update')).toBe(false);
+        expect(state.queuedMessages).toEqual([queued]);
+        expect(inputText()).toBe('');
+      }
+    );
 
     it('pauses an existing queue row when saving its edit without duplicating it', async () => {
       vi.useFakeTimers();
@@ -6882,11 +7028,13 @@ describe('ChatInput', () => {
     renderChatInput();
     await settle();
 
+    const scrollKey = messageListScrollRequestKey();
     const queueButton = container?.querySelector<HTMLButtonElement>(
       '[aria-label="Add to queue (Enter)"]'
     );
     clickAndFlush(queueButton);
 
+    expect(messageListScrollRequestKey()).toBe(scrollKey + 1);
     expect(inputText()).toBe('');
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(container?.querySelector('.chat-queue-item')).not.toBeNull();

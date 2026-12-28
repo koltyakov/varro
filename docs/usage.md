@@ -393,10 +393,11 @@ with longer text scrolling inside the bubble. Main-chat bubbles are unchanged.
 Enter sends; Shift+Enter adds a line, and
 the usual undo/redo shortcuts work. Follow-ups include
 the earlier side questions and answers as context without adding them to the main
-conversation. Each response has
-a right-aligned Copy button in the divider row below it, revealed on hover or
-keyboard focus. Send/Stop is vertically centered beside the input rather
-than in a separate toolbar row.
+conversation. The **Copy** button below each answer copies the whole answer as
+Markdown. It appears on hover or keyboard focus. To copy part of an answer,
+select it and right-click. Choose **Copy** for plain text or **Copy markdown**
+to keep formatting.
+Send/Stop is vertically centered beside the input.
 
 The side input stays at one-line height and keeps the caret's line vertically
 centered while typing or moving between lines. Neighboring lines can peek into
@@ -449,8 +450,9 @@ repeats the failed one with its original context and leaves the new draft in the
 Opening another conversation hides the side question without closing it. A pending
 answer keeps generating, and returning to the conversation shows it again with its
 answers and unsent draft. Each conversation keeps one side question, in memory only.
-Deleting the conversation, changing its directory, disconnecting or changing the
-server, or reloading the window discards it at once.
+Open and minimized side questions keep their history and draft while Varro
+reconnects. Stopping the server, switching servers, deleting or moving the
+conversation, or reloading the window discards the side question.
 
 Side questions work while the main task is running or waiting for input. `/btw`
 shows only Send, never Queue, Steer, or Stop and Send. It uses a read-only snapshot
@@ -464,6 +466,7 @@ Queued messages belong to the session where they were created and dispatch from 
 
 - Drag the handle, or focus it and press `ArrowUp` or `ArrowDown`, to reorder messages within the same session.
 - Pause or resume an individual message. `Option`/`Alt`-click applies the same action to every queued message for that session.
+- Press `Cmd+S` / `Ctrl+S` in the composer to save a paused message without losing your place in the chat. Switching chats while editing it saves your changes and keeps the message paused in the same queue position. Choose **Edit** to continue or **Cancel** to discard the current edit.
 - Send a queued message immediately as a steering message, retry a failed send, edit it when the composer is clear, or remove it.
 - Text, selected agent, files, diagnostics, terminal selections, pasted images, and native PDFs are persisted in VS Code workspace state across window and webview reloads. Binary attachment data stays in extension-host persistence instead of synchronous webview storage.
 - Successfully dispatched and explicitly removed messages leave the queue. Failed messages remain available for retry.

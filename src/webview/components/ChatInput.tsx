@@ -859,7 +859,12 @@ export function ChatInput(
     });
   }
 
-  const { applyComposerEditState, cancelQueuedMessageEdit, editQueuedMessage } = createQueuedEdit({
+  const {
+    applyComposerEditState,
+    cancelQueuedMessageEdit,
+    editQueuedMessage,
+    leaveQueuedMessageEdit,
+  } = createQueuedEdit({
     ownsQueuedMessage,
     composerSessionId,
     invalidatePendingPdfAttachments,
@@ -1339,7 +1344,7 @@ export function ChatInput(
     onBeforeDraftSwitch(() => {
       invalidatePendingPdfAttachments();
       clearPendingTableAttachments();
-      if (queuedMessageEdit()?.sessionId === composerSessionId()) cancelQueuedMessageEdit();
+      if (queuedMessageEdit()?.sessionId === composerSessionId()) leaveQueuedMessageEdit();
       if (editingMessage()?.sessionId === composerSessionId()) cancelMessageEdit();
     })
   );

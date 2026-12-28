@@ -52,7 +52,8 @@ function trimToMessages(range: Range, inMessage: (node: Node) => boolean): Range
 export function ChatTextAnnotation(props: {
   chatRoot: () => HTMLElement | null;
   sessionId: string | null;
-  onSave: (file: DroppedFile) => void;
+  /** Side questions support copying selections without attaching notes to the main chat. */
+  onSave?: (file: DroppedFile) => void;
 }) {
   const [selection, setSelection] = createSignal<AnnotationSelection | null>(null);
   const [editing, setEditing] = createSignal(false);
@@ -76,10 +77,9 @@ export function ChatTextAnnotation(props: {
   const close = () => {
     clearHighlight();
     if (popup?.contains(document.activeElement)) {
-      props
-        .chatRoot()
-        ?.querySelector<HTMLElement>('.interactive-list')
-        ?.focus({ preventScroll: true });
+      const root = props.chatRoot();
+      const target = root?.querySelector<HTMLElement>('.interactive-list') ?? root;
+      target?.focus({ preventScroll: true });
     }
     setSelection(null);
   };
@@ -87,7 +87,9 @@ export function ChatTextAnnotation(props: {
   function open(event: MouseEvent) {
     if (event.defaultPrevented || !props.sessionId || !(event.target instanceof Element)) return;
     const root = props.chatRoot();
-    const log = event.target.closest('.interactive-list');
+    const log = event.target.closest(
+      props.onSave ? '.interactive-list' : '.side-question-answer .chat-turn-content'
+    );
     if (!root || !log || !root.contains(log)) return;
     if (event.target.closest('input, textarea, [contenteditable="true"], .chat-input-container'))
       return;
@@ -97,7 +99,7 @@ export function ChatTextAnnotation(props: {
       const element = node instanceof Element ? node : node.parentElement;
       return (
         log.contains(node) &&
-        !!element?.closest('.interactive-item-container') &&
+        (!props.onSave || !!element?.closest('.interactive-item-container')) &&
         !element?.closest('input, textarea, [contenteditable="true"], .chat-input-container')
       );
     };
@@ -222,7 +224,8 @@ export function ChatTextAnnotation(props: {
 
   function save() {
     const current = selection();
-    if (!current || current.sessionId !== props.sessionId || !note().trim()) return;
+    if (!props.onSave || !current || current.sessionId !== props.sessionId || !note().trim())
+      return;
     try {
       props.onSave(createChatAnnotation(current.text, note(), current.sessionId));
       close();
@@ -237,11 +240,11 @@ export function ChatTextAnnotation(props: {
         <Portal>
           {/* The installed CSS optimizer does not recognize the Custom Highlight selector yet. */}
           <style data-chat-annotation-highlight>{`
-            .interactive-list ::highlight(${SELECTION_HIGHLIGHT}) {
+            :is(.interactive-list, .side-question-body) ::highlight(${SELECTION_HIGHLIGHT}) {
               background-color: var(--vscode-editor-selectionBackground, color-mix(in srgb, var(--color-vscode-accent) 30%, transparent));
               color: var(--color-vscode-fg);
             }
-            .interactive-list .link-leading-content > img::highlight(${SELECTION_HIGHLIGHT}) {
+            :is(.interactive-list, .side-question-body) .link-leading-content > img::highlight(${SELECTION_HIGHLIGHT}) {
               background-color: transparent;
             }
           `}</style>
@@ -274,14 +277,16 @@ export function ChatTextAnnotation(props: {
               when={editing()}
               fallback={
                 <>
-                  <button
-                    type="button"
-                    class="dropdown-item"
-                    role="menuitem"
-                    onClick={() => setEditing(true)}
-                  >
-                    Annotate
-                  </button>
+                  <Show when={props.onSave}>
+                    <button
+                      type="button"
+                      class="dropdown-item"
+                      role="menuitem"
+                      onClick={() => setEditing(true)}
+                    >
+                      Annotate
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="dropdown-item"

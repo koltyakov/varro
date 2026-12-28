@@ -4,6 +4,8 @@ import { storePath } from '@solidjs/signals';
 import {
   state,
   currentDraftKey,
+  readLatestDraftText,
+  replaceQueuedMessage,
   writeOwnedDraft,
   setState,
   resetPastedImageIndex,
@@ -14,10 +16,16 @@ import {
   overrideCurrentDocumentEnabledForSession,
   stripClipboardImagePlaceholders,
 } from '../../lib/state';
+import type { QueuedMessage } from '../../lib/app-state-types';
+import { getQueuedAttachmentSnapshot } from '../../hooks/session/session-send';
+import { describeDraft } from '../../lib/unconfirmed-send';
 import { postMessage } from '../../lib/bridge';
 import { type MessageEditContext } from '../../lib/message-edit-state';
 import { isSamePath } from '../../lib/path-display';
-import { getSelectionRangesFromEditorContext } from '../../../shared/context-files';
+import {
+  getSelectionRangesFromEditorContext,
+  mergeContextFile,
+} from '../../../shared/context-files';
 import { type QueuedMessageItem } from './QueuedMessages';
 import { steeringQueuedMessageIds } from './queued-steer';
 import {
@@ -25,8 +33,27 @@ import {
   dispatchingQueuedMessageId,
   canEditQueuedMessage,
   activeContextEnabled,
+  createAttachmentID,
 } from './composer-context';
 import { normalizeEditFiles, applyEditContext } from './edit-context';
+
+/** The document chip represents this file separately from the editable attachments. */
+function autoAttachedFile(queued: QueuedMessage) {
+  const context = queued.queuedContext;
+  const active = context?.editorContext.activeFile;
+  if (!active || !context.currentDocumentEnabled) return;
+  const path = context.autoAttachedFilePath;
+  return queued.droppedFiles?.find((file) => {
+    if (!isSamePath(file.path, path ?? active.path)) return false;
+    if (path) return true;
+    // Older queues have no explicit provenance. Generated files had no sequence.
+    const ranges = getSelectionRangesFromEditorContext(context.editorContext.selection);
+    return (
+      file.attachmentSequence === undefined &&
+      JSON.stringify(file.lineRanges ?? []) === JSON.stringify(ranges)
+    );
+  });
+}
 
 interface EditingOptions {
   ownsQueuedMessage: (item: (typeof state.queuedMessages)[number]) => boolean;
@@ -69,7 +96,70 @@ export function createQueuedEdit(options: EditingOptions) {
   let queuedEditDraftKey: string | null = untrack(() =>
     state.queuedMessageEdit?.sessionId === composerSessionId() ? currentDraftKey() : null
   );
-  function cancelQueuedMessageEdit() {
+
+  function savePausedEditBeforeSwitch(id: string) {
+    // Read the outgoing tray in the route transaction, before Solid publishes the last edit.
+    setState((draft) => {
+      const queued = draft.queuedMessages.find((item) => item.id === id);
+      if (!queued?.paused || queued.sessionId !== composerSessionId() || !ownsQueuedMessage(queued))
+        return;
+
+      const text = readLatestDraftText();
+      if (
+        !text.trim() &&
+        !draft.droppedFiles.length &&
+        !draft.clipboardImages.length &&
+        !draft.nativePdfs.length &&
+        !draft.terminalSelection &&
+        !draft.attachedDiagnostics
+      )
+        return;
+
+      // Keep the row's captured context, even if the editor or model changed since Cmd+S.
+      const attachments = getQueuedAttachmentSnapshot(draft);
+      const context = queued.queuedContext;
+      const currentDocumentEnabled = activeContextEnabled(queued.sessionId);
+      const automatic = autoAttachedFile(queued);
+      if (
+        text === queued.text &&
+        (!context || context.currentDocumentEnabled === currentDocumentEnabled)
+      ) {
+        const original = describeDraft(
+          '',
+          getQueuedAttachmentSnapshot({
+            ...queued,
+            droppedFiles: (queued.droppedFiles ?? []).filter((file) => file !== automatic),
+            clipboardImages: queued.clipboardImages ?? [],
+            terminalSelection: queued.terminalSelection ?? null,
+          })
+        );
+        const current = describeDraft('', attachments);
+        if (current.saved === original.saved && current.held === original.held) return;
+      }
+
+      const { messageId, ...revision } = queued;
+      // The host keeps the previous attempt's message ID for the same queue ID.
+      if (messageId) revision.id = createAttachmentID();
+      if (context && currentDocumentEnabled !== context.currentDocumentEnabled) {
+        revision.queuedContext = {
+          ...context,
+          currentDocumentEnabled,
+          autoAttachedFilePath: undefined,
+        };
+      } else if (automatic && context) {
+        const files = attachments.droppedFiles ?? [];
+        const index = files.findIndex((file) => isSamePath(file.path, automatic.path));
+        if (index < 0) files.push(automatic);
+        else {
+          files[index] = mergeContextFile(files[index], automatic);
+          revision.queuedContext = { ...context, autoAttachedFilePath: undefined };
+        }
+      }
+      replaceQueuedMessage(queued.id, { ...revision, ...attachments, text });
+    });
+  }
+
+  function finishQueuedMessageEdit(reason: 'cancel' | 'switch') {
     const edit = queuedMessageEdit();
     if (!edit) return;
     if (
@@ -83,22 +173,22 @@ export function createQueuedEdit(options: EditingOptions) {
       queuedEditDraftKey = null;
       return;
     }
-    (() => {
-      setQueuedMessageEdit(null);
-      setHistoryIndex(null);
-      setHistoryDraft('');
-      setCompletionIndex(0);
-      setSuppressCompletion(false);
-      clearContextFiles();
-      setState(storePath('terminalSelection', null));
-      setState(storePath('attachedDiagnostics', null));
-      setState(storePath('inlineProblems', []));
-      clearClipboardImages();
-      clearNativePdfs();
-      invalidatePendingPdfAttachments();
-      resetPastedImageIndex();
-      setComposerValue('');
-    })();
+    if (reason === 'switch') savePausedEditBeforeSwitch(edit.id);
+    setQueuedMessageEdit(null);
+    queuedEditDraftKey = null;
+    setHistoryIndex(null);
+    setHistoryDraft('');
+    setCompletionIndex(0);
+    setSuppressCompletion(false);
+    clearContextFiles();
+    setState(storePath('terminalSelection', null));
+    setState(storePath('attachedDiagnostics', null));
+    setState(storePath('inlineProblems', []));
+    clearClipboardImages();
+    clearNativePdfs();
+    invalidatePendingPdfAttachments();
+    resetPastedImageIndex();
+    setComposerValue('');
     postMessage({ type: 'files/clear' });
     postMessage({ type: 'terminal-selection/clear' });
   }
@@ -132,20 +222,8 @@ export function createQueuedEdit(options: EditingOptions) {
           queuedContext.currentDocumentEnabled
         );
       }
-      const autoAttachedFile = queuedContext?.editorContext.activeFile;
-      const autoAttachedPath = queuedContext?.autoAttachedFilePath;
-      const files = (queued.droppedFiles ?? []).filter((file) => {
-        if (!autoAttachedFile || !queuedContext?.currentDocumentEnabled) return true;
-        if (!isSamePath(file.path, autoAttachedPath ?? autoAttachedFile.path)) return true;
-        if (autoAttachedPath) return false;
-        // Queues saved before auto-attachment provenance was recorded have no
-        // sequence on their generated file. Keep explicitly attached files.
-        const ranges = getSelectionRangesFromEditorContext(queuedContext.editorContext.selection);
-        return (
-          file.attachmentSequence !== undefined ||
-          JSON.stringify(file.lineRanges ?? []) !== JSON.stringify(ranges)
-        );
-      });
+      const automatic = autoAttachedFile(queued);
+      const files = (queued.droppedFiles ?? []).filter((file) => file !== automatic);
       queuedEditDraftKey = currentDraftKey();
       applyComposerEditState(
         {
@@ -161,5 +239,10 @@ export function createQueuedEdit(options: EditingOptions) {
       setQueuedMessageEdit({ id: queued.id, sessionId: queued.sessionId });
     })();
   }
-  return { applyComposerEditState, cancelQueuedMessageEdit, editQueuedMessage };
+  return {
+    applyComposerEditState,
+    cancelQueuedMessageEdit: () => finishQueuedMessageEdit('cancel'),
+    editQueuedMessage,
+    leaveQueuedMessageEdit: () => finishQueuedMessageEdit('switch'),
+  };
 }

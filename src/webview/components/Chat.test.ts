@@ -5553,6 +5553,52 @@ describe('header status badges', () => {
     );
   });
 
+  it.each([4096, 5000])(
+    'keeps the side question and its draft through a reconnect on port %i',
+    async (port) => {
+      openSideQuestionInSession1();
+      await runNextFrame();
+      const view = sideQuestionView()!;
+      view.thread.updateDraft('Unsent follow-up', 6);
+      flushSolid();
+      const panel = document.querySelector('.side-question-dialog');
+      expect(panel).not.toBeNull();
+      applyState((draft) => {
+        draft.serverReconnecting = true;
+        draft.serverStatus = { state: 'starting' };
+      });
+      expect(panel?.isConnected).toBe(true);
+      expect(view.thread.unavailableReason()).toBe('Connect to OpenCode');
+      applyState(
+        storePath('serverStatus', {
+          state: 'running',
+          url: `http://localhost:${port}`,
+          apiVersion: 2,
+        })
+      );
+      applyState(storePath('serverReconnecting', false));
+      await runNextFrame();
+      expect(sideQuestionView()).toBe(view);
+      expect(view.thread.question()).toBe('Unsent follow-up');
+      expect(view.thread.caret()).toBe(6);
+      expect(view.thread.unavailableReason()).toBeNull();
+    }
+  );
+
+  it('discards the thread when a reconnect leads to another host', async () => {
+    openSideQuestionInSession1();
+    await runNextFrame();
+    applyState((draft) => {
+      draft.serverReconnecting = true;
+      draft.serverStatus = { state: 'starting' };
+    });
+    applyState(
+      storePath('serverStatus', { state: 'running', url: 'http://elsewhere:4096', apiVersion: 2 })
+    );
+    applyState(storePath('serverReconnecting', false));
+    expect(sideQuestionView()).toBeNull();
+  });
+
   it.each(['directory', 'server', 'recycle bin', 'deleted'] as const)(
     'discards a hidden side question on a %s change',
     async (change) => {

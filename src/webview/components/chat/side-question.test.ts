@@ -24,7 +24,7 @@ import {
   sideQuestionParkedKey,
   sideQuestionUnavailableReason,
   sideQuestionView,
-  staleSideQuestions,
+  sideQuestionChanges,
 } from './side-question';
 import { inputText, resetDefaultAppState, setInputText, setState, state } from '../../lib/state';
 
@@ -274,10 +274,10 @@ describe('side-question prompt compatibility and context', () => {
     setState(storePath('activeSessionId', null));
     setState(storePath('sessions', []));
     flushSolid();
-    expect(staleSideQuestions()).toEqual([]);
+    expect(sideQuestionChanges().stale).toEqual([]);
     setState(storePath('serverStatus', { state: 'stopped' }));
     flushSolid();
-    expect(staleSideQuestions()).toHaveLength(1);
+    expect(sideQuestionChanges().stale).toHaveLength(1);
   });
 
   it('blocks a disabled problems marker rather than stripping it from the prompt', () => {

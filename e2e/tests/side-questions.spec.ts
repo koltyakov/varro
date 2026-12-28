@@ -8,6 +8,7 @@ import {
   answerSideQuestion as answer,
   captureSideQuestions,
   sidePanel,
+  sideRow,
 } from './side-question-fixture';
 import type { SideQuestionHarnessWindow } from './side-question-fixture';
 
@@ -206,6 +207,74 @@ async function expectTwoLineQuestionBubble(question: Locator, requireOverflow = 
 }
 
 for (const width of [390, 1100]) {
+  test(`copies a formatted selection from a side answer at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await prepare(page);
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            document.documentElement.dataset.copiedText = text;
+          },
+        },
+      });
+    });
+    const composer = page.locator('.rich-composer').first();
+    await composer.fill('/btw Why?');
+    await composer.press('Enter');
+    const dialog = sidePanel(page);
+    await expect(dialog.getByRole('status')).toBeVisible();
+    await answer(page);
+    const passage = dialog.locator('strong');
+    await passage.click({ clickCount: 3 });
+    await passage.click({ button: 'right' });
+    const menu = page.getByRole('menu', { name: 'Selected text actions' });
+    await expect(menu.getByRole('menuitem')).toHaveText(['Copy', 'Copy markdown']);
+    await menu.getByRole('menuitem', { name: 'Copy markdown' }).click();
+    await expect(page.locator('html')).toHaveAttribute(
+      'data-copied-text',
+      '**The default was missing.**'
+    );
+    await expect(dialog).toBeFocused();
+  });
+
+  test(`a minimized side question keeps answers and the draft through reconnect at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await prepare(page);
+    const composer = page.locator('.rich-composer').first();
+    await composer.fill('/btw Why?');
+    await composer.press('Enter');
+    const dialog = sidePanel(page);
+    await expect(dialog.getByRole('status')).toBeVisible();
+    await answer(page);
+    const input = dialog.getByLabel('Follow-up question');
+    await input.fill('What should I change?');
+    await dialog.getByRole('button', { name: 'Minimize' }).click();
+    const row = sideRow(page);
+    await expect(row).toBeVisible();
+    await postWebviewMessage(page, { type: 'server/status', payload: { state: 'starting' } });
+    await expect(page.getByText('Reconnecting to server')).toBeVisible();
+    await expect(row).toBeVisible();
+    await postWebviewMessage(page, {
+      type: 'server/status',
+      payload: { state: 'running', url: 'mock://opencode', apiVersion: 2 },
+    });
+    await expect(page.getByText('Reconnecting to server')).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    await row.click();
+    await expect(dialog.locator('strong')).toHaveText('The default was missing.');
+    await expect(input).toHaveText('What should I change?');
+    expect(
+      await page.evaluate(() => {
+        // SAFETY: Only the isolated harness captures side-question requests.
+        return (window as SideQuestionHarnessWindow).sideQuestionRequests?.length;
+      })
+    ).toBe(1);
+  });
+
   test(`side questions preserve text context and use normal attachment chips at ${width}px`, async ({
     page,
   }) => {

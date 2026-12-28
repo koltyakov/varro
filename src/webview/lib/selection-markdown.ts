@@ -151,7 +151,10 @@ export function selectionMarkdown(range: Range): string | null {
   });
   let fragment: Node = selected;
   // cloneContents omits the common ancestor, even when selecting text inside a link or list item.
-  while (ancestor && !ancestor.matches('.interactive-item-container, .interactive-list')) {
+  while (
+    ancestor &&
+    !ancestor.matches('.interactive-item-container, .interactive-list, .side-question-answer')
+  ) {
     const wrapper = ancestor.cloneNode(false);
     if (ancestor.tagName === 'OL' && wrapper instanceof Element)
       preserveOrderedStart(ancestor, wrapper, range);
