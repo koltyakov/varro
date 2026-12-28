@@ -103,9 +103,14 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       const requestId = getString(payload?.requestId);
       const action = payload?.action;
       const provider = payload?.provider;
+      const recordingId = getString(payload?.recordingId);
       if (
         !requestId ||
         requestId.length > 128 ||
+        (payload?.recordingId !== undefined &&
+          (!recordingId ||
+            recordingId.length > 128 ||
+            (action !== 'cancel' && action !== 'stop'))) ||
         (provider !== undefined && provider !== 'handy' && provider !== 'hex') ||
         (action !== 'status' && action !== 'start' && action !== 'stop' && action !== 'cancel')
       )
@@ -115,6 +120,7 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
         payload: { requestId, action },
       };
       if (provider) result.payload.provider = provider;
+      if (recordingId) result.payload.recordingId = recordingId;
       return result;
     }
     case 'context/request':

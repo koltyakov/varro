@@ -212,6 +212,7 @@ try {
     entryPoints: [path.join(source, 'activate.ts')],
     outfile: path.join(extension, manifest.main),
     bundle: true,
+    loader: { '.svg': 'text' },
     platform: 'node',
     mainFields: ['module', 'main'],
     format: 'cjs',

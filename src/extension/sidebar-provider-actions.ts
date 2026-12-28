@@ -33,6 +33,7 @@ type ConfigPayload = Extract<
 type OpenPathPayload = Parameters<MessageRouterCallbacks['openPath']>[0];
 
 export interface SidebarProviderActionDeps {
+  viewId: string;
   dictationIntegration: DictationIntegration;
   contextProvider: ContextProvider;
   extensionId: string;
@@ -268,13 +269,20 @@ export function createSidebarProviderActions(
   };
 
   return {
-    requestDictation: async ({ requestId, action, provider }) => {
+    requestDictation: async ({ requestId, action, provider, recordingId }) => {
       const payload = await deps.dictationIntegration.request(
         action,
         (status) => {
           deps.post({ type: 'dictation/result', payload: { requestId, ...status } });
         },
-        provider
+        provider,
+        {
+          viewId: deps.viewId,
+          requestId,
+          recordingId,
+          onPhrase: (text) =>
+            deps.post({ type: 'dictation/phrase', payload: { recordingId: requestId, text } }),
+        }
       );
       deps.post({ type: 'dictation/result', payload: { requestId, ...payload } });
     },

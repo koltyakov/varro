@@ -1,10 +1,16 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import type { DictationRecordingState, WebviewMessage } from '../../src/shared/protocol';
+import type {
+  DictationRecordingState,
+  DictationStatus,
+  ExtensionMessage,
+  WebviewMessage,
+} from '../../src/shared/protocol';
 import { waitForHarnessStartup } from './helpers';
 
 interface DictationHarnessWindow extends Window {
   dictationActions?: string[];
+  dictationPhrase?: (text: string) => void;
   dictationState?: DictationRecordingState;
   __varroE2E?: { requests: Array<{ path: string }> };
 }
@@ -196,10 +202,7 @@ for (const provider of ['handy', 'hex'] as const) {
   }
 }
 
-async function openDictationComposer(
-  page: Page,
-  dictation: { running: boolean; state: DictationRecordingState }
-) {
+async function openDictationComposer(page: Page, dictation: Omit<DictationStatus, 'available'>) {
   await page.setViewportSize({ width: 440, height: 800 });
   await page.goto('/e2e/harness/index.html?scenario=blank');
   await waitForHarnessStartup(page);
@@ -234,6 +237,178 @@ async function openDictationComposer(
   await page.locator('.dropdown-item').filter({ hasText: 'GPT-4.1 mini' }).click();
   await expect(page.locator('.model-picker-btn .provider-icon')).toBeVisible();
 }
+
+test('a disabled Hex mic explains the missing permission', async ({ page }) => {
+  const reason = 'Turn on Hex in System Settings → Privacy & Security → Accessibility.';
+  await openDictationComposer(page, {
+    provider: 'hex',
+    running: false,
+    state: 'idle',
+    disabledReason: reason,
+  });
+  const mic = page.locator('.toolbar-dictation-button');
+  await expect(mic).toBeDisabled();
+  await mic.hover();
+  const tooltip = page.getByRole('tooltip');
+  await expect(tooltip).toHaveText(reason);
+  await expect(tooltip).toBeInViewport({ ratio: 1 });
+  await expect(mic).toHaveAccessibleDescription(reason);
+});
+
+test('focusing a second window does not light its Rec indicator or interrupt the first', async ({
+  page,
+}) => {
+  const other = await page.context().newPage();
+  for (const view of [page, other]) {
+    await openDictationComposer(view, { provider: 'hex', running: true, state: 'idle' });
+    await view.evaluate(() => {
+      // SAFETY: Both isolated pages share this simulated desktop capture. Only
+      // the page that started it knows its own request ID.
+      const harness = window as DictationHarnessWindow;
+      const send = harness.__sendToExtension;
+      let recordingId: string | undefined;
+      harness.__sendToExtension = (message) => {
+        // SAFETY: The test harness receives typed messages from the composer.
+        const request = message as WebviewMessage;
+        if (request.type !== 'dictation/request') return send?.(message);
+        const { action, requestId } = request.payload;
+        if (action === 'start') {
+          recordingId = requestId;
+          localStorage.setItem('test:hex', 'recording');
+        } else if (action !== 'status') {
+          recordingId = undefined;
+          localStorage.removeItem('test:hex');
+        }
+        const state = localStorage.getItem('test:hex') ? 'recording' : 'idle';
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'dictation/result',
+              payload: {
+                requestId,
+                recordingId,
+                state,
+                available: true,
+                running: true,
+                provider: 'hex',
+              },
+            },
+          })
+        );
+      };
+    });
+  }
+  const mic = page.locator('.toolbar-dictation-button');
+  const otherMic = other.locator('.toolbar-dictation-button');
+  await page.bringToFront();
+  await mic.click();
+  await expect(page.locator('.composer-dictation-status')).toBeVisible();
+  await other.bringToFront();
+  await other.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(otherMic).toHaveAttribute('aria-pressed', 'false');
+  await expect(other.locator('.composer-dictation-status')).toHaveCount(0);
+  await expect(other.locator('.chat-input-container[data-dictation-requested="true"]')).toHaveCount(
+    0
+  );
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(mic).toHaveAttribute('aria-pressed', 'true');
+  await mic.click();
+  await expect(page.locator('.composer-dictation-status')).toHaveCount(0);
+});
+
+test('Hex inserts paused phrases at the caret, drains on finish and protects manual edits', async ({
+  page,
+}) => {
+  await openDictationComposer(page, { provider: 'hex', running: true, state: 'idle' });
+  await page.evaluate(() => {
+    // SAFETY: The isolated harness owns the message bridge. No real microphone is opened.
+    const harness = window as DictationHarnessWindow;
+    const send = harness.__sendToExtension;
+    const post = (data: ExtensionMessage) =>
+      window.dispatchEvent(new MessageEvent('message', { data }));
+    let recordingId: string | undefined;
+    harness.dictationActions = [];
+    harness.__sendToExtension = (message) => {
+      // SAFETY: The harness receives typed messages from the composer.
+      const request = message as WebviewMessage;
+      if (request.type !== 'dictation/request') return send?.(message);
+      const { action, requestId } = request.payload;
+      harness.dictationActions?.push(action);
+      if (action === 'start') {
+        recordingId = requestId;
+        harness.dictationPhrase = (text) =>
+          post({ type: 'dictation/phrase', payload: { recordingId: requestId, text } });
+      } else if (action !== 'status') {
+        if (!recordingId || request.payload.recordingId !== recordingId)
+          throw new Error('Wrong recording');
+        if (action === 'stop') harness.dictationPhrase?.('last');
+        recordingId = undefined;
+      }
+      post({
+        type: 'dictation/result',
+        payload: {
+          requestId,
+          recordingId,
+          available: true,
+          running: true,
+          provider: 'hex',
+          state: recordingId ? 'recording' : 'idle',
+        },
+      });
+    };
+  });
+  const phrase = (text: string) =>
+    page.evaluate((value) => {
+      // SAFETY: Only this isolated test creates the simulated recording.
+      (window as DictationHarnessWindow).dictationPhrase?.(value);
+    }, text);
+  const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
+  const mic = page.locator('.toolbar-dictation-button');
+  await composer.fill('Before after');
+  await composer.press('End');
+  for (let i = 0; i < 5; i++) await composer.press('ArrowLeft');
+  await mic.click();
+  await phrase('first');
+  await expect(composer).toHaveText('Before first after');
+  await expect(mic).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await phrase('second');
+  await expect(composer).toHaveText('Before first second after');
+  await mic.click();
+  await expect(composer).toHaveText('Before first second last after');
+  await expect(mic).toHaveAttribute('aria-pressed', 'false');
+  await expect(composer).toBeFocused();
+  await mic.click();
+  await phrase('remove');
+  await expect(composer).toContainText('remove');
+  await mic.click({ button: 'right' });
+  await expect(composer).toHaveText('Before first second last after');
+  await mic.click();
+  await phrase('keep');
+  await expect(composer).toContainText('keep');
+  await page.keyboard.insertText('!');
+  await expect(mic).toHaveAttribute('aria-pressed', 'false');
+  await phrase('late');
+  await expect(composer).toHaveText('Before first second last keep! after');
+  const result = await page.evaluate(() => {
+    // SAFETY: The harness logs requests to the fake extension.
+    const harness = window as DictationHarnessWindow;
+    return {
+      actions: harness.dictationActions,
+      sent: harness.__varroE2E?.requests.some((request) => request.path.includes('/prompt_async')),
+    };
+  });
+  expect(result.actions?.filter((action) => action !== 'status')).toEqual([
+    'start',
+    'stop',
+    'start',
+    'cancel',
+    'start',
+    'cancel',
+  ]);
+  expect(result.sent).toBe(false);
+});
 
 async function narrowToolbar(page: Page) {
   const layouts = [];

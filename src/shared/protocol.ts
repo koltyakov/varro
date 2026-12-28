@@ -1226,7 +1226,12 @@ export type DictationAction = 'status' | 'start' | 'stop' | 'cancel';
 export type DictationRecordingState = 'idle' | 'recording' | 'processing' | 'unknown';
 export type DictationStatus = {
   available: boolean;
+  /** The provider's dictation listener is running. The app alone may be open during setup. */
   running: boolean;
+  /** Guidance for a disabled mic after a successful status check. */
+  disabledReason?: string;
+  /** Start request that owns continuous dictation in this composer. */
+  recordingId?: string;
   state: DictationRecordingState;
   provider?: DictationProvider;
   /** Orders state observations and unsolicited updates within this host. */
@@ -1235,6 +1240,7 @@ export type DictationStatus = {
 };
 
 export type ExtensionMessage =
+  | { type: 'dictation/phrase'; payload: { recordingId: string; text: string } }
   | {
       type: 'dictation/result';
       payload: DictationStatus & { requestId: string };
@@ -1404,7 +1410,12 @@ export type PromptCacheHistorySample = {
 export type WebviewMessage =
   | {
       type: 'dictation/request';
-      payload: { requestId: string; action: DictationAction; provider?: DictationProvider };
+      payload: {
+        requestId: string;
+        action: DictationAction;
+        provider?: DictationProvider;
+        recordingId?: string;
+      };
     }
   | { type: 'context/request' }
   | { type: 'workspace/select'; payload: { path: string; requestId: number } }

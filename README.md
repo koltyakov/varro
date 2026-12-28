@@ -83,7 +83,7 @@ On v2, `/pause` interrupts the run and pauses its queue in the current view. Res
 
 ### Dictation with Handy or Hex
 
-Install and configure [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) to enable the microphone button. Start the app yourself, then click the mic to start or finish dictation; right-click to cancel. The app inserts the text into the focused composer. Varro never launches either app or changes its settings.
+Open [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) and click the mic to dictate. With a supported local Hex model, a short pause adds each phrase to your draft. The mic stays on so you can keep speaking. Click again to finish or right-click to cancel.
 
 Both integrations require a local desktop extension host, not SSH, WSL, or containers. See [dictation setup](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex) for app detection and CLI requirements.
 

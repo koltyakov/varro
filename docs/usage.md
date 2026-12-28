@@ -344,9 +344,15 @@ Varro restores unsent text, explicit file and folder attachments, and pasted ima
 
 ### Dictation with Handy or Hex
 
-Install and configure [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) to enable the microphone button. Start the app yourself, then click the mic to start or finish dictation; right-click to cancel. The app inserts the text into the focused composer. Varro never launches either app or changes its settings.
+Open [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex), finish the app's setup, then click the mic in the composer. If Hex is open but the mic is disabled, hover over it for setup instructions.
 
-Varro automatically uses the running app, preferring Hex when both are running. Both apps are detected in standard installation locations and on `PATH`. Handy needs CLI remote-control support; Hex needs `hex status --json` and `hex dictation start|stop|cancel --json`. Disable Handy's Auto Submit to review text before sending. Both integrations require a local desktop extension host, not SSH, WSL, or containers.
+With a supported local Hex model, Varro sends each phrase to Hex after about 600 ms of quiet. It inserts the new text at the caret as soon as Hex returns it and keeps listening. Click the mic again to add the last phrase and stop. Right-click to discard the current recording and restore the original draft. Typing, switching chats or hiding the view stops recording and keeps the text already inserted. Varro never sends the draft for you.
+
+Continuous dictation uses Hex's desktop microphone and a temporary local Hex helper. Varro keeps audio in memory. The helper can load a second copy of the installed model, so the first phrase may take longer and memory use may rise while recording. Recordings stop after 10 minutes. Varro does not download models or change Hex settings.
+
+With Handy, remote Hex models or Hex versions without desktop audio streaming, click the mic again to have the app insert the recording into the focused composer. Right-click to cancel. Disable Handy's Auto Submit to review text before sending.
+
+Varro prefers Hex when both apps are running. It checks standard installation locations and `PATH`. Handy needs CLI remote-control support. Hex needs `hex status --json` and `hex dictation start|stop|cancel --json`. Both integrations require a local desktop extension host. They are unavailable over SSH, in WSL and in containers.
 
 ### Side questions
 

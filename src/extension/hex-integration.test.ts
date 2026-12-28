@@ -1,7 +1,9 @@
 /* oxlint-disable anti-slop/no-module-mocking -- Dictation discovery and CLI tests must never activate installed apps or microphones. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecFileOptions } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { delimiter, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import type { JsonObject } from '../shared/type-utils';
 
 interface TestEnvironment {
@@ -22,6 +24,7 @@ const mocks = vi.hoisted(() => {
     stat: vi.fn(),
     access: vi.fn(),
     readFile: vi.fn(),
+    spawn: vi.fn(),
     runFile:
       vi.fn<
         (
@@ -33,6 +36,7 @@ const mocks = vi.hoisted(() => {
   };
 });
 vi.mock('node:child_process', () => ({
+  spawn: mocks.spawn,
   execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: mocks.runFile }),
 }));
 vi.mock('node:fs/promises', () => ({
@@ -44,6 +48,8 @@ vi.mock('vscode', () => ({
   env: mocks.env,
 }));
 
+import { DictationIntegration } from './dictation-integration';
+import { HandyIntegration } from './handy-integration';
 import { HexIntegration } from './hex-integration';
 
 function output(reply: JsonObject) {
@@ -119,30 +125,85 @@ describe('HexIntegration', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not run commands when missing, not running, or not listening', async () => {
+  it('does not run commands when missing or not running', async () => {
     const integration = new HexIntegration();
     mocks.stat.mockRejectedValue(new Error('missing'));
     expect(await integration.request('start')).toMatchObject({ available: false, running: false });
     expect(mocks.runFile).not.toHaveBeenCalled();
     mocks.stat.mockResolvedValue({ isFile: () => true });
     mocks.runFile.mockRejectedValue(refusal('not-running', 'Hex is not running'));
-    expect(await integration.request('status')).toMatchObject({
+    const stopped = await integration.request('status');
+    expect(stopped).toMatchObject({
       available: true,
       running: false,
       state: 'idle',
     });
-    expect(await integration.request('start')).toMatchObject({
-      running: false,
-      error: expect.stringContaining('Start Hex'),
-    });
-    mocks.runFile.mockResolvedValue(
-      output({ status: 'status', listener: { running: false }, capture: { state: 'unknown' } })
-    );
+    expect(stopped.disabledReason).toBeUndefined();
     expect(await integration.request('start')).toMatchObject({
       running: false,
       error: expect.stringContaining('Start Hex'),
     });
     expect(mocks.runFile.mock.calls.every(([, args]) => args[0] === 'status')).toBe(true);
+  });
+
+  it('explains why an open Hex cannot dictate and recovers when the listener starts', async () => {
+    const integration = new HexIntegration();
+    // Hex 3.9.1 answers status even while macOS Accessibility access is missing.
+    const waiting = output({
+      version: 6,
+      status: 'status',
+      listener: { running: false, status: 'Waiting for setup' },
+      capture: { state: 'idle' },
+      permissions: {
+        ready: false,
+        microphone: 'ready',
+        accessibility: 'needs-settings',
+        transcription_model: true,
+      },
+    });
+    mocks.runFile.mockResolvedValueOnce(waiting).mockResolvedValueOnce(waiting);
+    const blocked = await integration.request('status');
+    expect(blocked).toMatchObject({
+      available: true,
+      running: false,
+      disabledReason: 'Turn on Hex in System Settings → Privacy & Security → Accessibility.',
+    });
+    expect(blocked.error).toBeUndefined();
+    expect(await integration.request('start')).toMatchObject({
+      running: false,
+      error: blocked.disabledReason,
+    });
+    expect(mocks.runFile.mock.calls.map(([, args]) => args)).toEqual([
+      ['status', '--json'],
+      ['status', '--json'],
+    ]);
+    const ready = await integration.request('status');
+    expect(ready.running).toBe(true);
+    expect(ready.disabledReason).toBeUndefined();
+  });
+
+  it.each([
+    ['Waiting for setup', { microphone: 'needs-settings' }, 'Microphone'],
+    ['Waiting for setup', { accessibility: 'needs-restart' }, 'reopen Hex'],
+    ['Waiting for setup', { microphone: 'needs-request' }, 'microphone'],
+    ['Waiting for setup', { transcription_model: false }, 'transcription model'],
+    ['Waiting for setup', undefined, 'setup'],
+    ['No microphone', undefined, 'microphone'],
+    [undefined, undefined, 'dictation settings'],
+  ] as const)('explains an inactive listener (%s, %j)', async (status, permissions, reason) => {
+    mocks.runFile.mockResolvedValueOnce(
+      output({
+        status: 'status',
+        listener: { running: false, status },
+        capture: { state: 'unknown' },
+        permissions,
+      })
+    );
+    expect(await new HexIntegration().request('start')).toMatchObject({
+      running: false,
+      error: expect.stringContaining(reason),
+    });
+    expect(mocks.runFile).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -291,6 +352,18 @@ describe('HexIntegration', () => {
     integration.dispose();
   });
 
+  it('does not take ownership when another window wins the race to start Hex', async () => {
+    const integration = new HexIntegration();
+    mocks.runFile
+      .mockResolvedValueOnce(statusOutput())
+      .mockResolvedValueOnce(output({ status: 'done', changed: false }));
+    mocks.capture.state = 'recording';
+    expect(await integration.request('start')).toMatchObject({ running: false, state: 'idle' });
+    await integration.request('cancel');
+    expect(mocks.runFile.mock.calls.filter(([, args]) => args[0] === 'dictation')).toHaveLength(1);
+    integration.dispose();
+  });
+
   it('does not publish an old in-flight observation after cancellation or disposal', async () => {
     const integration = new HexIntegration();
     const notify = vi.fn();
@@ -313,5 +386,392 @@ describe('HexIntegration', () => {
     integration.dispose();
     await vi.advanceTimersByTimeAsync(5000);
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('continuous Hex dictation', () => {
+  const voice = new Float32Array(8000).fill(0.2);
+  const silence = new Float32Array(9600); // 600 ms at 16 kHz
+  const target = { viewId: 'sidebar', requestId: 'start', onPhrase: vi.fn() };
+  const end = { ...target, requestId: 'stop', recordingId: 'start' };
+  const start = vi.fn();
+  const cancel = vi.fn();
+  const close = vi.fn();
+  const transcribe = vi.fn();
+  const capabilities = vi.fn();
+  const models = vi.fn();
+  const heartbeat = vi.fn();
+  const network = vi.fn<(url: string, options: RequestInit) => Promise<Response>>();
+  const helper = {
+    type: 'ready',
+    pid: 123,
+    apiVersion: '2',
+    token: 'hex_helper',
+    url: 'http://127.0.0.1:4568',
+  };
+  let audio: ReadableStream<Uint8Array>;
+  let integration: DictationIntegration;
+  let releaseAudio: () => void;
+  let received: Promise<void>;
+  const observed = vi.fn();
+
+  function deferTranscription() {
+    let resolve: (result: { transcript: string }) => void;
+    transcribe.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      })
+    );
+    return (transcript: string) => resolve({ transcript });
+  }
+
+  function microphone(...chunks: Float32Array[]) {
+    let ready: () => void;
+    received = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const pieces = chunks.flatMap((chunk) => {
+      const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      return [bytes.subarray(0, 3), bytes.subarray(3)];
+    });
+    audio = new ReadableStream(
+      {
+        start(controller) {
+          releaseAudio = () => controller.close();
+        },
+        pull(controller) {
+          const piece = pieces.shift();
+          if (piece) controller.enqueue(piece);
+          else ready();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+  }
+
+  function spawnHelper(ready: JsonObject) {
+    const stdout = new PassThrough();
+    const child = Object.assign(new EventEmitter(), {
+      pid: helper.pid,
+      exitCode: null,
+      signalCode: null,
+      stdout,
+      stdin: Object.assign(new EventEmitter(), {
+        end: () => {
+          close();
+          queueMicrotask(() => child.emit('close'));
+        },
+      }),
+    });
+    queueMicrotask(() => {
+      stdout.write('  ');
+      stdout.write(`${JSON.stringify(ready)}\n`);
+    });
+    return child;
+  }
+
+  beforeEach(() => {
+    vi.spyOn(HandyIntegration.prototype, 'request').mockResolvedValue({
+      available: false,
+      running: false,
+      state: 'idle',
+    });
+    mocks.runFile.mockImplementation(async (_file, args) => {
+      if (args[0] === 'dictation') {
+        mocks.capture.state = args[1] === 'start' ? 'recording' : 'idle';
+        return output({ status: 'done' });
+      }
+      return output({
+        status: 'status',
+        version: 6,
+        listener: { running: true },
+        capture: { state: mocks.capture.state },
+        model: { id: 'parakeet_unified_en', language: 'en', installed: true },
+      });
+    });
+    mocks.readFile.mockResolvedValue(
+      JSON.stringify({ apiVersion: '2', port: 4567, token: 'hex_desktop' })
+    );
+    mocks.spawn.mockImplementation(() => spawnHelper(helper));
+    start.mockResolvedValue({ id: 7, ownerToken: 'hex_recording', sampleRate: 16000 });
+    capabilities.mockReturnValue({ serviceCapture: true });
+    models.mockReturnValue([{ id: 'parakeet_unified_en', installed: true }]);
+    vi.stubGlobal('fetch', network);
+    network.mockImplementation(async (url, options) => {
+      const { pathname, searchParams, origin } = new URL(url);
+      const headers = new Headers(options.headers);
+      if (options.redirect !== 'error') throw new Error('Unexpected redirect policy');
+      if (origin === helper.url && headers.get('authorization') === 'Bearer hex_helper') {
+        if (pathname === '/models') return Response.json(models());
+        if (pathname === '/transcriptions' && options.method === 'POST')
+          return Response.json(
+            await transcribe({
+              model: searchParams.get('model'),
+              language: searchParams.get('language'),
+              audio: { data: options.body, contentType: headers.get('content-type') },
+            })
+          );
+      }
+      if (
+        origin !== 'http://127.0.0.1:4567' ||
+        headers.get('authorization') !== 'Bearer hex_desktop'
+      )
+        throw new Error('Wrong desktop endpoint');
+      if (pathname === '/capabilities') return Response.json(capabilities());
+      if (pathname === '/dictations' && options.method === 'POST')
+        return Response.json(await start(JSON.parse(String(options.body))), { status: 201 });
+      if (headers.get('x-hex-dictation-token') !== 'hex_recording')
+        throw new Error('Wrong capture');
+      if (pathname === '/dictations/7/audio') {
+        options.signal?.addEventListener('abort', releaseAudio, { once: true });
+        return new Response(audio, { headers: { 'content-type': 'application/octet-stream' } });
+      }
+      if (pathname === '/dictations/7/cancel') cancel();
+      else if (pathname === '/dictations/7/heartbeat') heartbeat();
+      else throw new Error('Unexpected Hex API request');
+      return new Response(null, { status: 204 });
+    });
+    integration = new DictationIntegration();
+    microphone(voice, silence, voice);
+  });
+  afterEach(() => {
+    integration.dispose();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('inserts on a pause, stays with the initiating view, then drains the last phrase exactly once', async () => {
+    transcribe
+      .mockResolvedValueOnce({ transcript: ' First. ' })
+      .mockResolvedValueOnce({ transcript: 'Second.' });
+    await integration.request('status', undefined, undefined, target);
+    expect(network).not.toHaveBeenCalled();
+    expect(await integration.request('start', observed, undefined, target)).toMatchObject({
+      provider: 'hex',
+      state: 'recording',
+      recordingId: 'start',
+    });
+    await received;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(target.onPhrase.mock.calls).toEqual([['First.']]);
+    expect(start).toHaveBeenCalledExactlyOnceWith({ source: 'Varro' });
+    expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith(
+      '/Applications/Hex.app/Contents/MacOS/hex',
+      ['service', '--embedded'],
+      expect.any(Object)
+    );
+    expect(transcribe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'parakeet_unified_en',
+        language: 'en',
+        audio: { data: expect.any(Buffer), contentType: 'audio/wav' },
+      })
+    );
+    const other = { ...target, viewId: 'editor' };
+    expect(await integration.request('status', undefined, undefined, other)).toMatchObject({
+      running: false,
+    });
+    integration.release(other.viewId);
+    await integration.request('cancel', undefined, 'hex', { ...end, recordingId: 'old' });
+    expect(await integration.request('status', undefined, undefined, target)).toMatchObject({
+      recordingId: 'start',
+    });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(await integration.request('stop', observed, 'hex', end)).toMatchObject({
+      state: 'idle',
+    });
+    expect(target.onPhrase.mock.calls).toEqual([['First.'], ['Second.']]);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    await integration.request('stop', undefined, 'hex', end);
+    expect(mocks.runFile.mock.calls.every(([, args]) => args[0] === 'status')).toBe(true);
+  });
+
+  it('renews the microphone lease only while recording', async () => {
+    microphone(silence);
+    await integration.request('start', observed, undefined, target);
+    await received;
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    await integration.request('cancel', observed, 'hex', end);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it('releases the helper and stops listening after repeated lease failures', async () => {
+    microphone(silence);
+    heartbeat.mockImplementation(() => {
+      throw new Error('Hex closed');
+    });
+    await integration.request('start', observed, undefined, target);
+    await received;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(heartbeat).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(observed).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'idle', error: expect.stringContaining('microphone') })
+    );
+  });
+
+  it.each([{ pid: 456 }, { url: 'http://example.invalid:4568' }, { apiVersion: '1' }])(
+    'closes an unexpected helper before contacting it: %j',
+    async (invalid) => {
+      mocks.spawn.mockImplementationOnce(() => spawnHelper({ ...helper, ...invalid }));
+      const result = await integration.request('start', observed, undefined, target);
+      expect(result.state).toBe('recording');
+      expect(result.recordingId).toBeUndefined();
+      expect(network).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(mocks.runFile.mock.calls.filter(([, args]) => args[0] === 'dictation')).toHaveLength(
+        1
+      );
+    }
+  );
+
+  it('falls back before opening the mic when the helper lacks the selected model', async () => {
+    models.mockReturnValue([{ id: 'parakeet_unified_en', installed: false }]);
+    await integration.request('start', observed, undefined, target);
+    expect(network.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/capabilities',
+      '/models',
+    ]);
+    expect(start).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['cancel', 'hidden', 'dispose'] as const)(
+    'drops in-flight text on %s',
+    async (reason) => {
+      const complete = deferTranscription();
+      await integration.request('start', observed, undefined, target);
+      await received;
+      await vi.advanceTimersByTimeAsync(1);
+      if (reason === 'cancel') await integration.request('cancel', observed, 'hex', end);
+      else if (reason === 'hidden') integration.release(target.viewId);
+      else integration.dispose();
+      complete('Late');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(target.onPhrase).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(observed).not.toHaveBeenCalled();
+    }
+  );
+
+  it('releases the mic and reports a transcription error to the starting view', async () => {
+    transcribe.mockRejectedValueOnce(new Error('Model failed'));
+    await integration.request('start', observed, undefined, target);
+    await received;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(observed).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'idle', error: expect.stringContaining('Model failed') })
+    );
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a queued start when the view closes during a status check', async () => {
+    const status = integration.request('status', undefined, undefined, {
+      ...target,
+      viewId: 'other',
+    });
+    const pending = integration.request('start', observed, undefined, target);
+    integration.release(target.viewId);
+    await status;
+    expect(await pending).toMatchObject({ state: 'idle' });
+    expect(network).not.toHaveBeenCalled();
+    expect(mocks.runFile.mock.calls.every(([, args]) => args[0] === 'status')).toBe(true);
+  });
+
+  it('keeps two paused phrases in order and skips a blank result', async () => {
+    microphone(voice, silence, voice, silence, voice, silence);
+    const complete = deferTranscription();
+    transcribe
+      .mockResolvedValueOnce({ transcript: '  ' })
+      .mockResolvedValueOnce({ transcript: 'Last' });
+    await integration.request('start', observed, undefined, target);
+    await received;
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    complete('First');
+    await integration.request('stop', observed, 'hex', end);
+    expect(target.onPhrase.mock.calls).toEqual([['First'], ['Last']]);
+    expect(transcribe).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not send CLI commands to a service recording owned by another app', async () => {
+    mocks.runFile.mockResolvedValue(
+      output({
+        status: 'status',
+        listener: { running: true },
+        capture: { state: 'recording', recording: 'service' },
+      })
+    );
+    const status = await integration.request('stop', observed, 'hex', target);
+    expect(status).toMatchObject({
+      running: false,
+      state: 'idle',
+      disabledReason: 'Another app is using Hex dictation.',
+    });
+    expect(mocks.runFile.mock.calls.every(([, args]) => args[0] === 'status')).toBe(true);
+  });
+
+  it('shows a CLI recording only in the starting view, even across extension hosts with the same view ID', async () => {
+    capabilities.mockReturnValueOnce({ serviceCapture: false });
+    const otherWindow = new DictationIntegration();
+    try {
+      expect(await integration.request('start', observed, undefined, target)).toMatchObject({
+        state: 'recording',
+      });
+      const editor = { ...target, viewId: 'editor' };
+      const sidebar = { ...target, requestId: 'other-window' };
+      for (const [host, view] of [
+        [otherWindow, sidebar],
+        [integration, editor],
+      ] as const) {
+        for (const action of ['status', 'start', 'cancel', 'stop'] as const) {
+          expect(await host.request(action, undefined, 'hex', view)).toMatchObject({
+            running: false,
+            state: 'idle',
+            disabledReason: expect.stringContaining('Hex'),
+          });
+        }
+      }
+      expect(mocks.runFile.mock.calls.filter(([, args]) => args[0] === 'dictation')).toHaveLength(
+        1
+      );
+      expect(await integration.request('status', undefined, undefined, target)).toMatchObject({
+        state: 'recording',
+      });
+      await integration.request('stop', observed, 'hex', target);
+      expect(await otherWindow.request('status', undefined, undefined, sidebar)).toMatchObject({
+        state: 'idle',
+        running: true,
+      });
+    } finally {
+      otherWindow.dispose();
+    }
+  });
+
+  it('uses the CLI if desktop capture is unavailable but never retries an uncertain start', async () => {
+    capabilities.mockReturnValueOnce({ serviceCapture: false });
+    expect(await integration.request('start', observed, undefined, target)).toMatchObject({
+      state: 'recording',
+      provider: 'hex',
+    });
+    expect(mocks.runFile.mock.calls.filter(([, args]) => args[0] === 'dictation')).toHaveLength(1);
+    expect(start).not.toHaveBeenCalled();
+    await integration.request('stop', observed, 'hex', target);
+    start.mockRejectedValueOnce(new Error('Capture did not respond'));
+    const status = await integration.request('start', observed, undefined, target);
+    expect(status.error).toContain('Capture did not respond');
+    expect(mocks.runFile.mock.calls.filter(([, args]) => args[0] === 'dictation')).toHaveLength(2);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

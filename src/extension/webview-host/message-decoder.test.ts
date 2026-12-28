@@ -80,6 +80,10 @@ describe('webview message validation', () => {
     for (const action of ['status', 'start', 'stop', 'cancel']) {
       const message = { type: 'dictation/request', payload: { requestId: 'dictation-1', action } };
       expect(parseWebviewMessage(message)).toEqual(message);
+      const scoped = { ...message, payload: { ...message.payload, recordingId: 'start' } };
+      expect(parseWebviewMessage(scoped)).toEqual(
+        action === 'stop' || action === 'cancel' ? scoped : null
+      );
       for (const provider of ['handy', 'hex']) {
         const withProvider = { ...message, payload: { ...message.payload, provider } };
         expect(parseWebviewMessage(withProvider)).toEqual(withProvider);
@@ -93,6 +97,8 @@ describe('webview message validation', () => {
       { requestId: '1', action: '--anything' },
       { requestId: '1', action: 'start', provider: 'other' },
       { requestId: '1', action: 'start', provider: null },
+      { requestId: '1', action: 'cancel', recordingId: '' },
+      { requestId: '1', action: 'stop', recordingId: 'x'.repeat(129) },
     ]) {
       expect(parseWebviewMessage({ type: 'dictation/request', payload })).toBeNull();
     }

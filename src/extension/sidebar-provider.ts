@@ -1101,6 +1101,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         updateStatusBarItem: () => this.updateStatusBarItem(),
         postThemeUpdate: () => webviewSession.postThemeUpdate(),
         onHidden: () => {
+          this.dictationIntegration.release(webviewContext.viewId);
           const endpoint = endpointRef.endpoint;
           if (endpoint?.webviewSession.isReady)
             endpoint.missedText = { chat: this.openChat(endpoint), text: new MissedStreamText() };
@@ -1487,6 +1488,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
     const messageRouter = new MessageRouter(
       createSidebarProviderActions({
+        viewId: webviewContext.viewId,
         dictationIntegration: this.dictationIntegration,
         contextProvider: this.contextProvider,
         extensionId: this.extensionId,
@@ -3345,6 +3347,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private setEndpointReady(endpoint: WebviewEndpoint, ready: boolean) {
+    if (!ready) this.dictationIntegration.release(endpoint.viewId);
     if (endpoint.ready === ready) return;
     endpoint.ready = ready;
     if (!ready) endpoint.siblingAlertsKey = '';
@@ -4679,6 +4682,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   async dispose() {
+    // An in-flight ownership check could restart the server during the first await.
+    this.providerFileRefresh.beginDispose();
     this.server.off('status', this.quotaContinuations.wake);
     await this.quotaContinuations.dispose();
     this.dictationIntegration.dispose();
@@ -4706,7 +4711,6 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.sessionReconcileIntervalMs = 0;
     }
     this.sessionState.dispose();
-    this.providerFileRefresh.beginDispose();
     for (const endpoint of this.endpoints) {
       this.setEndpointReady(endpoint, false);
       endpoint.focused = false;

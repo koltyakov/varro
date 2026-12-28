@@ -30,11 +30,16 @@ describe('parseExtensionMessage', () => {
       payload: { requestId: '1', available: true, running: true, state: 'idle' },
     };
     expectAccepted(message);
+    expectAccepted({ ...message, payload: { ...message.payload, recordingId: 'start' } });
     for (const provider of ['handy', 'hex']) {
       const withProvider = { ...message, payload: { ...message.payload, provider } };
       expectAccepted(withProvider);
     }
     expectAccepted({ ...message, payload: { ...message.payload, error: 'Start Handy' } });
+    expectAccepted({
+      ...message,
+      payload: { ...message.payload, running: false, disabledReason: 'Finish setup in Hex.' },
+    });
     for (const payload of [
       {},
       { ...message.payload, running: 'true' },
@@ -45,10 +50,25 @@ describe('parseExtensionMessage', () => {
       { ...message.payload, revision: Infinity },
       { ...message.payload, revision: 1.5 },
       { ...message.payload, error: 1 },
+      { ...message.payload, disabledReason: true },
+      { ...message.payload, recordingId: 1 },
       { ...message.payload, provider: 'other' },
       { ...message.payload, requestId: '' },
     ]) {
       expectRejected({ ...message, payload });
+    }
+  });
+  it('validates each phrase and its originating recording', () => {
+    const payload = { recordingId: 'start', text: 'Hello' };
+    expectAccepted({ type: 'dictation/phrase', payload });
+    for (const invalid of [
+      { recordingId: '' },
+      { recordingId: 1 },
+      { text: false },
+      { text: ' ' },
+      { text: 'x'.repeat(32769) },
+    ]) {
+      expectRejected({ type: 'dictation/phrase', payload: { ...payload, ...invalid } });
     }
   });
   it('validates session transfer notices without accepting malformed destinations', () => {

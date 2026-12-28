@@ -32,6 +32,7 @@ import { asRecord, isBoolean, isNumber, isString } from './type-utils';
 import type { UnknownRecord } from './type-utils';
 
 const KNOWN_TYPES = new Set<string>([
+  'dictation/phrase',
   'dictation/result',
   'server/status',
   'server/restart-blocked',
@@ -112,6 +113,20 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
   if (!isKnownExtensionMessageType(type)) return null;
 
   switch (type) {
+    case 'dictation/phrase': {
+      const payload = asRecord(record.payload);
+      if (
+        !payload ||
+        !isString(payload.recordingId) ||
+        !payload.recordingId ||
+        payload.recordingId.length > 128 ||
+        !isString(payload.text) ||
+        !payload.text.trim() ||
+        payload.text.length > 32_768
+      )
+        return null;
+      return { type, payload: { recordingId: payload.recordingId, text: payload.text } };
+    }
     case 'dictation/result': {
       const payload = asRecord(record.payload);
       if (
@@ -121,6 +136,11 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         payload.requestId.length > 128 ||
         !isBoolean(payload.available) ||
         !isBoolean(payload.running) ||
+        (payload.recordingId !== undefined &&
+          (!isString(payload.recordingId) ||
+            !payload.recordingId ||
+            payload.recordingId.length > 128)) ||
+        (payload.disabledReason !== undefined && !isString(payload.disabledReason)) ||
         (payload.provider !== undefined &&
           payload.provider !== 'handy' &&
           payload.provider !== 'hex') ||
@@ -142,6 +162,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         state: payload.state,
       };
       if (payload.error !== undefined) result.error = payload.error;
+      if (payload.recordingId !== undefined) result.recordingId = payload.recordingId;
+      if (payload.disabledReason !== undefined) result.disabledReason = payload.disabledReason;
       if (payload.provider === 'handy' || payload.provider === 'hex')
         result.provider = payload.provider;
       if (isNumber(payload.revision)) result.revision = payload.revision;

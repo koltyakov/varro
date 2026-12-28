@@ -120,6 +120,69 @@ import { resetSessionStatusSnapshotTracking, sessionStore } from '../lib/stores/
 import { suppressExpectedHugeFanIn } from '../../test/expected-solid-diagnostics';
 
 describe('composer dictation integration', () => {
+  it.each(['switch chats', 'edit', 'clear'] as const)(
+    'rejects a late phrase even before Solid publishes the change when I %s',
+    async (change) => {
+      const sent: WebviewMessage[] = [];
+      let recordingId: string | undefined;
+      defaultBridgeSend = (message) => {
+        if (message.type !== 'dictation/request') return;
+        sent.push(message);
+        const { action, requestId } = message.payload;
+        if (action === 'start') recordingId = requestId;
+        if (action === 'cancel') return;
+        queueMicrotask(() =>
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: {
+                type: 'dictation/result',
+                payload: {
+                  requestId,
+                  recordingId,
+                  provider: 'hex',
+                  available: true,
+                  running: true,
+                  state: recordingId ? 'recording' : 'idle',
+                },
+              },
+            })
+          )
+        );
+      };
+      fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
+        defaultBridgeSend;
+      setStateAndFlush('activeSessionId', 'first');
+      addContextFile({ path: '/repo/example.ts', relativePath: 'example.ts', type: 'file' });
+      renderChatInput();
+      await flushOneTick();
+      const mic = container!.querySelector<HTMLButtonElement>('.toolbar-dictation-button')!;
+      mic.click();
+      await flushOneTick();
+      const phrase = (text: string) =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'dictation/phrase', payload: { recordingId, text } },
+          })
+        );
+      phrase('One');
+      phrase('two.');
+      flushSolid();
+      expect(inputText()).toBe('One two.');
+      expect(container!.querySelector('.chat-attachment-chip')?.textContent).toContain(
+        'example.ts'
+      );
+      if (change === 'switch chats') setState(storePath('activeSessionId', 'second'));
+      else setInputText(change === 'edit' ? 'Manual change' : '');
+      phrase('Late text');
+      flushSolid();
+      expect(inputText()).toBe(
+        change === 'switch chats' ? 'One two.' : change === 'edit' ? 'Manual change' : ''
+      );
+      expect(sent.at(-1)).toMatchObject({ payload: { action: 'cancel', recordingId } });
+      expect(mic.getAttribute('aria-pressed')).toBe('false');
+    }
+  );
+
   it('places the mic immediately before Attach and focuses the composer on activation', async () => {
     const sent: WebviewMessage[] = [];
     defaultBridgeSend = (message) => {

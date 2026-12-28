@@ -1,6 +1,6 @@
-import { ariaBoolean } from '../../lib/aria';
-import { Show, createSignal, onCleanup, onSettled } from 'solid-js';
+import { Show, createEffect, createSignal, onCleanup, onSettled, untrack } from 'solid-js';
 import type { DictationAction, DictationProvider, WebviewMessage } from '../../../shared/protocol';
+import { ariaBoolean } from '../../lib/aria';
 import { onMessage, postMessage } from '../../lib/bridge';
 import { microphoneIcon, microphoneSpeakingSolidIcon } from '../../lib/ui-icons';
 import { Tooltip } from '../Tooltip';
@@ -9,8 +9,15 @@ import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 
 const REQUEST_TIMEOUT_MS = 25_000;
 
+export type DictationDraft = {
+  current(): boolean;
+  insert(phrase: string): void;
+  discard(): void;
+};
+
 export function DictationButton(props: {
   focusComposer: () => void;
+  beginDictation?: () => DictationDraft;
   remote: boolean;
   /** Hides the mic while its dictation app is not running. */
   hideInactive?: boolean;
@@ -22,13 +29,16 @@ export function DictationButton(props: {
 }) {
   const [available, setAvailable] = createSignal(false);
   const [running, setRunning] = createSignal(false);
+  const [disabledReason, setDisabledReason] = createSignal<string>();
   const [provider, setProvider] = createSignal<DictationProvider>();
   const providerName = () => (provider() === 'hex' ? 'Hex' : 'Handy');
   // Prefer observed app state; Handy can fall back to the requested state
   // when its optional lifecycle logs are unavailable.
   const [activationRequested, setActivationRequested] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
-  let queuedAction: Exclude<DictationAction, 'status'> | undefined;
+  // Like pending, this must be visible to a synchronous bridge reply.
+  let draft: { id: string; target: DictationDraft } | undefined;
+  let queuedAction: (() => void) | undefined;
   let watchedRequestId: string | undefined;
   let lastRevision = -1;
   let pending:
@@ -38,9 +48,11 @@ export function DictationButton(props: {
   const label = () => `${activationRequested() ? 'Stop' : 'Start'} ${providerName()} dictation`;
   const tooltip = () =>
     !running()
-      ? `Open ${providerName()} to dictate`
+      ? (disabledReason() ?? `Open ${providerName()} to dictate`)
       : activationRequested()
-        ? 'Click to finish dictation'
+        ? draft
+          ? 'Pause to insert text. Click to finish or right-click to discard.'
+          : 'Click to finish dictation'
         : 'Click to dictate. Click again when done.';
 
   const visible = () => {
@@ -63,24 +75,58 @@ export function DictationButton(props: {
     if (needsFit) props.onVisibilityChange?.(nextAvailable);
   }
 
-  function request(action: DictationAction) {
+  function release(recordingId: string) {
+    postMessage({
+      type: 'dictation/request',
+      payload: { action: 'cancel', provider: 'hex', requestId: crypto.randomUUID(), recordingId },
+    });
+  }
+
+  function detach() {
+    const active = draft;
+    if (!active) return;
+    draft = undefined;
+    release(active.id);
+    watchedRequestId = undefined;
+    queuedAction = undefined;
+    updateStatus(available(), running(), false);
+  }
+
+  // Manual edits and chat changes take ownership of the draft immediately,
+  // even when the last phrase is still being transcribed.
+  createEffect(
+    () => (busy() || activationRequested() ? draft?.target.current() : undefined),
+    (current) => {
+      if (current === false) untrack(detach);
+    }
+  );
+
+  function request(action: DictationAction, queuedDraft?: DictationDraft) {
     if (props.remote) return;
     if (pending) {
       if (action !== 'status' && pending.action === 'status' && !queuedAction) {
         props.focusComposer();
-        queuedAction = action;
+        const target = action === 'start' ? props.beginDictation?.() : draft?.target;
+        queuedAction = () => {
+          if (target && (!target.current() || (action !== 'start' && target !== draft?.target)))
+            return;
+          request(action, target);
+        };
         setBusy(true);
       }
       return;
     }
     if (action !== 'status') props.focusComposer();
     const id = crypto.randomUUID();
+    if (action === 'start' && props.beginDictation)
+      draft = { id, target: queuedDraft ?? props.beginDictation() };
     if (action !== 'status') watchedRequestId = id;
     setBusy(action !== 'status');
     const timer = setTimeout(() => {
       pending = undefined;
       setBusy(false);
       if (action !== 'status') {
+        detach();
         updateStatus(available(), running(), false);
         showSessionActionFeedback(
           `${providerName()} did not respond. Check its recording state before trying again.`,
@@ -96,10 +142,19 @@ export function DictationButton(props: {
       action,
     };
     if ((action === 'stop' || action === 'cancel') && provider()) payload.provider = provider();
+    const active = draft;
+    if (active && (action === 'stop' || action === 'cancel')) {
+      payload.recordingId = active.id;
+      if (action === 'cancel') {
+        draft = undefined;
+        if (active.target.current()) active.target.discard();
+      }
+    }
     if (!postMessage({ type: 'dictation/request', payload })) {
       clearTimeout(timer);
       pending = undefined;
       setBusy(false);
+      detach();
       updateStatus(available(), running(), false);
       if (action !== 'status')
         showSessionActionFeedback(`${providerName()} integration is unavailable.`, 'warning');
@@ -109,10 +164,16 @@ export function DictationButton(props: {
   function dispatchQueuedAction() {
     const action = queuedAction;
     queuedAction = undefined;
-    if (action) request(action);
+    action?.();
   }
 
   const unsubscribe = onMessage((message) => {
+    if (message.type === 'dictation/phrase') {
+      const active = draft;
+      if (active?.id === message.payload.recordingId && active.target.current())
+        active.target.insert(message.payload.text);
+      return;
+    }
     if (message.type !== 'dictation/result') return;
     const command = message.payload.requestId === pending?.id ? pending : undefined;
     if (!command && message.payload.requestId !== watchedRequestId) return;
@@ -127,22 +188,46 @@ export function DictationButton(props: {
       return;
     }
     if (revision !== undefined) lastRevision = revision;
+    const recordingId = message.payload.recordingId;
+    if (recordingId && recordingId !== draft?.id) {
+      // Only the composer that requested capture can release it.
+      if (command?.id === recordingId) release(recordingId);
+      queuedAction = undefined;
+      draft = undefined;
+      updateStatus(available(), running(), false);
+      return;
+    }
+    if (!recordingId) draft = undefined;
     setProvider(message.payload.provider);
+    setDisabledReason(message.payload.running ? undefined : message.payload.disabledReason);
+    // Focusing another window can report the desktop's recording state.
+    // A status probe may confirm an active Hex mic, but cannot turn one on.
+    const local =
+      message.payload.provider !== 'hex' ||
+      command?.action === 'start' ||
+      !!recordingId ||
+      activationRequested();
     updateStatus(
       message.payload.available,
       message.payload.running,
-      message.payload.available && message.payload.running && message.payload.state === 'recording'
+      local &&
+        message.payload.available &&
+        message.payload.running &&
+        message.payload.state === 'recording'
     );
     if (message.payload.state === 'idle' || message.payload.state === 'unknown')
       watchedRequestId = undefined;
     if (message.payload.error) {
-      if (command && command.action !== 'status')
-        showSessionActionFeedback(message.payload.error, 'warning');
+      if (command?.action !== 'status') showSessionActionFeedback(message.payload.error, 'warning');
     }
     if (command) dispatchQueuedAction();
   });
   const refresh = () => {
     if (document.visibilityState !== 'hidden') request('status');
+    else {
+      queuedAction = undefined;
+      detach();
+    }
   };
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   onSettled(() => {
@@ -153,6 +238,7 @@ export function DictationButton(props: {
     refreshTimer = setInterval(refresh, 30_000);
   });
   onCleanup(() => {
+    if (draft) release(draft.id);
     // The toolbar is going away too, so report the end of recording without refitting it.
     if (activationRequested()) props.onActivationChange?.(false);
     unsubscribe();
@@ -167,9 +253,9 @@ export function DictationButton(props: {
       <Tooltip content={tooltip()}>
         <button
           type="button"
-
           class={['toolbar-dictation-button', { 'activation-requested': activationRequested() }]}
           aria-label={label()}
+          aria-description={disabledReason()}
           aria-pressed={ariaBoolean(activationRequested())}
           aria-busy={ariaBoolean(busy())}
           disabled={!running() || busy()}
@@ -177,7 +263,8 @@ export function DictationButton(props: {
           onClick={() => request(activationRequested() ? 'stop' : 'start')}
           onContextMenu={(event) => {
             event.preventDefault();
-            if (running() && !busy()) request('cancel');
+            if (running() && !busy() && (provider() !== 'hex' || activationRequested()))
+              request('cancel');
           }}
         >
           <UiIcon

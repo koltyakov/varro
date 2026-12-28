@@ -151,6 +151,23 @@ describe('DictationButton', () => {
     expect(button().disabled).toBe(true);
   });
 
+  it('never lights up a second window or lets it cancel Hex on a global status update', () => {
+    mount();
+    flushSolid();
+    reply(true, true, undefined, 'idle', 'hex');
+    window.dispatchEvent(new Event('focus'));
+    flushSolid();
+    reply(true, true, undefined, 'recording', 'hex');
+    expect(button().getAttribute('aria-pressed')).toBe('false');
+    expect(activationChange).not.toHaveBeenCalled();
+    button().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new Event('focus'));
+    flushSolid();
+    reply(true, true, undefined, 'idle', 'hex');
+    expect(button().disabled).toBe(false);
+  });
+
   it('is hidden without Handy and never probes remote hosts', () => {
     mount(true);
     flushSolid();

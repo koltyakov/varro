@@ -26,6 +26,7 @@ import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import { AttachButton } from './AttachButton';
 import { DictationButton } from './DictationButton';
+import type { DictationDraft } from './DictationButton';
 import { BusySendMenu } from './BusySendMenu';
 import { ContextPopup, ContextUsageButton, formatContextUsageTitle } from './ContextPopup';
 import type { ContextPopupModel, PromptCacheActivity } from './ContextPopup';
@@ -162,6 +163,7 @@ export type ToolbarSharedProps = {
 
 type ChatInputMainToolbarProps = ToolbarSharedProps & {
   focusComposer: () => void;
+  beginDictation: () => DictationDraft;
   remoteExtensionHost: boolean;
   inactiveMicHidden: boolean;
   showMicControl: boolean;
@@ -358,6 +360,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
       <div ref={props.toolbarRightRef} class="toolbar-right">
         <DictationButton
           focusComposer={props.focusComposer}
+          beginDictation={props.beginDictation}
           remote={props.remoteExtensionHost}
           hideInactive={props.inactiveMicHidden}
           hideIdle={!props.showMicControl}

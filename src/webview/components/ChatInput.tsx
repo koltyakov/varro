@@ -38,6 +38,7 @@ import {
 import {
   state,
   inputText,
+  inputTextMutationVersion,
   isFailedDraft,
   currentDraftKey,
   defaultAppState,
@@ -550,15 +551,57 @@ export function ChatInput(
     pendingImageAnalyses.clear();
   };
   onCleanup(cancelImageAnalyses);
-  const compressionOwner = createMemo(() =>
+  const draftOwner = () =>
     JSON.stringify([
       composerSessionId(),
       state.draftScope,
       getFileSearchScopeKey(),
       getNewChatDraftGeneration(),
       composerEditingMessage()?.messageId,
-    ])
-  );
+    ]);
+  const compressionOwner = createMemo(draftOwner);
+
+  function beginDictation() {
+    const owner = draftOwner();
+    const queuedId = queuedMessageEdit()?.id;
+    const original = inputText();
+    const start = Math.min(caretPosition(), original.length);
+    const after = original.slice(start);
+    let before = original.slice(0, start);
+    // Text and route signals can still show the last render when several
+    // phrases or a manual edit arrive together. Check the setter's version.
+    let version = inputTextMutationVersion();
+    const write = (text: string, caret: number) => {
+      setInputText(text);
+      version = inputTextMutationVersion();
+      setCaretPosition(caret);
+      setComposerSelectionCollapsed(true);
+      setHistoryIndex(null);
+      setHistoryDraft('');
+    };
+    return {
+      current: () =>
+        !composerDisposed &&
+        owner === draftOwner() &&
+        queuedId === queuedMessageEdit()?.id &&
+        version === inputTextMutationVersion() &&
+        !promptComposing() &&
+        !sendAnimationActive(),
+      insert(phrase: string) {
+        // Preserve existing punctuation and avoid adding spaces between CJK words.
+        const words = phrase.trim();
+        if (!words) return;
+        const separator =
+          /[^\s([{\u200b\u3000-\u9fff\uff00-\uffef]$/u.test(before) && !/^[.,;:!?)]/u.test(words)
+            ? ' '
+            : '';
+        before += separator + words;
+        const suffix = /^[^\s\u200b.,;:!?)\u3000-\u9fff\uff00-\uffef]/u.test(after) ? ' ' : '';
+        write(before + suffix + after, before.length);
+      },
+      discard: () => write(original, start),
+    };
+  }
   const pendingTableAttachments = new Map<
     string,
     {
@@ -2570,6 +2613,7 @@ export function ChatInput(
 
           <ChatInputMainToolbar
             {...sharedToolbarHandlers}
+            beginDictation={beginDictation}
             focusComposer={() => {
               closePopups();
               richEditorRef?.focus();

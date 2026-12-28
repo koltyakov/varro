@@ -144,6 +144,7 @@ function createActionFixture() {
   };
 
   const deps = {
+    viewId: 'sidebar',
     dictationIntegration: new DictationIntegration(),
     contextProvider: contextProvider as unknown as SidebarProviderActionDeps['contextProvider'],
     extensionId: 'koltyakov.varro',
@@ -330,7 +331,17 @@ describe('createSidebarProviderActions', () => {
         action: 'start',
         provider: 'hex',
       });
-      expect(request).toHaveBeenCalledWith('start', expect.any(Function), 'hex');
+      expect(request).toHaveBeenCalledWith(
+        'start',
+        expect.any(Function),
+        'hex',
+        expect.objectContaining({ viewId: 'sidebar', requestId: 'dictation-1' })
+      );
+      request.mock.calls[0]?.[3]?.onPhrase('First phrase.');
+      expect(deps.post).toHaveBeenCalledWith({
+        type: 'dictation/phrase',
+        payload: { recordingId: 'dictation-1', text: 'First phrase.' },
+      });
       expect(deps.post).toHaveBeenCalledWith({
         type: 'dictation/result',
         payload: { requestId: 'dictation-1', available: true, running: true, state: 'recording' },
