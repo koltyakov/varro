@@ -93,18 +93,31 @@ Individual HTTP requests have abort deadlines. The service allows 45 seconds for
 preparation, lock waiting and result delivery. A genuinely hung adapter retains its
 lock until it settles or the process exits rather than allowing overlapping refreshes.
 
-Successful snapshots expire after 30 seconds. Errors share a 15-second retry delay;
+Claude Agent quotas also outlive the token that read them. A second snapshot, keyed by
+a hash of the account and organization IDs in `~/.claude.json`, keeps the account's last
+good quota without a lock; the newest `checkedAt` wins. It is only a fallback: polling,
+locks and cooldowns stay with the token, so a renewed token is polled at once. It is
+published only while both the token and account still match the ones that were polled.
+Without a known account, including with `CLAUDE_CODE_OAUTH_TOKEN`, quotas stay with
+the token. Signing out or switching accounts never shows the previous account's quota.
+
+Successful snapshots expire after 30 seconds, or 5 minutes for Claude Agent because
+Anthropic rate-limits frequent usage polls for hours. A Claude window that resets sooner
+ends that interval early, but never below 30 seconds. Errors share a 15-second retry delay;
 429 responses share exponential 60-second through one-hour backoff. Unsupported
 responses retry after 60 seconds. Non-429 responses reset backoff. Retry-After is not
 exposed by adapters and is not honored. Last-good data keeps its original checkedAt
-and is served for at most 15 minutes following errors. Old files may remain on disk
+and is served for at most 15 minutes following errors. Claude Agent instead serves it for
+up to 24 hours, also after rejected credentials, marked `stale` with the next retry time
+and without windows that have since reset. Old files may remain on disk
 but expired quota data is not served. Clearing one host's cache does not erase shared
 cooldowns. Readers always check the shared file.
 
 Provider requests remain demand-driven. Webviews poll every 30 seconds while any
 known session uses the selected provider, including while the sidebar is hidden,
 or every 120 seconds while visible and idle. A completion refresh follows after
-31 seconds to allow the successful cache TTL to expire.
+31 seconds to allow the successful cache TTL to expire. For Claude Agent these requests
+mostly read the shared snapshot, so its usage can lag a finished turn by about 5 minutes.
 
 Pinned status-bar providers also poll every 120 seconds from the extension host,
 even with no open webview or running session. Missing limits stay hidden without

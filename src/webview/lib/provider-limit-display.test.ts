@@ -2,6 +2,7 @@ import { flush as flushSolid, createRoot, createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderLimitStatus } from '../../shared/protocol';
 import {
+  CLAUDE_AGENT_LIMIT_STALE_RETENTION_MS,
   PROVIDER_LIMIT_STALE_RETENTION_MS,
   ZAI_LIMIT_STALE_RETENTION_MS,
 } from '../../shared/provider-limit-config';
@@ -58,6 +59,13 @@ describe('provider quota display retention', () => {
     expect(display()).not.toHaveProperty('windows');
     expect(stale.status).toBe('available');
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps Claude Agent quotas for a day', () => {
+    const stale = { ...snapshot(), providerID: 'claude-agent' };
+    const deadline = stale.checkedAt + CLAUDE_AGENT_LIMIT_STALE_RETENTION_MS;
+    expect(getProviderLimitDisplay(stale, deadline - 1)).toBe(stale);
+    expect(getProviderLimitDisplay(stale, deadline)).toMatchObject({ status: 'error' });
   });
 
   it('keeps the shorter retention for other providers', () => {

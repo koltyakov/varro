@@ -4,6 +4,16 @@ import { constants } from 'fs';
 import * as fs from 'fs/promises';
 import { join } from 'path';
 import type { ProviderLimitStatus, ProviderLimitWindow } from '../../shared/protocol';
+import {
+  CLAUDE_AGENT_LIMIT_POLL_INTERVAL_MS,
+  PROVIDER_LIMIT_STALE_RETENTION_MS,
+} from '../../shared/provider-limit-config';
+import {
+  getProviderLimitRetentionMs,
+  getRetainedProviderLimit,
+  isClaudeAgentProvider,
+  LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE,
+} from '../../shared/provider-limit-summary';
 import { asRecord } from '../../shared/type-utils';
 import { ProviderQuotaIdentityChanged } from './types';
 import {
@@ -12,7 +22,7 @@ import {
   prepareVarroStateDirectory,
 } from '../varro-state-paths';
 
-const STALE_MS = 15 * 60_000;
+const SUCCESS_TTL_MS = 30_000;
 const MAX_BACKOFF_MS = 60 * 60_000;
 const CLAUDE_RESET_TITLES = new Set(['Full reset', 'Fable reset', 'Weekly reset', '5-hour reset']);
 const WINDOW_LABELS = new Map(
@@ -61,6 +71,9 @@ type Snapshot = {
   outcome: 'available' | 'error' | 'unsupported';
   good: Quota | null;
 };
+/** The account behind a token. Its last quotas outlive the token that read them. */
+export type QuotaAccount = { id: string; isCurrent(): Promise<boolean> };
+
 const localFallbacks = new Map<
   string,
   { promise: Promise<ProviderLimitStatus>; retryAt: number; backoff: number }
@@ -73,6 +86,7 @@ export class ProviderQuotaCoordinator {
     {
       owner: symbol;
       directory: string;
+      accountDirectory: string | undefined;
       modelID: string | null;
       providerID: string;
       expiresAt: number;
@@ -109,7 +123,8 @@ export class ProviderQuotaCoordinator {
     scope: string,
     token: string,
     status: ProviderLimitStatus,
-    notify: (status: ProviderLimitStatus, isCurrent: () => boolean) => Promise<boolean>
+    notify: (status: ProviderLimitStatus, isCurrent: () => boolean) => Promise<boolean>,
+    accountID?: string
   ) {
     if (process.platform === 'win32') return;
     const key = createHash('sha256').update(`${status.providerID}\0`).update(token).digest('hex');
@@ -117,6 +132,7 @@ export class ProviderQuotaCoordinator {
     this.observations.set(scope, {
       owner,
       directory: join(this.root, key),
+      accountDirectory: this.getAccountDirectory(status.providerID, accountID),
       modelID: status.modelID ?? null,
       providerID: status.providerID,
       expiresAt: Date.now() + 5 * 60_000,
@@ -141,6 +157,14 @@ export class ProviderQuotaCoordinator {
     }
   }
 
+  private getAccountDirectory(providerID: string, accountID: string | undefined) {
+    if (accountID === undefined) return undefined;
+    return join(
+      this.root,
+      createHash('sha256').update(`${providerID}\0account\0`).update(accountID).digest('hex')
+    );
+  }
+
   private scheduleObservation() {
     if (this.observationTimer || this.reconciling || !this.observations.size) return;
     this.observationTimer = setTimeout(() => {
@@ -163,9 +187,14 @@ export class ProviderQuotaCoordinator {
       try {
         await validateDirectory(await this.prepare());
         await validateDirectory(observation.directory);
-        const snapshot = await readSnapshot(join(observation.directory, 'snapshot.json'));
+        const { modelID, providerID, accountDirectory } = observation;
+        const snapshot = await readSnapshot(
+          join(observation.directory, 'snapshot.json'),
+          providerID
+        );
         if (!snapshot || snapshot.checkedAt < observation.checkedAt) continue;
-        const status = render(snapshot, observation.modelID, observation.providerID);
+        const retained = await readAccountQuota(accountDirectory, providerID);
+        const status = render(snapshot, modelID, providerID, retained);
         const serialized = JSON.stringify(status);
         if (this.observations.get(scope) !== observation || serialized === observation.serialized)
           continue;
@@ -183,7 +212,8 @@ export class ProviderQuotaCoordinator {
     token: string,
     modelID: string | null,
     poll: () => Promise<ProviderLimitStatus | null>,
-    providerID = 'openrouter'
+    providerID = 'openrouter',
+    account?: QuotaAccount
   ): Promise<ProviderLimitStatus> {
     const key = createHash('sha256').update(`${providerID}\0`).update(token).digest('hex');
     let pending: Promise<ProviderLimitStatus | null> | undefined;
@@ -205,12 +235,23 @@ export class ProviderQuotaCoordinator {
       const snapshotPath = join(directory, 'snapshot.json');
       const lock = join(directory, 'lock');
       const owner = `${process.pid}-${randomUUID()}`;
-      const renderSnapshot = (snapshot: Snapshot) => render(snapshot, modelID, providerID);
+      const accountDirectory = this.getAccountDirectory(providerID, account?.id);
+      const renderSnapshot = async (snapshot: Snapshot) => {
+        const retained = await readAccountQuota(accountDirectory, providerID);
+        if (
+          accountDirectory &&
+          account &&
+          snapshot.good &&
+          snapshot.good.checkedAt > (retained?.checkedAt ?? 0)
+        )
+          await publishAccountQuota(accountDirectory, owner, snapshot.good, account);
+        return render(snapshot, modelID, providerID, retained);
+      };
       const deadline = Date.now() + 32_000;
       while (true) {
-        const previous = await readSnapshot(snapshotPath);
-        if (previous && previous.retryAt > Date.now()) return renderSnapshot(previous);
-        if (Date.now() >= deadline) return previous ? renderSnapshot(previous) : failure();
+        const previous = await readSnapshot(snapshotPath, providerID);
+        if (previous && previous.retryAt > Date.now()) return await renderSnapshot(previous);
+        if (Date.now() >= deadline) return previous ? await renderSnapshot(previous) : failure();
         let acquired = false;
         const candidate = join(directory, `${owner}.lock`);
         try {
@@ -256,8 +297,8 @@ export class ProviderQuotaCoordinator {
         const ownerPath = join(lock, owner);
         try {
           // A publisher can finish between the first read and our acquisition.
-          const latest = await readSnapshot(snapshotPath);
-          if (latest && latest.retryAt > Date.now()) return renderSnapshot(latest);
+          const latest = await readSnapshot(snapshotPath, providerID);
+          if (latest && latest.retryAt > Date.now()) return await renderSnapshot(latest);
           let result: ProviderLimitStatus | null = null;
           try {
             // HTTP requests have their own abort deadlines. A Promise.race timeout
@@ -282,7 +323,8 @@ export class ProviderQuotaCoordinator {
                         ? result.usageLimitResets?.credits?.map((credit) => credit.title)
                         : undefined,
                   },
-                  now
+                  now,
+                  providerID
                 )
               : null;
           // A new provider schema must not turn valid live limits into a cached error.
@@ -301,12 +343,17 @@ export class ProviderQuotaCoordinator {
             version: 2,
             checkedAt: now,
             retryAt:
-              now + (good ? 30_000 : backoff || (outcome === 'unsupported' ? 60_000 : 15_000)),
+              now +
+              (good
+                ? getSuccessfulQuotaTtlMs(providerID, good.windows, now)
+                : backoff || (outcome === 'unsupported' ? 60_000 : 15_000)),
             backoff,
             outcome,
             good:
               good ??
-              (outcome === 'error' && latest?.good && now - latest.good.checkedAt <= STALE_MS
+              (outcome === 'error' &&
+              latest?.good &&
+              now - latest.good.checkedAt <= getProviderLimitRetentionMs(providerID)
                 ? latest.good
                 : null),
           };
@@ -315,13 +362,8 @@ export class ProviderQuotaCoordinator {
           const temporary = join(directory, `${owner}.tmp`);
           const serialized = JSON.stringify(snapshot);
           if (Buffer.byteLength(serialized) > 4096) return result ?? failure();
-          try {
-            await fs.writeFile(temporary, serialized, { flag: 'wx', mode: 0o600 });
-            await fs.rename(temporary, snapshotPath);
-          } finally {
-            await fs.unlink(temporary).catch(() => {});
-          }
-          return renderSnapshot(snapshot);
+          await publishFile(temporary, snapshotPath, serialized);
+          return await renderSnapshot(snapshot);
         } finally {
           await fs.unlink(ownerPath);
           await fs.rmdir(lock).catch((error: unknown) => {
@@ -366,12 +408,77 @@ export class ProviderQuotaCoordinator {
         Date.now() +
         (entry.backoff ||
           (result.status === 'available'
-            ? 30_000
+            ? getSuccessfulQuotaTtlMs(providerID, result.windows, Date.now())
             : result.status === 'unsupported'
               ? 60_000
               : 15_000));
       return { ...result, providerID, modelID };
     }
+  }
+}
+
+/** Time until the next poll after a successful one. A window that resets sooner is polled then. */
+export function getSuccessfulQuotaTtlMs(
+  providerID: string,
+  windows: ProviderLimitWindow[],
+  now: number
+) {
+  if (!isClaudeAgentProvider(providerID)) return SUCCESS_TTL_MS;
+  const untilResets = windows.flatMap(({ resetAt }) =>
+    resetAt !== null && resetAt > now ? [resetAt - now] : []
+  );
+  return Math.max(SUCCESS_TTL_MS, Math.min(CLAUDE_AGENT_LIMIT_POLL_INTERVAL_MS, ...untilResets));
+}
+
+async function publishFile(temporary: string, path: string, content: string) {
+  try {
+    await fs.writeFile(temporary, content, { flag: 'wx', mode: 0o600 });
+    await fs.rename(temporary, path);
+  } finally {
+    await fs.unlink(temporary).catch(() => {});
+  }
+}
+
+async function readAccountQuota(
+  directory: string | undefined,
+  providerID: string
+): Promise<Quota | null> {
+  if (!directory) return null;
+  try {
+    await validateDirectory(directory);
+    return (await readSnapshot(join(directory, 'snapshot.json'), providerID))?.good ?? null;
+  } catch {
+    // Missing or unsafe account data only removes the fallback, never the live quota.
+    return null;
+  }
+}
+
+/** Keeps the account's last quotas for its next token. Failing to do so must not fail the poll. */
+async function publishAccountQuota(
+  directory: string,
+  owner: string,
+  good: Quota,
+  account: QuotaAccount
+) {
+  try {
+    // A login change during the poll must not file these quotas under the other account.
+    if (!(await account.isCurrent())) return;
+    await privateDirectory(directory);
+    const snapshot: Snapshot = {
+      version: 2,
+      checkedAt: good.checkedAt,
+      retryAt: good.checkedAt,
+      backoff: 0,
+      outcome: 'available',
+      good,
+    };
+    await publishFile(
+      join(directory, `${owner}.tmp`),
+      join(directory, 'snapshot.json'),
+      JSON.stringify(snapshot)
+    );
+  } catch {
+    /* The next successful poll tries again. */
   }
 }
 
@@ -404,7 +511,7 @@ function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-async function readSnapshot(path: string): Promise<Snapshot | null> {
+async function readSnapshot(path: string, providerID: string): Promise<Snapshot | null> {
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -451,7 +558,9 @@ async function readSnapshot(path: string): Promise<Snapshot | null> {
     )
       return null;
     const good =
-      value.outcome === 'unsupported' ? null : sanitizeQuota(value.good, value.checkedAt);
+      value.outcome === 'unsupported'
+        ? null
+        : sanitizeQuota(value.good, value.checkedAt, providerID);
     if (value.outcome === 'available' && !good) return null;
     return {
       version: 2,
@@ -466,13 +575,13 @@ async function readSnapshot(path: string): Promise<Snapshot | null> {
   }
 }
 
-function sanitizeQuota(value: unknown, checkedAt: number): Quota | null {
+function sanitizeQuota(value: unknown, checkedAt: number, providerID: string): Quota | null {
   const raw = asRecord(value);
   if (
     !raw ||
     !finite(raw.checkedAt) ||
     raw.checkedAt > checkedAt ||
-    Date.now() - raw.checkedAt > STALE_MS ||
+    Date.now() - raw.checkedAt > getProviderLimitRetentionMs(providerID) ||
     !Array.isArray(raw.windows) ||
     (raw.windows.length === 0 && !finite(raw.creditBalance)) ||
     raw.windows.length > 16
@@ -533,33 +642,55 @@ function sanitizeQuota(value: unknown, checkedAt: number): Quota | null {
 function render(
   snapshot: Snapshot,
   modelID: string | null,
-  providerID: string
+  providerID: string,
+  accountQuota: Quota | null = null
 ): ProviderLimitStatus {
+  const now = Date.now();
   const base = { providerID, modelID, source: 'provider' as const };
-  if (snapshot.good && Date.now() - snapshot.good.checkedAt <= STALE_MS) {
-    const status: ProviderLimitStatus = {
+  const good =
+    accountQuota && accountQuota.checkedAt > (snapshot.good?.checkedAt ?? 0)
+      ? accountQuota
+      : snapshot.good;
+  if (good && now - good.checkedAt <= getProviderLimitRetentionMs(providerID)) {
+    const status: Extract<ProviderLimitStatus, { status: 'available' }> = {
       ...base,
       status: 'available',
-      checkedAt: snapshot.good.checkedAt,
-      windows: snapshot.good.windows,
+      checkedAt: good.checkedAt,
+      windows: good.windows,
       note:
         snapshot.outcome === 'available'
           ? 'Polled provider quota endpoint'
-          : 'Showing the last successful quota snapshot because the latest provider poll failed',
+          : `${LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE} because the latest provider poll failed`,
     };
-    if (snapshot.good.planName) status.planName = snapshot.good.planName;
-    if (snapshot.good.creditBalance !== undefined)
-      status.creditBalance = snapshot.good.creditBalance;
-    if (snapshot.good.resetCount !== undefined)
+    if (good.planName) status.planName = good.planName;
+    if (good.creditBalance !== undefined) status.creditBalance = good.creditBalance;
+    if (good.resetCount !== undefined)
       status.usageLimitResets = {
-        availableCount: snapshot.good.resetCount,
+        availableCount: good.resetCount,
         credits:
-          snapshot.good.resetExpirations?.map((expiresAt, index) => ({
-            title: snapshot.good?.resetTitles?.[index] ?? 'Full reset',
+          good.resetExpirations?.map((expiresAt, index) => ({
+            title: good.resetTitles?.[index] ?? 'Full reset',
             expiresAt,
           })) ?? null,
       };
-    return status;
+    const current =
+      snapshot.outcome === 'available' && now - good.checkedAt <= PROVIDER_LIMIT_STALE_RETENTION_MS;
+    if (current || !isClaudeAgentProvider(providerID)) return status;
+
+    status.stale = true;
+    status.retryAt = snapshot.retryAt;
+    if (snapshot.outcome === 'available')
+      status.note = `${LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE} because it has not been refreshed since`;
+    if (snapshot.outcome === 'unsupported')
+      status.note = `${LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE} because the current Claude Code login could not read usage. If this persists, run claude auth login`;
+    if (status.usageLimitResets)
+      status.usageLimitResets = {
+        ...status.usageLimitResets,
+        checkedAt: good.checkedAt,
+        stale: true,
+      };
+    const retained = getRetainedProviderLimit(status, now);
+    if (retained) return retained;
   }
   return {
     ...base,

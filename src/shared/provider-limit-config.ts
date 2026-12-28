@@ -5,6 +5,10 @@ export const DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS = 120;
 export const PROVIDER_LIMIT_STALE_RETENTION_MS = 15 * 60_000;
 /** Z.ai quota polls fail often, so its labelled last known value outlives every retry cooldown. */
 export const ZAI_LIMIT_STALE_RETENTION_MS = 24 * 60 * 60_000;
+/** Anthropic rate-limits its usage endpoint for hours, longer than the usual retention. */
+export const CLAUDE_AGENT_LIMIT_STALE_RETENTION_MS = 24 * 60 * 60_000;
+/** Frequent usage polls are what trigger that rate limit, so active sessions do not poll faster. */
+export const CLAUDE_AGENT_LIMIT_POLL_INTERVAL_MS = 5 * 60_000;
 export const DEFAULT_RESET_WARNING_DAYS = 5;
 /** Mirrors the contributed default of `varro.chat.cacheWarningTokens`. */
 export const DEFAULT_PROMPT_CACHE_WARNING_TOKENS = 300_000;

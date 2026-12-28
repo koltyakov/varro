@@ -44,6 +44,8 @@ export interface ProviderLimitAdapterContext {
       enabled?: boolean;
       /** Plan from the local login, added to observed updates because snapshots omit it. */
       planName?: string;
+      /** Outlives token renewals. Only its hash is stored, to find the account's last quotas. */
+      accountID?: string;
       isIdentityCurrent?(authStore: Record<string, ProviderAuthRecord>): Promise<boolean>;
     }
   ): Promise<ProviderLimitStatus>;

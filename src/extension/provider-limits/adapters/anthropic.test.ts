@@ -483,6 +483,50 @@ describe('createAnthropicAdapter', () => {
     });
   });
 
+  it('marks statusline limits stale when they are completed from a retained snapshot', async () => {
+    vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'claude-token');
+    const checkedAt = Date.now();
+    vi.mocked(stat).mockResolvedValue({
+      isFile: () => true,
+      mtimeMs: checkedAt,
+    } as Awaited<ReturnType<typeof stat>>);
+    vi.mocked(readFile).mockResolvedValue(
+      JSON.stringify({ rate_limits: { five_hour: { used_percentage: 25 } } })
+    );
+    const status = await fetchStatus({
+      provider: { id: 'claude-agent', models: {} },
+      checkedAt,
+      coordinate: async (_identity, _poll, observation) => {
+        // An explicit token may belong to another account than the signed-in one.
+        expect(observation?.accountID).toBeUndefined();
+        return {
+          providerID: 'claude-agent',
+          status: 'available',
+          source: 'provider',
+          checkedAt: checkedAt - 60_000,
+          stale: true,
+          retryAt: checkedAt + 60_000,
+          windows: [
+            {
+              id: 'seven_day_fable',
+              label: 'Weekly Fable',
+              unit: 'unknown',
+              remaining: 60,
+              limit: 100,
+              resetAt: null,
+            },
+          ],
+        };
+      },
+    });
+    expect(status).toMatchObject({
+      stale: true,
+      retryAt: checkedAt + 60_000,
+      checkedAt: checkedAt - 60_000,
+      windows: [{ id: 'seven_day_fable' }, { id: 'five_hour', remaining: 75 }],
+    });
+  });
+
   it('advertises local-file and OAuth-refresh capabilities', () => {
     expect(adapter.capabilities).toEqual({
       localFile: true,

@@ -83,6 +83,33 @@ function server() {
   };
 }
 
+async function signInToClaude(accessToken: string, accountUuid?: string) {
+  await fs.mkdir(join(root, '.claude'), { recursive: true });
+  await fs.writeFile(
+    join(root, '.claude', '.credentials.json'),
+    JSON.stringify({ claudeAiOauth: { accessToken } })
+  );
+  await fs.writeFile(
+    join(root, '.claude.json'),
+    JSON.stringify(accountUuid ? { oauthAccount: { accountUuid, organizationUuid: 'org' } } : {})
+  );
+}
+function claudeUsage(fiveHour: number, weekly: number) {
+  return Response.json({
+    five_hour: { utilization: fiveHour, resets_at: new Date(now + HOUR).toISOString() },
+    seven_day: { utilization: weekly, resets_at: new Date(now + 72 * HOUR).toISOString() },
+  });
+}
+/** Each service stands for another editor window with no memory of earlier polls. */
+function claudeService() {
+  const backend = {
+    request: vi.fn(async () => ({ providers: [{ id: 'claude-agent', models: {}, options: {} }] })),
+  };
+  return new ProviderLimitService(backend, new ProviderQuotaCoordinator(root));
+}
+const HOUR = 60 * 60_000;
+const rateLimited = () => new Response('', { status: 429 });
+
 describe.skipIf(process.platform === 'win32')('ProviderQuotaCoordinator', () => {
   beforeEach(async () => {
     root = await fs.mkdtemp(join(tmpdir(), 'varro-quota-'));
@@ -676,6 +703,221 @@ describe.skipIf(process.platform === 'win32')('ProviderQuotaCoordinator', () => 
     expect(await fs.readdir(await accountDirectory())).toEqual([]);
     expect(await coordinator.get('token', null, poll, 'varro-claude')).toEqual(result);
     expect(poll).toHaveBeenCalledTimes(2);
+  });
+
+  it('polls Claude every five minutes across editors, models and active sessions', async () => {
+    await signInToClaude('token-a', 'account-a');
+    const fetchMock = vi.fn(async () => claudeUsage(20, 30));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = claudeService();
+    const second = claudeService();
+    // Working sessions ask every 30 seconds.
+    for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 30_000) {
+      await first.get('claude-agent', 'opus');
+      await second.get('claude-agent', 'sonnet');
+      now += 30_000;
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await second.get('claude-agent', 'sonnet');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('polls Claude as soon as a limit resets instead of showing its old usage', async () => {
+    await signInToClaude('token-a', 'account-a');
+    const resetsAt = now + 90_000;
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        five_hour: { utilization: 95, resets_at: new Date(resetsAt).toISOString() },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const service = claudeService();
+    await service.get('claude-agent', 'opus');
+    now = resetsAt - 1;
+    await service.get('claude-agent', 'opus');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    now = resetsAt;
+    await service.get('claude-agent', 'opus');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // A response that still names the past reset must not cause rapid polling.
+    now += 4 * 60_000;
+    await service.get('claude-agent', 'opus');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the last Claude quotas for a day, marked stale, and drops each one as it resets', async () => {
+    await signInToClaude('token-a');
+    const checkedAt = now;
+    const fetchMock = vi.fn(async () => claudeUsage(20, 30));
+    vi.stubGlobal('fetch', fetchMock);
+    const fresh = await claudeService().get('claude-agent', 'opus');
+    expect(fresh).toMatchObject({ status: 'available', windows: [{ percent: 20 }, {}] });
+    expect(fresh).not.toHaveProperty('stale');
+
+    fetchMock.mockImplementation(async () => rateLimited());
+    now = checkedAt + 30 * 60_000;
+    expect(await claudeService().get('claude-agent', 'opus')).toMatchObject({
+      status: 'available',
+      stale: true,
+      checkedAt,
+      retryAt: now + 60_000,
+      note: expect.stringContaining('Showing the last successful quota snapshot'),
+      windows: [{ id: 'five_hour' }, { id: 'seven_day' }],
+    });
+
+    now = checkedAt + HOUR;
+    const afterReset = await claudeService().get('claude-agent', 'opus');
+    expect(afterReset).toMatchObject({ status: 'available', stale: true });
+    expect(afterReset.status === 'available' && afterReset.windows.map(({ id }) => id)).toEqual([
+      'seven_day',
+    ]);
+
+    now = checkedAt + 24 * HOUR - 1;
+    expect(await claudeService().get('claude-agent', 'opus')).toMatchObject({ stale: true });
+    now = checkedAt + 24 * HOUR + 1;
+    expect(await claudeService().get('claude-agent', 'opus')).toMatchObject({ status: 'error' });
+  });
+
+  it('shows the same account quotas after Claude Code renews its token', async () => {
+    await signInToClaude('token-a', 'account-a');
+    const checkedAt = now;
+    const fetchMock = vi.fn(async () => claudeUsage(20, 30));
+    vi.stubGlobal('fetch', fetchMock);
+    await claudeService().get('claude-agent', 'opus');
+
+    // The old token expires first, then its replacement is rate-limited immediately.
+    fetchMock.mockImplementation(async () => new Response('', { status: 401 }));
+    now += 10 * 60_000;
+    const retained = {
+      status: 'available',
+      stale: true,
+      checkedAt,
+      windows: [{ percent: 20 }, {}],
+    };
+    expect(await claudeService().get('claude-agent', 'opus')).toMatchObject({
+      ...retained,
+      note: expect.stringContaining('claude auth login'),
+    });
+    await signInToClaude('token-b', 'account-a');
+    fetchMock.mockImplementation(async () => rateLimited());
+    expect(await claudeService().get('claude-agent', 'opus')).toMatchObject(retained);
+
+    fetchMock.mockImplementation(async () => claudeUsage(40, 50));
+    now += 60_000;
+    const renewed = await claudeService().get('claude-agent', 'opus');
+    expect(renewed).toMatchObject({ checkedAt: now, windows: [{ percent: 40 }, { percent: 50 }] });
+    expect(renewed).not.toHaveProperty('stale');
+
+    const files = (await fs.readdir(root)).filter((entry) => /^[a-f0-9]{64}$/.test(entry));
+    expect(files).toHaveLength(3);
+    for (const file of files) {
+      const text = await fs.readFile(join(root, file, 'snapshot.json'), 'utf8');
+      expect(text).not.toMatch(/account-a|token-|org/);
+    }
+  });
+
+  it('never shows Claude quotas from another account or after signing out', async () => {
+    await signInToClaude('token-a', 'account-a');
+    const fetchMock = vi.fn(async () => claudeUsage(20, 30));
+    vi.stubGlobal('fetch', fetchMock);
+    const service = claudeService();
+    await service.get('claude-agent', 'opus');
+
+    fetchMock.mockImplementation(async () => rateLimited());
+    await signInToClaude('token-b', 'account-b');
+    expect(await service.get('claude-agent', 'opus')).toMatchObject({ status: 'error' });
+    await signInToClaude('token-c');
+    expect(await service.get('claude-agent', 'opus')).toMatchObject({ status: 'error' });
+    await fs.rm(join(root, '.claude', '.credentials.json'));
+    expect(await service.get('claude-agent', 'opus')).toMatchObject({ status: 'unsupported' });
+  });
+
+  it('does not file quotas under an account that changed during the poll', async () => {
+    await signInToClaude('token-a', 'account-a');
+    const fetchMock = vi.fn(async () => {
+      await signInToClaude('token-b', 'account-b');
+      return claudeUsage(20, 30);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await claudeService().get('claude-agent', 'opus');
+
+    fetchMock.mockImplementation(async () => rateLimited());
+    for (const account of ['account-a', 'account-b']) {
+      await signInToClaude(`later-${account}`, account);
+      expect(await claudeService().get('claude-agent', 'opus')).toMatchObject({ status: 'error' });
+    }
+  });
+
+  it('delivers retained account quotas to a window watching the renewed token', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const claude = (checkedAt: number): ProviderLimitStatus => ({
+      providerID: 'claude-agent',
+      status: 'available',
+      source: 'provider',
+      checkedAt,
+      windows: [
+        {
+          id: 'seven_day',
+          label: 'Weekly All-Model',
+          unit: 'unknown',
+          remaining: 70,
+          limit: 100,
+          resetAt: null,
+        },
+      ],
+    });
+    const failed = async (): Promise<ProviderLimitStatus> => ({
+      ...limited(),
+      providerID: 'claude-agent',
+    });
+    const account = { id: 'account-a', isCurrent: async () => true };
+    const coordinator = new ProviderQuotaCoordinator(root);
+    const checkedAt = now;
+    await coordinator.get('old', null, async () => claude(checkedAt), 'claude-agent', account);
+    const initial = await coordinator.get('new', null, failed, 'claude-agent', account);
+    const owner = Symbol();
+    const notify = vi.fn(async () => true);
+    coordinator.observe(owner, 'scope', 'new', initial, notify, account.id);
+    now += 60_000;
+    await new ProviderQuotaCoordinator(root).get('new', null, failed, 'claude-agent', account);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce(), { interval: 5 });
+    coordinator.clearObservations(owner);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'available', stale: true, checkedAt }),
+      expect.any(Function)
+    );
+  });
+
+  it('retains and paces Claude quotas in memory on Windows', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    await signInToClaude('token-a', 'account-a');
+    const checkedAt = now;
+    const fetchMock = vi.fn(async () => claudeUsage(20, 30));
+    vi.stubGlobal('fetch', fetchMock);
+    const service = claudeService();
+    await service.get('claude-agent', 'opus');
+    now += 5 * 60_000 - 1;
+    await service.get('claude-agent', 'opus');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockImplementation(async () => rateLimited());
+    now = checkedAt + HOUR;
+    await signInToClaude('token-b', 'account-a');
+    const retained = await service.get('claude-agent', 'opus');
+    expect(retained).toMatchObject({
+      status: 'available',
+      stale: true,
+      checkedAt,
+      retryAt: now + 60_000,
+    });
+    expect(retained.status === 'available' && retained.windows.map(({ id }) => id)).toEqual([
+      'seven_day',
+    ]);
+
+    now += 60_000;
+    await signInToClaude('token-c', 'account-b');
+    expect(await service.get('claude-agent', 'opus')).toMatchObject({ status: 'error' });
   });
 
   it('uses the service local cache on Windows rather than disabling limits', async () => {

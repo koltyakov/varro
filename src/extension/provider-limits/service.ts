@@ -7,14 +7,16 @@ import { PROVIDER_LIMIT_STALE_RETENTION_MS } from '../../shared/provider-limit-c
 import {
   getProviderLimitRetentionMs,
   getRetainedProviderLimit,
+  isClaudeAgentProvider,
   isZaiProvider,
   LAST_SUCCESSFUL_QUOTA_SNAPSHOT_NOTE,
+  retainsAccountQuota,
 } from '../../shared/provider-limit-summary';
 import { asRecord } from '../../shared/type-utils';
 import { withStartupDeadline } from '../../shared/startup';
 import { fetchProviderLimitFromAdapter } from './index';
 import { resolveZaiAuthToken } from './adapters/zai';
-import { ProviderQuotaCoordinator } from './coordinator';
+import { getSuccessfulQuotaTtlMs, ProviderQuotaCoordinator } from './coordinator';
 import { readOpenCodeV2AuthStore } from './auth-store';
 import { projectOpenCodeUsageLimits } from '../opencode-usage-limits';
 import type { OpenCodeServer } from '../server';
@@ -29,18 +31,18 @@ import { type ProviderAuthRecord, type ProviderMetadata } from './types';
 type LastKnownGood = { status: AvailableProviderLimitStatus; credentialFingerprint?: string };
 
 /**
- * Z.ai quotas belong to the account, not to a model, workspace, or server run. Snapshots are keyed
- * by the polled credential, so they stay valid when those change and caches are cleared.
+ * Z.ai and Claude Agent quotas belong to the account, not to a model, workspace, or server run.
+ * Snapshots are keyed by the polled Z.ai credential or the Claude account, so they stay valid when
+ * those change and caches are cleared.
  */
-class ZaiAccountState {
+class AccountQuotaState {
   readonly snapshots = new Map<string, LastKnownGood>();
-  /** The last catalog entry and verified credential per directory and provider. */
+  /** The last Z.ai catalog entry and verified credential per directory and provider. */
   readonly providers = new Map<string, { provider: ProviderMetadata; fingerprint?: string }>();
 }
 
 export class ProviderLimitService {
   private static readonly PROVIDER_LIMIT_CACHE_TTL_MS = {
-    available: 30_000,
     unsupported: 60_000,
     error: 15_000,
   } as const;
@@ -81,7 +83,7 @@ export class ProviderLimitService {
     private readonly coordinator = new ProviderQuotaCoordinator(),
     private readonly directory?: string,
     private readonly onUpdate?: (update: ProviderLimitUpdate) => void,
-    private readonly zaiAccount = new ZaiAccountState()
+    private readonly accountQuotas = new AccountQuotaState()
   ) {}
 
   clearCache() {
@@ -129,7 +131,7 @@ export class ProviderLimitService {
           this.coordinator,
           directory,
           this.onUpdate,
-          this.zaiAccount
+          this.accountQuotas
         );
         this.workspaceServices.set(directory, service);
       }
@@ -201,6 +203,13 @@ export class ProviderLimitService {
               : retryAt,
           };
         }
+        if (
+          isClaudeAgentProvider(providerID) &&
+          status.status === 'available' &&
+          status.stale &&
+          status.retryAt === undefined
+        )
+          status = { ...status, retryAt };
         if (result.rememberLastKnownGood && status.status === 'available') {
           this.rememberLastKnownGood(cacheKey, {
             status,
@@ -228,6 +237,8 @@ export class ProviderLimitService {
     if (status.status !== 'error') {
       this.providerRateLimitBackoff.delete(cacheKey);
       if (isAuthFailureProviderStatus(status)) return 0;
+      if (status.status === 'available')
+        return getSuccessfulQuotaTtlMs(status.providerID, status.windows, Date.now());
       return ProviderLimitService.PROVIDER_LIMIT_CACHE_TTL_MS[status.status];
     }
 
@@ -255,8 +266,8 @@ export class ProviderLimitService {
         this.providerLastKnownGoodCache.delete(key);
       }
     }
-    for (const [key, { status }] of this.zaiAccount.snapshots) {
-      if (!getRetainedProviderLimit(status, now)) this.zaiAccount.snapshots.delete(key);
+    for (const [key, { status }] of this.accountQuotas.snapshots) {
+      if (!getRetainedProviderLimit(status, now)) this.accountQuotas.snapshots.delete(key);
     }
     for (const [key, entry] of this.providerLimitCache.entries()) {
       if (entry.expiresAt <= now) {
@@ -267,16 +278,16 @@ export class ProviderLimitService {
 
   private rememberLastKnownGood(cacheKey: string, snapshot: LastKnownGood) {
     const { providerID, checkedAt } = snapshot.status;
-    if (!isZaiProvider(providerID)) {
+    if (!retainsAccountQuota(providerID)) {
       this.providerLastKnownGoodCache.set(cacheKey, snapshot);
       return;
     }
     const fingerprint = snapshot.credentialFingerprint;
     if (!fingerprint) return;
     // Models poll separately, so an older poll can finish last.
-    const previous = this.zaiAccount.snapshots.get(fingerprint);
+    const previous = this.accountQuotas.snapshots.get(fingerprint);
     if (previous && previous.status.checkedAt > checkedAt) return;
-    this.zaiAccount.snapshots.set(fingerprint, snapshot);
+    this.accountQuotas.snapshots.set(fingerprint, snapshot);
   }
 
   private getZaiProviderKey(providerID: string) {
@@ -284,13 +295,13 @@ export class ProviderLimitService {
   }
 
   private getLastZaiFingerprint(providerID: string) {
-    return this.zaiAccount.providers.get(this.getZaiProviderKey(providerID))?.fingerprint;
+    return this.accountQuotas.providers.get(this.getZaiProviderKey(providerID))?.fingerprint;
   }
 
   /** Quota polls need only credentials, so a stalled OpenCode catalog must not stop them. */
   private async getZaiProviders(providerID: string, signal: AbortSignal) {
     const key = this.getZaiProviderKey(providerID);
-    const known = this.zaiAccount.providers.get(key);
+    const known = this.accountQuotas.providers.get(key);
     let providers: ProviderMetadata[];
     try {
       providers = known
@@ -308,8 +319,8 @@ export class ProviderLimitService {
     }
     signal.throwIfAborted();
     const provider = providers.find((item) => item.id === providerID);
-    if (provider) this.zaiAccount.providers.set(key, { ...known, provider });
-    else this.zaiAccount.providers.delete(key);
+    if (provider) this.accountQuotas.providers.set(key, { ...known, provider });
+    else this.accountQuotas.providers.delete(key);
     return providers;
   }
 
@@ -472,7 +483,7 @@ export class ProviderLimitService {
       : getProviderCredentialFingerprint(provider, authStore);
     onIdentityResolved(credentialFingerprint);
     if (isZaiProvider(providerID)) {
-      this.zaiAccount.providers.set(this.getZaiProviderKey(providerID), {
+      this.accountQuotas.providers.set(this.getZaiProviderKey(providerID), {
         provider,
         fingerprint: credentialFingerprint,
       });
@@ -507,6 +518,10 @@ export class ProviderLimitService {
     let providerLimit: ProviderLimitStatus | null;
     let shared = false;
     let loading = true;
+    // Claude quotas follow the account that was polled, so none are retained after signing out.
+    let retentionFingerprint = isClaudeAgentProvider(providerID)
+      ? undefined
+      : credentialFingerprint;
     try {
       providerLimit = await fetchProviderLimitFromAdapter({
         provider,
@@ -516,10 +531,29 @@ export class ProviderLimitService {
         signal,
         coordinate: async (identity, poll, observation) => {
           signal.throwIfAborted();
+          const token = JSON.stringify(identity);
+          const accountID = observation?.accountID;
+          if (isClaudeAgentProvider(providerID)) {
+            retentionFingerprint = fingerprintSecret(
+              JSON.stringify([providerID, accountID ?? token])
+            );
+            onIdentityResolved(retentionFingerprint);
+          }
           if (process.platform === 'win32') return poll();
           shared = true;
-          const token = JSON.stringify(identity);
-          const status = await this.coordinator.get(token, modelID, poll, providerID);
+          const status = await this.coordinator.get(
+            token,
+            modelID,
+            poll,
+            providerID,
+            accountID === undefined
+              ? undefined
+              : {
+                  id: accountID,
+                  isCurrent: async () =>
+                    (await observation?.isIdentityCurrent?.(authStore)) ?? true,
+                }
+          );
           const canObserve =
             this.onUpdate &&
             observation?.enabled !== false &&
@@ -562,7 +596,8 @@ export class ProviderLimitService {
                   status: next.status === 'available' && planName ? { ...next, planName } : next,
                 });
                 return true;
-              }
+              },
+              accountID
             );
           }
           return status;
@@ -603,7 +638,13 @@ export class ProviderLimitService {
     loading = false;
     if (shared && providerLimit) {
       // Shared freshness and credential identity must not be hidden by local caches.
-      return { ...createProviderLimitLoadResult(providerLimit), shared: true };
+      // Claude quotas are remembered only for lookups that time out before reaching shared data.
+      const fresh = providerLimit.status === 'available' && !providerLimit.stale;
+      return {
+        ...createProviderLimitLoadResult(providerLimit, isClaudeAgentProvider(providerID) && fresh),
+        shared: true,
+        credentialFingerprint: retentionFingerprint,
+      };
     }
     if (providerLimit && generation === this.providerSnapshotGeneration) {
       const currentAuthFailure = this.providerAuthFailureCache.get(provider.id);
@@ -660,7 +701,7 @@ export class ProviderLimitService {
           ...providerLimit,
           checkedAt: providerLimit.status === 'available' ? providerLimit.checkedAt : checkedAt,
         },
-        credentialFingerprint
+        retentionFingerprint
       );
     }
 
@@ -694,9 +735,9 @@ export class ProviderLimitService {
     status: ProviderLimitStatus,
     credentialFingerprint?: string
   ): ProviderLimitLoadResult {
-    const zai = isZaiProvider(status.providerID);
-    const previous = zai
-      ? this.zaiAccount.snapshots.get(credentialFingerprint ?? '')
+    const byAccount = retainsAccountQuota(status.providerID);
+    const previous = byAccount
+      ? this.accountQuotas.snapshots.get(credentialFingerprint ?? '')
       : this.providerLastKnownGoodCache.get(cacheKey);
     const resets = previous?.status.usageLimitResets;
     const resetCheckedAt = resets?.checkedAt ?? previous?.status.checkedAt;
@@ -721,13 +762,13 @@ export class ProviderLimitService {
     }
     if (
       (status.status !== 'error' || status.source !== 'provider') &&
-      !(zai && isAuthFailureProviderStatus(status))
+      !(byAccount && isAuthFailureProviderStatus(status))
     ) {
       return createProviderLimitLoadResult(status);
     }
 
     let lastKnownGood = previous?.status;
-    if (lastKnownGood && zai)
+    if (lastKnownGood && byAccount)
       lastKnownGood = getRetainedProviderLimit(lastKnownGood, Date.now()) ?? undefined;
     if (
       !lastKnownGood ||
@@ -740,7 +781,7 @@ export class ProviderLimitService {
       modelID: status.modelID,
       note: formatLastKnownGoodNote(lastKnownGood.note, status.note),
     };
-    if (zai) fallback.stale = true;
+    if (byAccount) fallback.stale = true;
     if (retainedResets) fallback.usageLimitResets = retainedResets;
     else delete fallback.usageLimitResets;
     return {

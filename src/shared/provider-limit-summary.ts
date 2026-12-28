@@ -1,5 +1,6 @@
 import type { ProviderLimitStatus, ProviderLimitWindow } from './protocol';
 import {
+  CLAUDE_AGENT_LIMIT_STALE_RETENTION_MS,
   PROVIDER_LIMIT_STALE_RETENTION_MS,
   ZAI_LIMIT_STALE_RETENTION_MS,
 } from './provider-limit-config';
@@ -13,10 +14,19 @@ export function isZaiProvider(providerID: string) {
   return providerID === 'zai' || providerID === 'zai-coding-plan';
 }
 
+export function isClaudeAgentProvider(providerID: string) {
+  return providerID === 'claude-agent';
+}
+
+/** Whether the last quotas stay, marked stale, for the account instead of briefly per model. */
+export function retainsAccountQuota(providerID: string) {
+  return isZaiProvider(providerID) || isClaudeAgentProvider(providerID);
+}
+
 export function getProviderLimitRetentionMs(providerID: string) {
-  return isZaiProvider(providerID)
-    ? ZAI_LIMIT_STALE_RETENTION_MS
-    : PROVIDER_LIMIT_STALE_RETENTION_MS;
+  if (isZaiProvider(providerID)) return ZAI_LIMIT_STALE_RETENTION_MS;
+  if (isClaudeAgentProvider(providerID)) return CLAUDE_AGENT_LIMIT_STALE_RETENTION_MS;
+  return PROVIDER_LIMIT_STALE_RETENTION_MS;
 }
 
 /** The part of a quota snapshot that still applies: a window's usage means nothing once it resets. */

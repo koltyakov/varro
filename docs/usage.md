@@ -978,11 +978,13 @@ Provider and configuration changes are revalidated without interrupting running 
 
 ### Provider-Limit Polling And Credentials
 
-Provider-limit polling is enabled. Varro polls every `120` seconds while visible and idle, and every `30` seconds while any known session uses the selected provider. Active-provider polling continues with the sidebar hidden. A follow-up refresh runs `31` seconds after work finishes so the provider has time to report final usage.
+Provider-limit polling is enabled. Varro polls every `120` seconds while visible and idle, and every `30` seconds while any known session uses the selected provider. Active-provider polling continues with the sidebar hidden. A follow-up refresh runs `31` seconds after work finishes so the provider has time to report final usage. Claude Agent is the exception: Varro asks Anthropic about every `5` minutes, even during active work, because more frequent requests get rate-limited for hours. It asks sooner when a limit resets.
 
 On macOS and Linux, OpenAI/Codex subscriptions, Anthropic OAuth, Claude Code IPC, and OpenRouter share quota snapshots and retry cooldowns between extension hosts using the same OS user and local filesystem. Matching credentials and endpoints share polling across models. Other windows receive shared snapshot updates within about two seconds without extra provider requests. Different accounts or endpoint identities remain separate. Anthropic local statusline/proxy results remain local, and native Windows uses process-local caching.
 
-Successful snapshots are cached for `30` seconds; provider errors and rate limits apply separate retry cooldowns. When a refresh fails, the limits tooltip includes the last successful snapshot's age and a stale-data note. Last-good fallback data expires after `15` minutes. Provider-side reporting delays can still make quota changes appear later than streamed usage.
+Successful snapshots are cached for `30` seconds (`5` minutes for Claude Agent); provider errors and rate limits apply separate retry cooldowns. When a refresh fails, the limits tooltip includes the last successful snapshot's age and a stale-data note. Last-good fallback data expires after `15` minutes. Provider-side reporting delays can still make quota changes appear later than streamed usage.
+
+Claude Agent keeps its last known limits for up to `24` hours, marked with a warning icon before **Limits**, and drops each one once it resets. They belong to the Claude account, so they survive Claude Code renewing its login token and, on macOS and Linux, VS Code restarts. Varro reads the account ID from `~/.claude.json` and stores only a hash of it. Signing out or switching accounts hides them. On Windows they are kept in memory until the window reloads.
 
 Z.ai keeps its last known quotas for up to `24` hours, marked with a warning icon before **Limits**, and drops each window once it resets. They apply to the whole account, so they stay visible across model switches, workspaces, and OpenCode restarts while the same credential is in use. Reloading the VS Code window clears them. Retries after rejected credentials or rate limits start at one minute and are never more than five minutes apart, so a restart is not needed to recover.
 
@@ -997,6 +999,7 @@ permits the older managed-server adapter; signed-out responses and errors do not
 To retrieve quota metadata, the extension host can:
 
 - Read the OpenCode authentication store and provider/model metadata. The default is `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` on macOS, Linux, and WSL, and `%USERPROFILE%\.local\share\opencode\auth.json` on native Windows.
+- Read the signed-in Claude account ID from `~/.claude.json`.
 - Read provider-specific local credentials when available: `~/.claude/.credentials.json`, `${CODEX_HOME:-~/.codex}/auth.json` or `CODEX_TOKEN`, `${GEMINI_HOME:-~/.gemini}/oauth_creds.json` or `GEMINI_ACCESS_TOKEN`, and GitHub CLI `hosts.yml` under its configured or default config directory.
 - Contact provider quota or metadata endpoints with those credentials, or inspect supported local metadata and proxy endpoints such as Antigravity and Anthropic status data.
 - Refresh an expired Anthropic OAuth token sourced from `~/.claude/.credentials.json` after an authentication failure and atomically write the refreshed credentials back to that file. OpenCode-sourced Anthropic credentials are not rewritten.

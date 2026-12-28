@@ -251,6 +251,10 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
         }
       };
       const accessToken = credentials.accessToken;
+      // An explicit token can belong to any account, not the one Claude Code is signed in to.
+      const readAccountID = async () =>
+        claudeAgent && credentials?.origin !== 'claude-env' ? readClaudeAccountID() : undefined;
+      const accountID = coordinate ? await readAccountID() : undefined;
       try {
         const apiStatus = coordinate
           ? await coordinate(
@@ -264,9 +268,10 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
               {
                 enabled: !combinedStatus && !localProxyBaseUrl,
                 planName: credentials.planName,
+                accountID,
                 isIdentityCurrent: async (currentAuth) =>
                   (await resolveAnthropicCredentials(currentAuth, provider.id))?.accessToken ===
-                  accessToken,
+                    accessToken && (await readAccountID()) === accountID,
               }
             )
           : await poll();
@@ -302,6 +307,11 @@ function mergeAnthropicStatuses(
     windows,
   };
   if (secondary.usageLimitResets) merged.usageLimitResets = secondary.usageLimitResets;
+  if (secondary.stale) {
+    // Some windows may come only from the retained snapshot, so the merged result is not current.
+    merged.stale = true;
+    if (secondary.retryAt !== undefined) merged.retryAt = secondary.retryAt;
+  }
   if (note) merged.note = note;
   return merged;
 }
@@ -750,6 +760,21 @@ async function readAnthropicCredentialsFromClaudeCredentials(): Promise<Anthropi
     return parseAnthropicCredentials(raw, credentialsFilePath);
   } catch {
     return null;
+  }
+}
+
+/** Reads the signed-in account, which stays the same when Claude Code renews its token. */
+async function readClaudeAccountID(home = homedir()): Promise<string | undefined> {
+  try {
+    const config = asRecord(JSON.parse(await readFile(join(home, '.claude.json'), 'utf-8')));
+    const account = asRecord(config?.oauthAccount);
+    const accountUuid = getString(account?.accountUuid);
+    return accountUuid
+      ? JSON.stringify([accountUuid, getString(account?.organizationUuid)])
+      : undefined;
+  } catch {
+    // Without a known account, quotas stay with the token that read them.
+    return undefined;
   }
 }
 
