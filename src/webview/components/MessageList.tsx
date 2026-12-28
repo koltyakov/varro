@@ -194,7 +194,7 @@ export { getPromptNumberMap } from './message-list/turn-previews';
 export { getActiveTurnMessageId } from './message-list/turn-previews';
 export { getActiveTurnNavigationMessageId } from './message-list/turn-previews';
 
-function showTruncatedHistoryBanner() {
+function canLoadTruncatedHistory() {
   return !editingMessage() && isSessionHistoryTruncated(state.activeSessionId);
 }
 
@@ -463,6 +463,16 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
   let pendingExpansionScrollAnchor:
     | (ExpansionScrollAnchor & { resumeBottomFollow: boolean })
     | null = null;
+  let pausedToolFollow: {
+    detailIds: Set<string>;
+    inputEpoch: number;
+    observer?: MutationObserver;
+  } | null = null;
+  function clearPausedToolFollow() {
+    pausedToolFollow?.observer?.disconnect();
+    pausedToolFollow = null;
+  }
+  onCleanup(clearPausedToolFollow);
   let stickyPreviewDebounceTimer: ReturnType<typeof setTimeout> | 0 = 0;
   let firstVisibleMessageObserver: IntersectionObserver | null = null;
   let measuredRowObserver: ResizeObserver | null = null;
@@ -3601,21 +3611,43 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     setScrollTop(nextScrollTop);
     lastObservedScrollTop = nextScrollTop;
     refreshPendingHistoryAnchor({ advanceOwnership: true });
-    if (
-      anchor?.resumeBottomFollow &&
-      distanceFromBottom() <= 1 &&
-      !stickyNavigationOwnsScroll() &&
-      !editingMessage() &&
-      !diffFocusPauseActive
-    ) {
-      // If the disclosure leaves the latest content visible, keep following later output.
-      // Direct input cancels this one-shot handoff by clearing the expansion anchor.
-      pinnedToBottom = true;
-      setAutoScroll(true);
-      const sessionId = state.activeSessionId;
-      if (sessionId) startFollowLoop(sessionId);
-    }
+    if (anchor?.resumeBottomFollow) resumeDisclosureFollow();
     return true;
+  }
+
+  function resumeDisclosureFollow() {
+    if (stickyNavigationOwnsScroll() || editingMessage() || diffFocusPauseActive) return;
+
+    const pause = pausedToolFollow;
+    if (pause) {
+      if (pause.inputEpoch !== directScrollInputEpoch) return;
+      // The loading row can fit in a previous collapse's reserve even when the result won't.
+      // Let the geometry anchor expire normally. Only the follow decision waits for the result.
+      for (const id of pause.detailIds) {
+        const detail = document.getElementById(id);
+        if (!detail || !containerRef?.contains(detail)) return;
+        if (detail.getAttribute('aria-busy') !== 'true') continue;
+        pause.observer = new MutationObserver((_, observer) => {
+          observer.disconnect();
+          requestAnimationFrame(() => {
+            if (pausedToolFollow === pause) resumeDisclosureFollow();
+          });
+        });
+        pause.observer.observe(detail, { attributeFilter: ['aria-busy'] });
+        return;
+      }
+      // The track observer may still have the reserve adjustment queued for this frame.
+      if (untrack(appendBottomReserve) > 0) {
+        reconcileAppendBottomReserve();
+        flush();
+      }
+    }
+    if (distanceFromBottom() > 1) return;
+    clearPausedToolFollow();
+    pinnedToBottom = true;
+    setAutoScroll(true);
+    const sessionId = state.activeSessionId;
+    if (sessionId) startFollowLoop(sessionId);
   }
 
   function distanceFromBottom() {
@@ -5477,6 +5509,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
   function disengageBottomFollow() {
     bottomFollowResumePending = false;
+    clearPausedToolFollow();
     setInitialPositioningSessionId(null);
     pendingInitialScrollSessionId = null;
     pendingScrollToBottomRequest = false;
@@ -5716,6 +5749,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   }
 
+  // Sticky navigation aligns the visible card. Measure its replacement inside
+  // the positioned edit row, below the padding and any model change indicator.
+  function editTopInset(row: HTMLElement) {
+    const slot = row.querySelector<HTMLElement>('.inline-edit-composer-slot');
+    return getMessageJumpTopInset() - (slot?.offsetTop ?? 0);
+  }
+
   function getEditMaxScrollTop(top: number) {
     if (!containerRef) return null;
     const editing = editingMessage();
@@ -5727,7 +5767,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
 
     const containerRect = containerRef.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
-    return Math.max(0, top + rowRect.top - containerRect.top - getMessageJumpTopInset());
+    return Math.max(0, top + rowRect.top - containerRect.top - editTopInset(row));
   }
 
   async function keepEditingMessageVisible(
@@ -5749,12 +5789,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       const container = containerRef;
       const row = mountedMessageRows.get(messageId);
       if (!container || !row) return;
-      const minimumTop = getMessageJumpTopInset();
+      const minimumTop = editTopInset(row);
       const containerTop = container.getBoundingClientRect().top;
       const rowRect = row.getBoundingClientRect();
       const rowTop = rowRect.top - containerTop;
       // The relocated composer is taller than the prompt card it replaces. Reveal its bottom
-      // when it lands below the fold, but never move the row top above the jump inset.
+      // when it lands below the fold, but never move the editor above the jump inset.
       const composerMounted = !!row.querySelector(
         '.inline-edit-composer-slot .interactive-input-part'
       );
@@ -5930,7 +5970,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         containerRef.scrollTop > TOUCH_HISTORY_RESERVE_PX ||
         autoScroll() ||
         stickyNavigationOwnsScroll() ||
-        !showTruncatedHistoryBanner() ||
+        !canLoadTruncatedHistory() ||
         historyLoadFailed()
       )
         return;
@@ -6578,7 +6618,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       !historyLoadFailed();
     if (
       (top <= HISTORY_LOAD_THRESHOLD_PX || approachingHistory || approachingTouchHistory) &&
-      showTruncatedHistoryBanner() &&
+      canLoadTruncatedHistory() &&
       !stickyNavigationOwnsScroll() &&
       (!autoScrollEnabled || decision.nextAutoScroll === false)
     ) {
@@ -6807,7 +6847,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       if (
         containerRef &&
         containerRef.scrollTop <= HISTORY_LOAD_THRESHOLD_PX &&
-        showTruncatedHistoryBanner() &&
+        canLoadTruncatedHistory() &&
         !stickyNavigationOwnsScroll()
       ) {
         void handleLoadOlderHistory();
@@ -6985,7 +7025,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
           : event.clientX >= rect.right - gutterWidth && event.clientX <= rect.right;
       if (!inScrollbarGutter) return;
     }
-    beginPointerScroll(event.pointerType === 'touch');
+    const touch = event.pointerType === 'touch';
+    const previousEpoch = directScrollInputEpoch;
+    beginPointerScroll(touch);
+    // A tap can close the tool. A vertical pan advances the epoch again in handleTouchMove.
+    if (touch && pausedToolFollow?.inputEpoch === previousEpoch) {
+      pausedToolFollow.inputEpoch = directScrollInputEpoch;
+    }
   }
 
   function beginPointerScroll(touch: boolean) {
@@ -7287,12 +7333,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
     // Tool details likewise disappear below their header. Reserve the range first; the expansion
     // anchor captured below then keeps the header fixed instead of letting the clamp move it.
-    if (
-      control.matches('.tool-invocation-header') &&
-      control.getAttribute('aria-expanded') === 'true'
-    ) {
-      const detailId = control.getAttribute('aria-controls');
-      const detail = detailId ? document.getElementById(detailId) : null;
+    const toolDetailId = control.matches('.tool-invocation-header')
+      ? control.getAttribute('aria-controls')
+      : null;
+    const closingTool = !!toolDetailId && control.getAttribute('aria-expanded') === 'true';
+    if (closingTool) {
+      const detail = document.getElementById(toolDetailId);
       if (detail && containerRef.contains(detail)) {
         reserveDisclosureCollapse(detail.getBoundingClientRect().height);
       }
@@ -7316,33 +7362,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         : null;
     const expandsActiveActivity =
       !!activityKey && control.getAttribute('aria-expanded') === 'false';
-    const expandsToolDetails =
-      control.matches('.tool-invocation-header') &&
-      control.getAttribute('aria-expanded') === 'false';
+    const expandsToolDetails = !!toolDetailId && control.getAttribute('aria-expanded') === 'false';
     const expandsPrompt =
       !!(followup || prompt) && control.getAttribute('aria-expanded') === 'false';
-    const resumeBottomFollow =
+    const pauseFollow =
       (expandsCompactActivity || expandsActiveActivity || expandsToolDetails || expandsPrompt) &&
       (autoScroll() || pinnedToBottom || followModeLocked);
-    // A running tool at the followed bottom grows its details below the fold. Keep following so
-    // expanding it reveals that output, instead of anchoring the header above hidden content.
-    if (
-      activityKey &&
-      expandsActiveActivity &&
-      expandsToolDetails &&
-      resumeBottomFollow &&
-      !stickyNavigationOwnsScroll() &&
-      !editingMessage() &&
-      !diffFocusPauseActive
-    ) {
-      pendingExpansionScrollAnchor = null;
-      pinnedToBottom = true;
-      setAutoScroll(true);
-      const sessionId = state.activeSessionId;
-      if (sessionId) startFollowLoop(sessionId);
-      presentation.inspectActivity(activityKey, true);
-      return;
-    }
     const expansionAnchor = captureExpansionScrollAnchor({
       anchor,
       container: containerRef,
@@ -7354,7 +7379,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (isDiffToggle) {
       resumeAutoScrollAfterDiffFocus = false;
       disengageBottomFollow();
-    } else if (resumeBottomFollow) {
+    } else if (pauseFollow) {
       // The disclosure owns this geometry change so its details open below the clicked summary.
       const expansionScrollTop = containerRef.scrollTop;
       preserveActivityExitReserve();
@@ -7362,10 +7387,28 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       disengageBottomFollow();
     }
 
+    // Several tools can be inspected before the reader scrolls. Only those opened during
+    // this pause may hand the viewport back to follow when they close.
+    const inspected =
+      pausedToolFollow?.inputEpoch === directScrollInputEpoch ? pausedToolFollow.detailIds : null;
+    clearPausedToolFollow();
+    const resumeBottomFollow =
+      pauseFollow ||
+      !!(toolDetailId && inspected && (expandsToolDetails || inspected.has(toolDetailId)));
+    if (toolDetailId && resumeBottomFollow) {
+      const detailIds = inspected ?? new Set<string>();
+      if (closingTool) detailIds.delete(toolDetailId);
+      else detailIds.add(toolDetailId);
+      if (detailIds.size) pausedToolFollow = { detailIds, inputEpoch: directScrollInputEpoch };
+    }
     pendingExpansionScrollAnchor = {
       ...expansionAnchor,
       resumeBottomFollow,
     };
+    // A short transcript fills the viewport and can stay the same size across a toggle.
+    if (toolDetailId && resumeBottomFollow) {
+      scheduleVisibleMeasurement({ afterResize: true });
+    }
     if (activityKey) presentation.inspectActivity(activityKey, expandsActiveActivity);
   }
 
@@ -8474,6 +8517,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     () => state.activeSessionId,
     (sessionId) => {
       reattachedBottom = null;
+      clearPausedToolFollow();
       const editingAtSessionStart = untrack(editingMessage);
       const reading = untrack(() => openReadingRestore(sessionId));
       setReadingRestore(reading);
@@ -10630,11 +10674,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
             when={
               !state.pendingSessionSelectionId &&
               (messages().length > 0 || rewindHidesLoadedHistory()) &&
-              showTruncatedHistoryBanner()
+              isSessionHistoryTruncated(state.activeSessionId)
             }
           >
             <Show
-              when={historyLoadFailed()}
+              when={isSessionHistoryLoadFailed(state.activeSessionId)}
               fallback={
                 <div
                   class={`message-history-banner${loadingOlderHistory() ? ' is-loading' : ''}`}

@@ -552,15 +552,14 @@ the shared invariants below remain true.
   actions change its geometry.
 - Inline editing may keep its panel visible, but edit visibility corrections must not reactivate
   sticky navigation or bottom-follow.
-- Expanding a compact activity disclosure takes ownership from bottom-follow so the clicked summary
-  stays fixed while its details grow below it. Exception: expanding a tool header in the active tray
-  while bottom-follow owns the viewport keeps following, so the running tool's details and later
-  output scroll into view instead of opening below the fold.
+- Expanding a compact activity disclosure or tool call takes ownership from bottom-follow so the
+  clicked header stays fixed while its details grow below it. This includes running commands and
+  Code Mode calls in the active tray, even when details arrive later.
 - Collapsing that disclosure reserves any scroll-range shortfall before removing details below the
   summary. A later correction cannot undo a frame already clamped by the browser. Tool headers,
   including running commands in the active tray, reserve their `aria-controls` detail height the same
   way and keep the expansion anchor so the header stays fixed. `running-command-expand.spec.ts`
-  covers a bottom-pinned collapse.
+  covers opening, progress updates, scrolling back to the bottom, and bottom-pinned collapse.
 - Capture disclosure geometry before releasing bottom-follow. Transfer any active exit reserve to the
   append reserve at the current viewport target, and keep departing activity out of reserve-consumption
   calculations until its exit ends. Clearing that space during the handoff clamps the viewport before
@@ -568,8 +567,11 @@ the shared invariants below remain true.
 - Once expansion geometry is restored, return to bottom-follow if it was active before the click and
   the viewport is still at the physical bottom. Opening Explored while its details fit must not leave
   later tool activity and streamed text unfollowed. An expansion that hides newer content stays detached.
-  Direct input cancels this one-shot handoff with the expansion anchor; already-detached reading, editing,
-  and diff focus must not re-enable follow.
+- A tool's loading row can fit in the previous collapse reserve even when the details will overflow.
+  Wait for the details or error before checking the bottom, without extending the geometry anchor's
+  lifetime. Closing the tools inspected since follow paused also resumes follow if the viewport returns
+  to the bottom. A tap can close a tool. A pan or other outer scroll input cancels the handoff;
+  already-detached reading, editing, and diff focus must not re-enable follow.
 - Expansion ownership is bounded and yields to direct outer wheel, transcript-scrolling keyboard, touch,
   scrollbar, or pointer movement. A stale expansion owner must not suppress a later view-change anchor.
   Wheel events consumed by a nested scroller do not transfer outer expansion ownership.
@@ -1169,11 +1171,14 @@ Direct input acquires ownership only when it can affect the transcript:
   must match the spacing previously supplied by the assistant row boundary.
   The row's whole-pixel correction spacer stays between the answer and Worked in both places. Behind
   Worked, it let the summary jump up by the corrected fraction. `followups.spec.ts` checks every frame.
-- While inline editing is active, the edited row top may not move above the sticky message-jump inset.
+- While inline editing is active, keep the top of the inline editor at or below the sticky message-jump
+  inset. Measure the composer slot that replaces the aligned card. The row also includes spacing above
+  the card, so clamping the row moves the transcript when editing an aligned prompt.
   Clamp native and wheel movement at that boundary and settle for bounded frames. Editing never
-  re-enables bottom follow.
+  re-enables bottom follow. Hide the older-history banner during editing but keep its layout space.
+  Removing its height and margin shifts the clicked prompt when older pages are still unloaded.
 - Entering inline edit reveals the relocated composer when it lands below the fold, such as when
-  editing the latest prompt. Scroll only as far as that boundary allows; the row top wins when the
+  editing the latest prompt. Scroll only as far as that boundary allows; the editor top wins when the
   composer is taller than the viewport. `message-edit-hover.spec.ts` covers the latest prompt.
 - Submitting an inline edit suppresses the abandoned turn's Worked summary before replacement
   publication. Announce that disappearing block before removing it and reserve only the scroll-range
@@ -1439,10 +1444,8 @@ Direct input acquires ownership only when it can affect the transcript:
   when emphasis arrives, through stable-segment promotion and completion. The verification prose
   regression in `markdown-streaming-append.spec.ts` covers both gaps reported in
   `ses_f6c4e6120ffehkoebwhpaN9ye6`.
-- Opening an active tool's details takes scroll ownership and keeps that tool visible until closed.
-  Exception: expanding a tool header in the active tray while bottom-follow owns the viewport keeps
-  following; see [Scroll Ownership](#scroll-ownership). It releases the answer gate and does not
-  run a retention timer indefinitely.
+- Opening an active tool's details takes [scroll ownership](#scroll-ownership) and keeps that tool
+  visible until closed. It releases the answer gate and does not run a retention timer indefinitely.
 - Opening an activity group applies expansion to every completed canonical member, including queued siblings.
   Closing it must not replay those siblings as new previews or move the group's painted summary.
 - Bottom growth uses the existing bottom-follow owner, which eases toward the measured destination

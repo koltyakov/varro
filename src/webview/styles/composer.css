@@ -3381,6 +3381,11 @@
   color: var(--color-vscode-fg-soft);
 }
 
+/* Keep the banner's height and margin above the prompt when the inline editor opens. */
+.interactive-list-track.editing-message .message-history-banner {
+  visibility: hidden;
+}
+
 .message-history-banner::before,
 .message-history-banner::after {
   content: '';

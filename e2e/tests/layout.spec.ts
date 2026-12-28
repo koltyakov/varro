@@ -361,14 +361,19 @@ test('keeps active-tray wheel input local before outer transcript movement', asy
 
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   const header = trayItems.locator('.tool-invocation-header');
+  const trayTop = await trayItems.evaluate((element) => element.getBoundingClientRect().top);
   await header.click();
   await expect(header).toHaveAttribute('aria-expanded', 'true');
   await expect(trayItems.locator('.tool-invocation-detail')).toBeAttached();
-  await trayItems.evaluate(async (element) => {
-    // Wait for expansion sizing, then exercise an unrelated mutation in the same item.
+  const expandedTop = await trayItems.evaluate(async (element) => {
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     );
+    return element.getBoundingClientRect().top;
+  });
+  expect(Math.abs(expandedTop - trayTop)).toBeLessThanOrEqual(1);
+  await trayItems.evaluate((element) => {
+    // Exercise an unrelated mutation after scrolling inside the expanded item.
     element.scrollTop = element.scrollHeight;
     element.firstElementChild!.classList.add('nested-scroll-regression');
   });
@@ -381,8 +386,6 @@ test('keeps active-tray wheel input local before outer transcript movement', asy
     .toBeLessThanOrEqual(1);
 
   await trayItems.hover();
-  // Opening an active tool keeps bottom-follow engaged. Measure after it reaches the new bottom.
-  await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
   const initial = await page.evaluate(() => {
     const transcript = document.querySelector<HTMLElement>('.interactive-list')!;
     const tray = document.querySelector<HTMLElement>('.assistant-active-activity-items')!;

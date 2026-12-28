@@ -3505,12 +3505,17 @@ test.describe('auto-scroll', () => {
     await expect(summary).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(2);
 
-    await summary.evaluate(() => {
+    // A locator click retried during reveal can scroll the summary to the bottom edge
+    // before mousedown. Click its painted center without scrolling the transcript.
+    await expect(summary).toBeVisible();
+    const point = await summary.evaluate((element) => {
+      const box = element.getBoundingClientRect();
       (
         window as typeof window & { disclosureTrace: { record(phase: string): void } }
       ).disclosureTrace.record('before');
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     });
-    await summary.click();
+    await page.mouse.click(point.x, point.y);
     await expect(summary).toHaveAttribute('aria-expanded', 'true');
     await waitForAnimationFrames(page, 12);
     const samples = await page.evaluate(() => {

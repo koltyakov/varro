@@ -943,7 +943,11 @@ function StepOtherFiles(props: {
         </button>
       </div>
       <Show when={props.expanded}>
-        <div id={bodyId} class="tool-invocation-detail step-other-files-detail animate-fade-in">
+        <div
+          id={bodyId}
+          class="tool-invocation-detail step-other-files-detail animate-fade-in"
+          aria-busy={ariaBoolean(props.loading)}
+        >
           <Show when={props.loading}>
             <span role="status">Loading changed files…</span>
           </Show>
@@ -2608,7 +2612,11 @@ function GenericToolCall(props: {
         </Show>
       </div>
       <Show when={isExpanded()}>
-        <div id={bodyId} class="tool-invocation-detail animate-fade-in">
+        <div
+          id={bodyId}
+          class="tool-invocation-detail animate-fade-in"
+          aria-busy={ariaBoolean(props.detailLoading)}
+        >
           <Show when={props.detailLoading}>
             <span role="status">Loading tool details…</span>
           </Show>

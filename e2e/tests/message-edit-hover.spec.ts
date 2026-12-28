@@ -1,7 +1,32 @@
 import { expect, test } from '@playwright/test';
 import type { WebviewMessage } from '../../src/shared/protocol';
 import type { MessageEntry, Session } from '../../src/webview/types';
-import { installPlaybackCapture, postWebviewMessage } from './helpers';
+import { installPlaybackCapture, postWebviewMessage, waitForAnimationFrames } from './helpers';
+
+test('opening and cancelling an inline edit keeps its row fixed with unloaded history', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript&windowed=1&deferHistory=1');
+  await expect(page.locator('.message-history-banner')).toBeAttached();
+  const row = page.locator('[data-msg-id="message-large-user-237"]');
+  const card = row.locator('.user-message-card');
+  await expect(page.locator('[data-msg-id="message-large-user-239"]')).toBeInViewport();
+  await page.locator('.interactive-list').hover();
+  await page.mouse.wheel(0, -400);
+  await expect(card).toBeInViewport();
+  await waitForAnimationFrames(page, 4);
+  const top = () => row.evaluate((element) => element.getBoundingClientRect().top);
+  const before = await top();
+  await card.click();
+  await expect(row.locator('.inline-edit-composer-slot')).toBeVisible();
+  await waitForAnimationFrames(page, 4);
+  expect.soft(await top()).toBeCloseTo(before, 0);
+  await page.keyboard.press('Escape');
+  await expect(card).toBeVisible();
+  await waitForAnimationFrames(page, 4);
+  expect(await top()).toBeCloseTo(before, 0);
+});
 
 for (const width of [480, 1280]) {
   test(`reserves the empty inline editor size while reconciling an edit at ${width}px`, async ({
@@ -223,6 +248,7 @@ test('keeps inline edit controls clear of the preceding sticky prompt', async ({
   const card = page.locator(`[data-msg-id="${messageId}"] .user-message-card`);
   await expect(card).toBeVisible();
   await page.waitForTimeout(500);
+  const alignedTop = await card.evaluate((element) => element.getBoundingClientRect().top);
   const frames = page.evaluate(async () => {
     const samples: boolean[] = [];
     for (let frame = 0; frame < 45; frame += 1) {
@@ -239,6 +265,11 @@ test('keeps inline edit controls clear of the preceding sticky prompt', async ({
   const cancel = page.locator('.composer-edit-banner-cancel');
   await expect(cancel).toBeVisible();
   const samples = await frames;
+  const editor = page.locator('.inline-edit-composer-slot');
+  expect(await editor.evaluate((element) => element.getBoundingClientRect().top)).toBeCloseTo(
+    alignedTop,
+    0
+  );
   expect(samples.length).toBeGreaterThan(10);
   expect(samples.every(Boolean), JSON.stringify(samples)).toBe(true);
   await list.press('End');
