@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -779,8 +779,33 @@
             "default": "auto",
             "markdownDescription": "Permission mode to use until you pick one in Varro. **Default** follows your OpenCode permission rules. **Auto approve** uses AI to review requests and approve safe ones. **Full access** allows commands and edits without asking. Workspace settings can only pick a stricter mode than your user setting."
           },
-          "varro.permissions.approveModel": {
+          "varro.permissions.externalMode": {
             "order": 2,
+            "type": "string",
+            "scope": "application",
+            "enum": [
+              "inherit",
+              "default",
+              "auto",
+              "full"
+            ],
+            "enumItemLabels": [
+              "Inherit",
+              "Default",
+              "Auto approve",
+              "Full access"
+            ],
+            "markdownEnumDescriptions": [
+              "Copy the current chat's mode in the same workspace, or use `#varro.permissions.defaultMode#` if no chat is open. This can grant **Full access**.",
+              "Follow your OpenCode global, project and agent permission rules.",
+              "Review requests and approve safe actions automatically.",
+              "Allow commands and edits without asking, even when the agent's rules would restrict them."
+            ],
+            "default": "inherit",
+            "markdownDescription": "Permission mode for new independent sessions started by another OpenCode client or plugin while Varro is active. Varro leaves existing sessions, subagents and sessions with their own rules unchanged."
+          },
+          "varro.permissions.approveModel": {
+            "order": 3,
             "type": "string",
             "scope": "application",
             "default": "",
@@ -789,7 +814,7 @@
             "markdownDescription": "Model that reviews permission requests in Auto mode, as `provider/model`. If `#varro.permissions.decisionModel#` is set, this model only handles requests that model could not answer. Leave empty to let Varro pick one, or choose one in the Varro Models view."
           },
           "varro.permissions.decisionModel": {
-            "order": 3,
+            "order": 4,
             "type": "string",
             "scope": "application",
             "default": "",
@@ -798,7 +823,7 @@
             "markdownDescription": "Optional model that reviews permission requests in Auto mode before `#varro.permissions.approveModel#`, as `provider/model`. It approves only when confident and otherwise asks you. If it fails or times out, `#varro.permissions.approveModel#` reviews the request. For TypeSafe Jev, use `typesafe/jev-latest` and connect it with **Add decision model** in the Varro Models view menu, or set `TYPESAFE_API_KEY`. Other values use a decision model hosted by OpenCode (requires OpenCode 2.2.0). Permission details are sent to this model. Leave empty to turn it off."
           },
           "varro.permissions.onReject": {
-            "order": 4,
+            "order": 5,
             "type": "string",
             "scope": "application",
             "enum": [
@@ -820,7 +845,7 @@
             "markdownDescription": "System prompt guidance for when you reject a tool permission. With **Off**, the model may try another way to reach the same result, though each attempt still asks for permission. You can also write your own policy in `AGENTS.md`. Changing this setting invalidates the prompt cache once."
           },
           "varro.permissions.onRejectCustom": {
-            "order": 5,
+            "order": 6,
             "type": "string",
             "scope": "application",
             "default": "",
@@ -828,13 +853,13 @@
             "markdownDescription": "Your own guidance for rejected permissions, used when `#varro.permissions.onReject#` is `custom`. Leave empty to use Varro's built-in guidance."
           },
           "varro.permissions.showAutoApproveDots": {
-            "order": 6,
+            "order": 7,
             "type": "boolean",
             "default": false,
             "markdownDescription": "Show colored dots next to **Auto approve** for permission reviews in the current turn. Hover over a dot to see the request and its status."
           },
           "varro.chat.autoApproveModel": {
-            "order": 7,
+            "order": 8,
             "type": "string",
             "scope": "application",
             "pattern": "^$|^[^/\\s]+/[^\\s]+$",

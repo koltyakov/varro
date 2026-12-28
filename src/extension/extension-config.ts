@@ -129,7 +129,7 @@ function readBusySendMode(config: vscode.WorkspaceConfiguration): BusySendMode {
 }
 
 /** A repository may start new chats in a stricter mode than the user's, never a more permissive one. */
-function readDefaultPermissionMode(config: vscode.WorkspaceConfiguration): PermissionMode {
+export function readDefaultPermissionMode(config: vscode.WorkspaceConfiguration): PermissionMode {
   const setting = config.inspect?.<unknown>('permissions.defaultMode');
   const user = isPermissionMode(setting?.globalValue)
     ? setting.globalValue
@@ -138,6 +138,14 @@ function readDefaultPermissionMode(config: vscode.WorkspaceConfiguration): Permi
   return isPermissionMode(workspace) && PERMISSION_MODE_RANK[workspace] < PERMISSION_MODE_RANK[user]
     ? workspace
     : user;
+}
+
+/** A repository cannot choose how Varro handles another client's session. */
+export function readExternalPermissionMode(
+  config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('varro')
+): 'inherit' | PermissionMode {
+  const mode = config.inspect?.<unknown>('permissions.externalMode')?.globalValue;
+  return isPermissionMode(mode) ? mode : 'inherit';
 }
 
 /** An executable path comes from user or remote settings, never from a repository's settings. */

@@ -285,6 +285,7 @@ export class RestProxy {
   }
   private async handleRequestInScope(payload: ApiRequestPayload) {
     let stop: ReturnType<PromptAdmissions['reserveStop']> | undefined;
+    let finishCreation: (() => void) | undefined;
     const requestGeneration = this.callbacks.getRequestGeneration();
     const method = payload.method.toUpperCase();
     let queuedDispatchSessionID: string | undefined;
@@ -323,6 +324,7 @@ export class RestProxy {
         throw new Error('Interrupted recovery marker is only valid for session prompts');
       }
       const sessionCreationScope = parseSessionCreationScope(method, payload.path, payload.body);
+      const forkParentSessionID = parseForkParentSessionID(method, payload.path);
       const queuedHistorySessionID = parseQueuedHistorySessionID(method, payload);
       queuedDispatchSessionID = promptSessionID ?? queuedHistorySessionID;
       queuedDispatch = queuedDispatchSessionID ? payload.queuedMessageDispatch : undefined;
@@ -1075,6 +1077,9 @@ export class RestProxy {
             } else responsePromise = this.promptAdmissions.admit(sendSession, started, forward);
           } else responsePromise = forward();
         }
+        if (sessionCreationScope || forkParentSessionID) {
+          finishCreation = this.callbacks.trackSessionCreation?.(responsePromise);
+        }
         if (isSessionListRequest(method, payload.path) && sessionPageLimit === null) {
           void this.catalog.trackSessionDirectoryBootstrap(responsePromise, false);
         }
@@ -1180,7 +1185,6 @@ export class RestProxy {
         }
         response = this.catalog.withSessionWorkspaceScope(session, sessionCreationScope);
       }
-      const forkParentSessionID = parseForkParentSessionID(method, payload.path);
       if (sessionCreationScope || forkParentSessionID) {
         this.catalog.clearStatusCatalogs();
       }
@@ -1238,6 +1242,7 @@ export class RestProxy {
         error: err instanceof Error ? err.message : String(err),
       });
     } finally {
+      finishCreation?.();
       stop?.release();
       if (queuedDispatch && queuedDispatchActive) {
         this.callbacks.releaseQueuedMessageDispatchClaim(

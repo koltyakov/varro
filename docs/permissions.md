@@ -16,6 +16,23 @@ Changing modes affects pending requests as well as later actions. Switching to `
 
 `Full access` removes the permission checkpoint. Review prompts and repository instructions before selecting it, especially when a session can run shell commands or use third-party MCP tools.
 
+## Sessions started outside Varro
+
+When a plugin or another client starts an independent session, Varro uses **Inherit** unless
+you choose another mode in VS Code **User Settings** under `varro.permissions.externalMode`.
+
+| Value | When another client or plugin creates a session |
+| --- | --- |
+| `inherit` | Copy the current chat's mode in the same workspace. With no current chat, use `varro.permissions.defaultMode`. **This can grant Full access.** |
+| `default` | Follow OpenCode's global, project and agent permission rules. |
+| `auto` | Apply **Auto approve** regardless of the current chat's mode. |
+| `full` | Apply **Full access**, allowing commands and edits without asking. |
+
+Varro needs an active chat view connected to the same server and workspace when the session starts.
+It copies the mode once. Switching tabs or changing the setting later leaves that session alone.
+Varro skips existing chats, sessions with their own rules or saved mode, and subagents. Subagents
+continue to inherit from their parent. You can change the mode for one chat in the shield menu.
+
 ## Manual requests
 
 When OpenCode asks for permission, Varro places the request beside the action that needs it. A standalone prompt appears if that action is not currently visible.

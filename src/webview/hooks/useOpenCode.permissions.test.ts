@@ -1299,6 +1299,58 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
+  it.each(['auto', 'full'] as const)(
+    'handles a handoff ask received during the initial %s mode update',
+    async (mode) => {
+      const bridge = captureBridgeHandler();
+      const handlers = captureServerEventHandlers();
+      configureReconciliationMocks();
+      const early = deferred<ReturnType<typeof permissionListItem>[]>();
+      const ask = permissionListItem('handoff-ask');
+      clientMocks.permissionList.mockReturnValueOnce(early.promise).mockResolvedValue([ask]);
+      clientMocks.varroJudgePermission.mockResolvedValue({ decision: 'allow' });
+      clientMocks.sessionRespondPermission.mockResolvedValue(undefined);
+      const { stateModule, dispose } = await loadAndMountUseOpenCode();
+      try {
+        handlers.get('session.created')?.({ properties: { info: session('session-1') } });
+        bridge.send({
+          type: 'permission-modes/sync',
+          payload: { modes: { 'session-1': 'default' }, recoveringSessionIds: ['session-1'] },
+        });
+        flushSolid();
+        await waitFor(() => expect(clientMocks.permissionList).toHaveBeenCalledOnce());
+        handlers.get('permission.asked')?.({ properties: ask });
+        flushSolid();
+        await waitFor(() => expect(stateModule.state.permissions[0]?.id).toBe(ask.id));
+        expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
+        expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+
+        bridge.send({
+          type: 'permission-modes/sync',
+          payload: { modes: { 'session-1': mode } },
+        });
+        flushSolid();
+        early.resolve([]);
+        expect(stateModule.getPermissionModeForSession('session-1')).toBe(mode);
+        expect(clientMocks.permissionList).toHaveBeenCalledTimes(2);
+        await waitFor(() =>
+          expect(clientMocks.sessionRespondPermission).toHaveBeenCalledWith(
+            'session-1',
+            ask.id,
+            'once',
+            { permissionAutomationLease: 1 }
+          )
+        );
+        expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce();
+        expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(mode === 'auto' ? 1 : 0);
+      } finally {
+        early.resolve([]);
+        dispose();
+        flushSolid();
+      }
+    }
+  );
+
   it('reconciles pending permissions when the owner keeps its view but its lease rotates', async () => {
     const bridge = captureBridgeHandler();
     configureReconciliationMocks();

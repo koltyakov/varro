@@ -1744,7 +1744,12 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         },
         permissionModesSynced: () => {
           if (!permissionAutomationOwner) return;
-          void syncPendingPermissions().catch((err) => logError('permission.mode-sync', err));
+          // An ask may have arrived during installation, after the in-flight list was taken.
+          // That list deliberately skips intervening events, so it cannot retry this prompt.
+          const fresh = appStore.state.permissions.length > 0;
+          void syncPendingPermissions({ fresh }).catch((err) =>
+            logError('permission.mode-sync', err)
+          );
         },
         revealPermission: (permissionId) => {
           if (!permissionAutomationOwner) return;

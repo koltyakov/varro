@@ -43,6 +43,7 @@ import {
   hasIgnoredWorkspaceServerCommand,
   readAutoApproveDecisionModel,
   readAutoApproveModel,
+  readExternalPermissionMode,
   readExtensionConfigState,
   readFollowupModel,
   readFollowupsEnabled,
@@ -406,6 +407,21 @@ describe('readExtensionConfigState', () => {
     mocks.workspaceValues.set('varro.permissions.defaultMode', 'auto');
     mocks.folderValues.set('varro.permissions.defaultMode', 'default');
     expect(readExtensionConfigState().defaultPermissionMode).toBe('default');
+  });
+
+  it.each([
+    [undefined, 'inherit'],
+    ['default', 'default'],
+    ['auto', 'auto'],
+    ['inherit', 'inherit'],
+    ['full', 'full'],
+    ['invalid', 'inherit'],
+  ])('reads external mode %s only from user settings', (value, expected) => {
+    const key = 'varro.permissions.externalMode';
+    mocks.values.set(key, value);
+    mocks.workspaceValues.set(key, 'inherit');
+    mocks.folderValues.set(key, 'auto');
+    expect(readExternalPermissionMode()).toBe(expected);
   });
 
   it('reads the sessions pane side and defaults to the contributed side', () => {

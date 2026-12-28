@@ -36,7 +36,7 @@ import type {
   SiblingWorkspaceAlert,
   TerminalSelection,
 } from '../shared/protocol';
-import { parseServerEvent } from '../shared/protocol';
+import { isSafePersistedSessionId, parseServerEvent } from '../shared/protocol';
 import { isPlaceholderSessionTitle } from '../shared/session-title';
 import { asRecord } from '../shared/type-utils';
 import type { UnknownRecord } from '../shared/type-utils';
@@ -130,6 +130,8 @@ import { DraftImageStore } from './draft-image-store';
 import {
   readAutoApproveDecisionModel,
   readAutoApproveModel,
+  readDefaultPermissionMode,
+  readExternalPermissionMode,
   readExtensionConfigState,
 } from './extension-config';
 import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
@@ -261,6 +263,21 @@ interface EditorEndpoint extends WebviewEndpoint {
   panelDisposables: vscode.Disposable[];
 }
 
+/** Event data can omit the parent, metadata or rules. Check the canonical session too. */
+function isUnconfiguredRoot(session: UnknownRecord) {
+  const metadata = asRecord(session.metadata);
+  return (
+    session.parentID == null &&
+    session.fork == null &&
+    !asRecord(session.time)?.archived &&
+    (session.metadata == null ||
+      (metadata !== null && metadata.varro == null && metadata.varroInternal == null)) &&
+    [session.permission, session.permissions].every(
+      (rules) => rules == null || (Array.isArray(rules) && rules.length === 0)
+    )
+  );
+}
+
 interface EndpointRef {
   restProxy?: RestProxy;
 }
@@ -381,6 +398,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private lastFocusedContextViewId: string | null = null;
   private focusedChatSurface: WebviewInstanceContext['surface'] | null = null;
   private readonly permissionModeQueues = new Map<string, Promise<unknown>>();
+  private readonly pendingSessionCreations = new Set<Promise<unknown>>();
   /** V1 sessions whose list still has removed rules that new subagents would inherit. */
   private readonly sessionsWithRemovedRules = new Set<string>();
   private readonly sessionSelectionUpdatedAt = new Map<string, number>();
@@ -1235,6 +1253,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       confirmPromptAdmission: (workspacePath) =>
         generatedDependencyTreeGuard.confirmPromptAdmission(workspacePath),
       onPromptRequested: (sessionId) => this.quotaContinuations.cancelSession(sessionId),
+      trackSessionCreation: (request) => {
+        this.pendingSessionCreations.add(request);
+        return () => this.pendingSessionCreations.delete(request);
+      },
       refreshOpenCodeConfig: (previousRouting, currentRouting, workspacePath) =>
         this.refreshOpenCodeWorkspaceState(previousRouting, currentRouting, workspacePath),
       refreshOpenCodeGlobalConfig: () => this.providerFileRefresh.refreshState(),
@@ -1345,8 +1367,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
               sessionID,
               mode,
               directory ?? endpointServer.getWorkspaceCwd(),
-              false,
-              defaultPermission
+              { defaultPermission }
             ),
       allowPermissionForSession: (sessionID, permission, patterns, directory) =>
         this.allowPermissionForSession(
@@ -2898,9 +2919,32 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           : msg.type === 'context/update'
             ? { ...msg, payload: this.withWorkspacePath(msg.payload, endpoint.workspacePath) }
             : msg;
-      if (endpointMessage) endpoint.bridge.post(endpointMessage);
+      if (endpointMessage) this.postEndpointMessage(endpoint, endpointMessage, msg);
       else if (msg.type === 'server/event') this.refreshCatalogEventForEndpoint(msg, endpoint);
     }
+  }
+
+  private postEndpointMessage(
+    endpoint: WebviewEndpoint,
+    message: ExtensionMessage,
+    original: ExtensionMessage
+  ) {
+    // Catalog projections omit metadata, rules and sequence-only markers.
+    if (
+      original.type === 'server/event' &&
+      original.payload.type === 'session.created' &&
+      !original.payload.sequenceOnly &&
+      this.permissionAutomationOwnerViewIds.has(endpoint.viewId)
+    ) {
+      const info = original.payload.properties?.info;
+      if (info && isSafePersistedSessionId(info.id) && isUnconfiguredRoot(info)) {
+        // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejections are logged at this boundary.
+        void this.initializeExternalPermissionMode(endpoint, info.id).catch((err: unknown) =>
+          logger.warn(`Could not set permissions for external session ${info.id}`, err)
+        );
+      }
+    }
+    endpoint.bridge.post(message);
   }
 
   private openChat(endpoint: WebviewEndpoint) {
@@ -2999,7 +3043,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         )
           return;
         const projected = this.projectEventForEndpoint(msg, endpoint);
-        if (projected) endpoint.bridge.post(projected);
+        if (projected) this.postEndpointMessage(endpoint, projected, msg);
       })
       .catch(() => undefined);
   }
@@ -3395,6 +3439,83 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  private currentChatPermissionMode(owner: WebviewEndpoint): PermissionMode | undefined {
+    const focused = this.resolveContextEndpoint(this.lastFocusedContextViewId);
+    const current =
+      focused.ready &&
+      focused.bridge.isVisible() &&
+      isSameWorkspacePath(focused.workspacePath, owner.workspacePath)
+        ? focused
+        : owner;
+    const active = this.openChat(current);
+    if (!active) return undefined;
+    if (this.permissionAutomationOwnerForSession(active) !== owner) return 'default';
+    for (const id of this.sessionState.sessionLineageFor(active)) {
+      if (this.permissionModeQueues.has(id)) return 'default';
+      const mode = this.sessionPermissionModes.get(id);
+      if (mode) return mode;
+    }
+    return 'default';
+  }
+
+  private async initializeExternalPermissionMode(owner: WebviewEndpoint, sessionID: string) {
+    const setting = readExternalPermissionMode();
+    if (setting === 'default' || !owner.workspacePath) return;
+    const directory = this.sessionState.directoryFor(sessionID);
+    const lease = this.permissionAutomationFor(owner.viewId).lease;
+    const serverURL = this.server.url;
+    const isCurrent = () =>
+      !this.disposing &&
+      this.server.url === serverURL &&
+      this.permissionAutomationFor(owner.viewId).lease === lease &&
+      this.permissionAutomationOwnerForSession(sessionID) === owner &&
+      isSameWorkspacePath(directory, this.sessionState.directoryFor(sessionID)) &&
+      !this.hiddenSessions.isHidden(sessionID) &&
+      !this.sessionTrash.isHidden(sessionID) &&
+      readExternalPermissionMode() === setting;
+    if (!directory || this.sessionPermissionModes.get(sessionID) || !isCurrent()) return;
+
+    // Snapshot the source before any reads. Switching tabs must not change a handoff's mode.
+    const mode =
+      setting === 'inherit'
+        ? (this.currentChatPermissionMode(owner) ??
+          readDefaultPermissionMode(
+            vscode.workspace.getConfiguration('varro', vscode.Uri.file(owner.workspacePath))
+          ))
+        : setting;
+    if (mode === 'default' || this.permissionModeQueues.has(sessionID)) return;
+
+    const signal = AbortSignal.timeout(5_000);
+    // Creation can arrive before the POST response, especially for an unmarked V1 fork.
+    if (this.pendingSessionCreations.size) {
+      const created = await raceAgainstAbort(Promise.all(this.pendingSessionCreations), signal);
+      if (created.some((session) => asRecord(session)?.id === sessionID) || !isCurrent()) return;
+    }
+    const session = asRecord(
+      await raceAgainstAbort(
+        this.server.request('GET', `/session/${encodeURIComponent(sessionID)}`, undefined, {
+          directory,
+          signal,
+        }),
+        signal
+      )
+    );
+    if (
+      session?.id !== sessionID ||
+      typeof session.directory !== 'string' ||
+      !isSameWorkspacePath(session.directory, directory) ||
+      this.sessionPermissionModes.get(sessionID) ||
+      this.permissionModeQueues.has(sessionID) ||
+      !isCurrent()
+    )
+      return;
+    if (this.sessionPermissionModes.restoreSessionMetadata(session)) this.postPermissionModes();
+    if (!isUnconfiguredRoot(session)) return;
+    await this.updateConfirmedPermissionMode(sessionID, mode, directory, {
+      external: { session, isCurrent },
+    });
+  }
+
   private reconcileInterruptedRecoveryOwners(owners: WebviewEndpoint[]) {
     const activeClaim = this.interruptedRecoveryClaim;
     if (activeClaim) {
@@ -3576,7 +3697,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
             sessionID,
             'default',
             directoriesBySessionID.get(sessionID),
-            true
+            { recoverFallback: true }
           )
         )
       );
@@ -3660,8 +3781,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     sessionID: string,
     mode: PermissionMode,
     directory?: string,
-    recoverFallback = false,
-    defaultPermission?: PermissionRule[]
+    {
+      recoverFallback = false,
+      defaultPermission,
+      external,
+    }: {
+      recoverFallback?: boolean;
+      defaultPermission?: PermissionRule[];
+      external?: { session: UnknownRecord; isCurrent(): boolean };
+    } = {}
   ) {
     return this.enqueuePermissionModeOperation(sessionID, async () => {
       if (
@@ -3670,6 +3798,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       ) {
         return;
       }
+      if (external && (!external.isCurrent() || this.sessionPermissionModes.get(sessionID))) return;
       try {
         await this.sessionPermissionModes.stageSafeFallback(sessionID);
       } catch (err) {
@@ -3680,6 +3809,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.postPermissionModes();
       let session: unknown;
       try {
+        if (external && !external.isCurrent()) {
+          this.postPermissionModes(await this.sessionPermissionModes.set(sessionID, null));
+          return;
+        }
         const permission =
           mode === 'default'
             ? this.getDefaultModeRules(defaultPermission)
@@ -3689,8 +3822,18 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           mode,
           directory,
           permission,
-          recoverFallback
+          recoverFallback,
+          external?.session
         );
+        if (external) {
+          const updated = asRecord(session);
+          if (
+            updated?.id !== sessionID ||
+            asRecord(asRecord(updated.metadata)?.varro)?.permissionMode !== mode ||
+            splitSessionPermissionRules(updated).mode !== mode
+          )
+            throw new Error('OpenCode did not confirm the external session permission mode');
+        }
       } catch (err) {
         this.postPermissionModes();
         this.schedulePermissionModeFallbackRecovery();
@@ -3839,10 +3982,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     mode: PermissionMode,
     directory?: string,
     permission?: PermissionRule[],
-    readOnly = false
+    readOnly = false,
+    verifiedSession?: UnknownRecord
   ) {
     const path = `/session/${encodeURIComponent(sessionID)}`;
-    const stored = asRecord(await this.server.request('GET', path, undefined, { directory }));
+    const stored =
+      verifiedSession ?? asRecord(await this.server.request('GET', path, undefined, { directory }));
     if (stored?.id !== sessionID) throw new Error('Cannot verify session permission metadata');
     const session: UnknownRecord = await this.finishRuleReplacement(
       { ...stored, id: sessionID },

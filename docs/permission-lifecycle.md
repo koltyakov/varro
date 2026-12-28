@@ -115,6 +115,15 @@ grouping, history and placement. Scope attention and prompts to the entire tree.
    Accept workspace/folder configuration only when stricter (`default` before `auto` before `full`).
 4. Forks are new roots. Save the source's effective non-default mode in fork metadata and local
    session storage without appending rules.
+5. Only a live `session.created` event delivered to the elected workspace owner can apply
+   user `varro.permissions.externalMode`. The initial value, `inherit`, snapshots the current
+   chat's confirmed mode in that workspace, falling back to `varro.permissions.defaultMode`
+   when no chat is open. Explicit `default` uses OpenCode policy without installing overrides.
+   `auto` and `full` select Auto and Full respectively. Verify the canonical directory,
+   ownership and unconfigured root before writing. Exclude Varro creations, forks, children,
+   helpers, explicit rules and saved modes. Never apply the setting from history or on reload.
+   Confirm the rules and mode together before automating. Refresh pending asks that arrived
+   during installation even if an earlier snapshot is still in flight.
 
 Events may precede child discovery. Keep requests pending and load ancestry until the mode is
 known. Never hide on a guess. Reveal unresolved ancestry on failure; keep unknown snapshot

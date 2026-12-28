@@ -1735,6 +1735,7 @@ describe('extension manifest', () => {
       ],
       Permissions: [
         'varro.permissions.defaultMode',
+        'varro.permissions.externalMode',
         'varro.permissions.approveModel',
         'varro.permissions.decisionModel',
         'varro.permissions.onReject',
@@ -1900,7 +1901,14 @@ describe('extension manifest', () => {
   it('declares scopes that keep user-only settings out of workspace settings', () => {
     const properties = configurationProperties();
 
+    expect(properties['varro.permissions.externalMode']).toMatchObject({
+      type: 'string',
+      default: 'inherit',
+      enum: ['inherit', 'default', 'auto', 'full'],
+      enumItemLabels: ['Inherit', 'Default', 'Auto approve', 'Full access'],
+    });
     for (const key of [
+      'varro.permissions.externalMode',
       'varro.permissions.approveModel',
       'varro.permissions.decisionModel',
       'varro.permissions.onReject',

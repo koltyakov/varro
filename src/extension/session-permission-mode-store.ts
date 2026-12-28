@@ -56,6 +56,11 @@ export class SessionPermissionModeStore {
     return modes;
   }
 
+  get(sessionId: string): PermissionMode | undefined {
+    if (this.fallbackSessionIds.has(sessionId)) return 'default';
+    return Object.hasOwn(this.modes, sessionId) ? this.modes[sessionId] : undefined;
+  }
+
   restoreSessionMetadata(session: UnknownRecord): boolean {
     const sessionId = session.id;
     const mode = asRecord(asRecord(session.metadata)?.varro)?.permissionMode;

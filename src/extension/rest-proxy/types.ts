@@ -219,6 +219,8 @@ export interface RestProxyCallbacks {
     lease: number,
     requestId: number
   ): void;
+  /** Keep newly created roots identifiable until the fork's workspace metadata is saved. */
+  trackSessionCreation?(request: Promise<unknown>): () => void;
   updatePermissionMode(
     sessionID: string,
     mode: PermissionMode,

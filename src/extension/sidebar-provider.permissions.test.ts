@@ -1,6 +1,6 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These tests deliberately model malformed permission events and inspect controlled provider internals. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { PermissionRule } from '../shared/opencode-types';
+import type { PermissionRule, Session } from '../shared/opencode-types';
 import { getSessionPermissionRulesForMode } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 import type { PermissionMode } from '../shared/protocol';
@@ -302,6 +302,301 @@ async function createMovedConversationHarness(
     },
   };
 }
+describe('External session permissions', () => {
+  type SessionResponse = Pick<Session, 'id' | 'directory' | 'metadata' | 'permission'>;
+
+  function deferredResponse() {
+    let resolve!: (value: SessionResponse) => void;
+    const promise = new Promise<SessionResponse>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  async function setup(setting?: PermissionMode | 'inherit', apiVersion: 1 | 2 = 2) {
+    const config = getVscodeMock().workspace.getConfiguration('varro');
+    await config.update('permissions.externalMode', setting);
+    const root = { id: 'handoff', directory: '/repo', metadata: { plugin: 'handoff' } };
+    const read = vi.fn(async (): Promise<SessionResponse> => root);
+    const patch = vi.fn(async (body: unknown): Promise<SessionResponse> => ({
+      ...root,
+      ...asRecord(body),
+    }));
+    const request = async (method: string, path: string, body?: unknown) => {
+      if (path !== '/session/handoff') return [];
+      if (method === 'GET') return read();
+      if (method === 'PATCH') return patch(body);
+      throw new Error(`Unexpected request: ${method} ${path}`);
+    };
+    const server = createServer({ apiVersion, request: vi.fn(request) });
+    const { provider } = await createSidebarProviderInstance({ server });
+    onTestFinished(() => provider.dispose());
+    const { posted } = attachTestView(provider);
+    await provider.handleMessage({ type: 'ready' });
+    const emit = server.on.mock.calls.find(([event]) => event === 'event')?.[1] as
+      | ((event: unknown) => void)
+      | undefined;
+    if (!emit) throw new Error('Missing server event listener');
+    const initialize = vi.spyOn(
+      provider as unknown as { initializeExternalPermissionMode(): Promise<void> },
+      'initializeExternalPermissionMode'
+    );
+    const create = async (info: Record<string, unknown> = root) => {
+      const start = initialize.mock.calls.length;
+      emit({ type: 'session.created', properties: { info } });
+      await Promise.all(initialize.mock.results.slice(start).map((result) => result.value));
+    };
+    const select = (sessionId: string | null) =>
+      provider.handleMessage({
+        type: 'commands/state',
+        payload: { sessionId, canAbort: false, canSwitchSessions: true, model: null },
+      });
+    return { config, root, posted, read, patch, server, emit, create, select, provider, request };
+  }
+
+  it('uses OpenCode policy in Default mode and ignores ordinary history updates', async () => {
+    const { create, config, emit, root, read, patch, select } = await setup('default');
+    await config.update('permissions.defaultMode', 'full');
+    emit({
+      type: 'session.updated',
+      properties: {
+        info: { id: 'source', directory: '/repo', metadata: { varro: { permissionMode: 'full' } } },
+      },
+    });
+    await select('source');
+    await create();
+    await config.update('permissions.externalMode', 'auto');
+    emit({ type: 'session.updated', properties: { info: root } });
+    emit({ type: 'session.created', properties: { info: root }, sequenceOnly: true });
+    expect(read).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('applies explicit Full access even when the configured default is OpenCode policy', async () => {
+    const { create, config, patch, posted } = await setup('full');
+    await config.update('permissions.defaultMode', 'default');
+    await create();
+    expect(patch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permission: getSessionPermissionRulesForMode('full', 'update'),
+      })
+    );
+    expect(posted).toContainEqual({
+      type: 'permission-modes/sync',
+      payload: { modes: { handoff: 'full' } },
+    });
+  });
+
+  it.each([1, 2] as const)(
+    'installs Auto once and publishes it after confirmation on V%i',
+    async (version) => {
+      const { create, emit, root, patch, server, posted } = await setup('auto', version);
+      const confirmation = deferredResponse();
+      patch.mockReturnValueOnce(confirmation.promise);
+      const creating = create();
+      await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+      const permission = getSessionPermissionRulesForMode('auto', 'update');
+      const metadata = {
+        plugin: 'handoff',
+        varro: {
+          schemaVersion: 1,
+          permissionMode: 'auto',
+          permissionRulesStart: { sessionID: root.id, index: permission.length },
+        },
+      };
+      expect(server.request).toHaveBeenCalledWith(
+        'PATCH',
+        '/session/handoff',
+        { permission, metadata },
+        { directory: '/repo' }
+      );
+      const confirmed = { type: 'permission-modes/sync', payload: { modes: { handoff: 'auto' } } };
+      emit({
+        type: 'permission.asked',
+        properties: { ...embeddedPermission(), sessionID: root.id },
+      });
+      expect(posted).not.toContainEqual(confirmed);
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          type: 'server/event',
+          payload: expect.objectContaining({ type: 'permission.asked' }),
+        })
+      );
+      confirmation.resolve({ ...root, permission, metadata });
+      await creating;
+      expect(posted).toContainEqual(confirmed);
+      await create();
+      expect(patch).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('inherits the current chat mode through ancestry by default, before a tab change', async () => {
+    const { create, emit, patch, select, read, root } = await setup();
+    emit({
+      type: 'session.updated',
+      properties: {
+        info: {
+          id: 'source',
+          directory: '/repo',
+          metadata: { varro: { permissionMode: 'full' } },
+        },
+      },
+    });
+    emit({
+      type: 'session.updated',
+      properties: {
+        info: {
+          id: 'child',
+          directory: '/repo',
+          parentID: 'source',
+        },
+      },
+    });
+    await select('child');
+    const lookup = deferredResponse();
+    read.mockReturnValueOnce(lookup.promise);
+    const creating = create();
+    await select(null);
+    lookup.resolve(root);
+    await creating;
+    expect(patch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permission: getSessionPermissionRulesForMode('full', 'update'),
+      })
+    );
+  });
+
+  it('uses the configured default only without a current chat', async () => {
+    const { create, config, emit, patch, select } = await setup('inherit');
+    await config.update('permissions.defaultMode', 'full');
+    emit({
+      type: 'session.updated',
+      properties: {
+        info: {
+          id: 'source',
+          directory: '/repo',
+          metadata: { varro: { permissionMode: 'default' } },
+        },
+      },
+    });
+    await select('source');
+    await create();
+    expect(patch).not.toHaveBeenCalled();
+    await select(null);
+    await create();
+    expect(patch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permission: getSessionPermissionRulesForMode('full', 'update'),
+      })
+    );
+  });
+
+  it('skips Varro chats, helpers, children, other workspaces and existing selections', async () => {
+    const { create, emit, read, root, patch } = await setup('auto');
+    await create({ ...root, metadata: { varro: { workspaceScope: 'folder' } } });
+    await create({ ...root, metadata: { varroInternal: 'permission-judge' } });
+    await create({ ...root, parentID: 'parent' });
+    await create({ id: 'unrelated', directory: '/other' });
+    emit({
+      type: 'session.updated',
+      properties: {
+        info: {
+          ...root,
+          metadata: { varro: { permissionMode: 'default' } },
+        },
+      },
+    });
+    await create();
+    expect(read).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('checks the canonical record before changing a session with a partial creation event', async () => {
+    const { create, read, patch, root } = await setup('auto');
+    for (const fields of [
+      { id: 'different' },
+      { directory: '/elsewhere' },
+      { parentID: 'parent' },
+      { fork: { sessionID: 'source' } },
+      { metadata: { varro: { workspaceScope: 'folder' } } },
+      { permission: [{ permission: 'bash', pattern: '*', action: 'deny' as const }] },
+      { metadata: { varro: { permissionMode: 'default' } } },
+    ]) {
+      read.mockResolvedValueOnce({ ...root, ...fields });
+      await create();
+    }
+    expect(read).toHaveBeenCalledTimes(7);
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('respects switching to OpenCode policy while verification is in flight', async () => {
+    const { create, read, root, patch, config } = await setup('auto');
+    const lookup = deferredResponse();
+    read.mockReturnValueOnce(lookup.promise);
+    const creating = create();
+    await config.update('permissions.externalMode', 'default');
+    lookup.resolve(root);
+    await creating;
+    expect(read).toHaveBeenCalledOnce();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('keeps an explicit selection that arrives during the external session read', async () => {
+    const { create, read, root, emit, patch } = await setup('auto');
+    const lookup = deferredResponse();
+    read.mockReturnValueOnce(lookup.promise);
+    const creating = create();
+    emit({
+      type: 'session.updated',
+      properties: { info: { ...root, metadata: { varro: { permissionMode: 'default' } } } },
+    });
+    lookup.resolve(root);
+    await creating;
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unmarked V1 fork to the Varro view that created it', async () => {
+    const { create, emit, root, server, provider, read, patch, request } = await setup('auto', 1);
+    const fork = deferredResponse();
+    const source = { id: 'source', directory: root.directory };
+    emit({ type: 'session.updated', properties: { info: source } });
+    const forkRequest = vi.fn(() => fork.promise);
+    server.request.mockImplementation((method: string, path: string, body?: unknown) => {
+      const pathname = new URL(path, 'http://localhost').pathname;
+      if (method === 'POST' && pathname === '/session/source/fork') return forkRequest();
+      if (method === 'GET' && pathname === '/session/source') return Promise.resolve(source);
+      if (method === 'PATCH' && pathname === '/session/handoff' && !asRecord(body)?.permission)
+        return Promise.resolve({ ...root, ...asRecord(body) });
+      return request(method, path, body);
+    });
+    const response = provider.handleMessage({
+      type: 'api/request',
+      payload: { id: 1, method: 'POST', path: '/session/source/fork?directory=%2Frepo', body: {} },
+    });
+    await waitFor(() => expect(forkRequest).toHaveBeenCalledOnce());
+    const creation = create();
+    fork.resolve(root);
+    await Promise.all([creation, response]);
+    expect(read).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the manual fallback when OpenCode does not confirm Full rules', async () => {
+    const { config, root, patch, posted, create } = await setup('inherit');
+    await config.update('permissions.defaultMode', 'full');
+    patch.mockResolvedValueOnce({ ...root, metadata: { varro: { permissionMode: 'full' } } });
+    await expect(create()).rejects.toThrow('did not confirm');
+    expect(posted).toContainEqual({
+      type: 'permission-modes/sync',
+      payload: { modes: { handoff: 'default' }, recoveringSessionIds: ['handoff'] },
+    });
+    expect(posted).not.toContainEqual({
+      type: 'permission-modes/sync',
+      payload: { modes: { handoff: 'full' } },
+    });
+  });
+});
+
 describe('SidebarProvider permission replay', () => {
   it.each(projectAttentionCases)(
     'forwards nested project-catalog $kind events to the owning endpoint',
