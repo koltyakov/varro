@@ -99,6 +99,20 @@ export class SessionTransferCatalog {
       : undefined;
   }
 
+  /** A child follows the nearest retained move in its conversation. */
+  findOriginLink(server: string, origin: string, lineage: readonly string[]) {
+    for (const id of lineage) {
+      const entry = this.entries.get(`${server}\0${id}`);
+      if (!entry?.origins.some((path) => isSameWorkspacePath(path, origin))) continue;
+      if (isSameWorkspacePath(entry.session.directory, origin)) return undefined;
+      return {
+        directory: entry.session.directory,
+        hidden: entry.hiddenOrigins?.some((path) => isSameWorkspacePath(path, origin)) ?? false,
+      };
+    }
+    return undefined;
+  }
+
   async hide(server: string, roots: readonly string[], sessionId: string): Promise<boolean> {
     const key = `${server}\0${sessionId}`;
     const entry = this.entries.get(key);

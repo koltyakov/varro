@@ -105,6 +105,7 @@ import { AutoApproveJudge } from './auto-approve-judge';
 import { AttentionNotifications } from './attention-notifications';
 import { NativeNotifications } from './native-notifications';
 import { NotificationClickRelay } from './notification-click-relay';
+import { NotificationWindows } from './notification-windows';
 import { SessionOpenRequests } from './session-open-requests';
 import { MacOSTray, projectTraySessions } from './macos-tray';
 import type { TrayProject, TraySession } from './macos-tray';
@@ -327,6 +328,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly macOSTray: MacOSTray | undefined;
   private readonly notificationUriHandler: vscode.Disposable;
   private readonly notificationClickRelay?: NotificationClickRelay;
+  private readonly notificationWindows?: NotificationWindows;
   private readonly sessionOpenRequests?: SessionOpenRequests;
   private readonly notificationOrigin = randomUUID();
   private nativeNotificationErrorShown = false;
@@ -661,40 +663,31 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           // Unread acknowledgements from a visible webview must not cancel a background alert.
           return this.sessionState.busyEvidenceRevisionFor(sessionID);
         },
-        getSettings: () => {
-          const config = vscode.workspace.getConfiguration('varro.notifications');
-          const configuredSound = config.get<unknown>('sound');
-          const sound = asRecord(configuredSound);
-          const legacyEnabled = configuredSound === true;
-          return {
-            native: config.get<boolean>('native', false),
-            sound: {
-              permission: legacyEnabled || sound?.permission === true,
-              question: legacyEnabled || sound?.question === true,
-              completed: legacyEnabled || sound?.completed === true,
-              'plan-ready': legacyEnabled || sound?.planReady === true,
-              'background-stuck': legacyEnabled || sound?.backgroundStuck === true,
-            },
-          };
-        },
+        getSettings: () => this.notificationSettings(),
         isFocused: () => vscode.window.state.focused,
         isInScope: (sessionID) => {
           const rootID = this.sessionState.rootSessionIdFor(sessionID);
+          if (
+            vscode.env.remoteName ||
+            this.sessionTrash.isHidden(sessionID) ||
+            this.sessionTrash.isHidden(rootID) ||
+            this.hiddenSessions.isHidden(sessionID) ||
+            this.hiddenSessions.isHidden(rootID)
+          )
+            return false;
+          // Explicit history access can authorize a hidden link. It must stay silent
+          // in that origin, including for requests from the moved chat's children.
+          if (this.notificationTransfer(sessionID)?.hidden) return false;
+          const workspace = this.contextProvider.context.workspacePath;
           return (
-            !vscode.env.remoteName &&
-            !this.sessionTrash.isHidden(sessionID) &&
-            !this.sessionTrash.isHidden(rootID) &&
-            !this.hiddenSessions.isHidden(sessionID) &&
-            !this.hiddenSessions.isHidden(rootID) &&
-            (this.sessionState.getSessionWorkspaceMatch(
-              sessionID,
-              this.contextProvider.context.workspacePath
-            ) !== false ||
-              this.isCatalogSessionInWorkspace(
-                sessionID,
-                this.contextProvider.context.workspacePath
-              ))
+            this.sessionState.getSessionWorkspaceMatch(sessionID, workspace) !== false ||
+            this.isCatalogSessionInWorkspace(sessionID, workspace)
           );
+        },
+        loadWindowFilter: (sessions) => {
+          const destination = (id: string) => this.notificationTransfer(id)?.directory;
+          if (!this.notificationWindows || ![...sessions].some(destination)) return undefined;
+          return this.notificationWindows.deliveryFilter(this.server.url, destination);
         },
         titleFor: (sessionID) => this.sessionState.titleFor(sessionID),
         loadTitle: (sessionID) => this.sessionState.loadTitle(sessionID),
@@ -744,6 +737,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.notificationClickRelay = new NotificationClickRelay(globalStorageUri.fsPath, (uri) =>
         this.openNotificationUri(uri, true)
       );
+      this.notificationWindows = new NotificationWindows(globalStorageUri.fsPath);
+      this.updateNotificationWindow();
     }
     this.notificationUriHandler = vscode.window.registerUriHandler({
       handleUri: (uri) => this.openNotificationUri(uri),
@@ -939,7 +934,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         event.affectsConfiguration('varro.vscodeMcp.enableBrowser')
       )
         this.editorMcp.configurationChanged();
-      if (event.affectsConfiguration('varro.notifications')) this.attentionNotifications.update();
+      if (event.affectsConfiguration('varro.notifications')) {
+        this.updateNotificationWindow();
+        this.attentionNotifications.update();
+      }
       if (event.affectsConfiguration('varro.providerLimits.statusBar')) {
         this.providerLimitStatusBar.configurationChanged();
       }
@@ -1954,6 +1952,50 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     );
   }
 
+  private notificationSettings() {
+    const config = vscode.workspace.getConfiguration('varro.notifications');
+    const configuredSound = config.get<unknown>('sound');
+    const sound = asRecord(configuredSound);
+    const legacyEnabled = configuredSound === true;
+    return {
+      native: config.get<boolean>('native', false),
+      sound: {
+        permission: legacyEnabled || sound?.permission === true,
+        question: legacyEnabled || sound?.question === true,
+        completed: legacyEnabled || sound?.completed === true,
+        'plan-ready': legacyEnabled || sound?.planReady === true,
+        'background-stuck': legacyEnabled || sound?.backgroundStuck === true,
+      },
+    };
+  }
+
+  private updateNotificationWindow() {
+    if (!this.notificationWindows || this.disposing) return;
+    const settings = this.notificationSettings();
+    const status = this.server.status;
+    const enabled =
+      status.state === 'running' &&
+      status.eventStream !== 'degraded' &&
+      (settings.native || Object.values(settings.sound).some(Boolean));
+    void this.notificationWindows.select(
+      this.server.url,
+      enabled ? this.contextProvider.context.workspacePath : undefined
+    );
+  }
+
+  private notificationTransfer(sessionID: string) {
+    const origin = this.contextProvider.context.workspacePath;
+    const directory = this.sessionState.directoryFor(sessionID);
+    if (!origin || isSameWorkspacePath(directory, origin)) return undefined;
+    const link = this.sessionTransferCatalog.findOriginLink(
+      this.server.url,
+      origin,
+      this.sessionState.sessionLineageFor(sessionID)
+    );
+    // A move recorded for an ancestor in a different directory doesn't own this chat.
+    return !directory || isSameWorkspacePath(directory, link?.directory) ? link : undefined;
+  }
+
   private async notificationWindowUrl(sessionID: string): Promise<string> {
     const selected = this.contextProvider.context.workspacePath ?? undefined;
     const savedWorkspace = vscode.workspace.workspaceFile;
@@ -2605,6 +2647,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       return;
     }
     if (msg.type === 'server/status') {
+      this.updateNotificationWindow();
       this.editorMcp.prune();
       if (msg.payload.state !== 'running') this.contextInspector.dispose();
     }
@@ -2645,6 +2688,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       workspaceStructureChanged = structureKey !== this.lastWorkspaceStructureKey;
       if (workspaceStructureChanged) {
         this.lastWorkspaceStructureKey = structureKey;
+        this.updateNotificationWindow();
         this.reconcileWorkspaceMembership(msg.payload);
       }
     }
@@ -4650,6 +4694,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.providerLimitStatusBar.dispose();
     this.providerLimitService.dispose();
     this.disposing = true;
+    await this.notificationWindows?.select();
     if (this.openCodeUptimeTimer) {
       clearInterval(this.openCodeUptimeTimer);
       this.openCodeUptimeTimer = null;

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferred } from '../webview/test-fixtures';
 import { AttentionNotifications } from './attention-notifications';
 import type {
   AttentionNotificationHost,
@@ -30,6 +31,7 @@ function createNotifications() {
     getSettings: () => settings,
     isFocused: vi.fn(() => false),
     isInScope: vi.fn(() => true),
+    loadWindowFilter: vi.fn<NonNullable<AttentionNotificationHost['loadWindowFilter']>>(),
     titleFor: vi.fn<AttentionNotificationHost['titleFor']>(() => 'Fix tests'),
     loadTitle: vi.fn<AttentionNotificationHost['loadTitle']>(() => undefined),
     projectNameFor: vi.fn<AttentionNotificationHost['projectNameFor']>(() => 'Project'),
@@ -277,6 +279,36 @@ describe('AttentionNotifications', () => {
       message: 'Permission approval needed; Updates in 1 other chat',
     });
     expect(test.transport.playSound).toHaveBeenCalledOnce();
+  });
+
+  it('filters out alerts owned by another window before choosing the click target and sound', async () => {
+    const test = createNotifications();
+    test.settings.sound.completed = false;
+    test.host.loadWindowFilter.mockResolvedValue((id) => id === 'local');
+    test.add('permission');
+    test.complete('local');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(test.transport.show).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionID: 'local', message: 'Response ready' })
+    );
+    expect(test.transport.playSound).not.toHaveBeenCalled();
+    expect(test.pending.has('permission')).toBe(true);
+  });
+
+  it('cancels a sound-only batch when focus returns during a window lookup', async () => {
+    const test = createNotifications();
+    test.settings.native = false;
+    const lookup = deferred<(id: string) => boolean>();
+    test.host.loadWindowFilter.mockReturnValue(lookup.promise);
+    test.complete();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(test.host.loadWindowFilter).toHaveBeenCalledOnce();
+    test.host.isFocused.mockReturnValue(true);
+    test.notifications.update();
+    test.host.isFocused.mockReturnValue(false);
+    lookup.resolve(() => true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.transport.playSound).not.toHaveBeenCalled();
   });
 
   it('applies the cooldown to completions and keeps the latest turn for each session', async () => {

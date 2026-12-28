@@ -13,12 +13,14 @@ import { AUTO_APPROVE_JUDGE_TIMEOUT_MS } from '../shared/protocol';
 import type { ServerEvent } from '../shared/protocol';
 import {
   attachTestView,
+  createContextProvider,
+  createServer,
   createSidebarProviderInstance,
   createWorkspaceState,
   getVscodeMock,
 } from './sidebar-provider.test-support';
 
-async function createHarness(enabled = true) {
+async function mockDesktopNotifications(enabled = true) {
   const { NativeNotifications } = await import('./native-notifications');
   const show = vi.spyOn(NativeNotifications.prototype, 'show').mockResolvedValue();
   const dismiss = vi.spyOn(NativeNotifications.prototype, 'dismiss').mockResolvedValue();
@@ -31,6 +33,11 @@ async function createHarness(enabled = true) {
   const config = vscode.workspace.getConfiguration('varro.notifications');
   await config.update('native', enabled);
   await config.update('sound', enabled);
+  return { show, dismiss, sound, editorVisible, vscode };
+}
+
+async function createHarness(enabled = true) {
+  const desktop = await mockDesktopNotifications(enabled);
   const values = new Map<string, unknown>();
   const globalState = createWorkspaceState();
   globalState.get.mockImplementation((key, fallback) => values.get(key) ?? fallback);
@@ -66,11 +73,7 @@ async function createHarness(enabled = true) {
     server,
     state,
     view,
-    show,
-    dismiss,
-    sound,
-    editorVisible,
-    vscode,
+    ...desktop,
     traySnapshot,
     trayProjects,
     globalState,
@@ -367,6 +370,196 @@ describe('SidebarProvider desktop notifications', () => {
     } finally {
       await test.provider.dispose();
     }
+  });
+
+  describe('a conversation moved from /origin to /decide', () => {
+    const session = {
+      id: 'moved',
+      title: 'Update the compiler',
+      directory: '/decide',
+      projectID: 'project',
+      version: '2',
+      time: { created: 1, updated: 2 },
+    };
+
+    async function openWindow(root: string, storage?: string, hidden = false) {
+      const contextProvider = createContextProvider();
+      contextProvider.context.workspacePath = root;
+      contextProvider.context.workspaceFolders = [{ name: root.slice(1), path: root }];
+      contextProvider.getOpenWorkspaceRoot.mockImplementation((path) =>
+        path === root ? root : null
+      );
+      const workspaceState = createWorkspaceState();
+      if (root === '/origin') {
+        workspaceState.get.mockImplementation((key, fallback) =>
+          key === 'varro.sessionTransfers'
+            ? [
+                {
+                  server: 'http://127.0.0.1:4096',
+                  origins: [root],
+                  hiddenOrigins: hidden ? [root] : [],
+                  session: { ...session, transfer: { originDirectory: root, available: false } },
+                },
+              ]
+            : fallback
+        );
+      }
+      const { provider } = await createSidebarProviderInstance({
+        contextProvider,
+        workspaceState,
+        server: createServer({
+          request: vi.fn(async (_method: string, path: string) =>
+            path === '/session/moved' ? session : []
+          ),
+        }),
+        globalStorageUri: storage ? { fsPath: storage, scheme: 'file', authority: '' } : undefined,
+      });
+      const { sessionState: state, restProxy } = provider as unknown as {
+        sessionState: SessionStateManager;
+        restProxy: RestProxy;
+      };
+      state.handleServerEvent({ type: 'session.updated', properties: { info: session } });
+      // Even a hidden link can have a valid grant after an explicit history read.
+      expect(await restProxy.authorizeSessionDirectory(session.id, session.directory)).toBe(true);
+      const finish = (sessionID = session.id) => {
+        state.markSessionBusy(sessionID);
+        state.handleServerEvent({ type: 'session.idle', properties: { sessionID } });
+      };
+      return { provider, state, restProxy, finish };
+    }
+
+    it('keeps a hidden origin quiet even after the chat was authorized there', async () => {
+      const test = await mockDesktopNotifications();
+      vi.useFakeTimers();
+      const origin = await openWindow('/origin', undefined, true);
+      try {
+        origin.finish();
+        await vi.advanceTimersByTimeAsync(300);
+        origin.state.handleServerEvent({
+          type: 'session.updated',
+          properties: { info: { ...session, id: 'child', parentID: session.id } },
+        });
+        origin.state.handleServerEvent({
+          type: 'question.asked',
+          properties: { id: 'question', sessionID: 'child', questions: [] },
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(test.show).not.toHaveBeenCalled();
+        expect(test.sound).not.toHaveBeenCalled();
+        expect(origin.state.pendingForUser.has('question')).toBe(true);
+      } finally {
+        await origin.provider.dispose();
+      }
+    });
+
+    it.each([true, false])(
+      'leaves alerts to the destination window (focused: %s)',
+      async (focused) => {
+        const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+        const storage = await fs.mkdtemp(join(tmpdir(), 'varro-moved-notifications-'));
+        const test = await mockDesktopNotifications();
+        const { NotificationWindows } = await import('./notification-windows');
+        const registrations = vi.spyOn(NotificationWindows.prototype, 'select');
+        const check = vi.spyOn(NotificationWindows.prototype, 'deliveryFilter');
+        const origin = await openWindow('/origin', storage);
+        const destination = await openWindow('/decide', storage);
+        try {
+          await Promise.all(registrations.mock.results.map((result) => result.value));
+          vi.useFakeTimers();
+          const onFocus = test.vscode.window.onDidChangeWindowState.mock.calls.at(-1)![0];
+          const handler = test.vscode.window.registerUriHandler.mock.calls.at(-1)![0];
+          const oldWindow = vi.spyOn(origin.provider, 'openSessionInSidebar').mockResolvedValue();
+          const open = vi.spyOn(destination.provider, 'openSessionInSidebar').mockResolvedValue();
+          // Both providers share the VS Code mock. Only the destination sees the focused event.
+          origin.finish();
+          test.vscode.window.state.focused = focused;
+          destination.finish();
+          test.vscode.window.state.focused = false;
+          await vi.advanceTimersByTimeAsync(300);
+          expect(check).toHaveBeenCalledOnce();
+          await Promise.all(check.mock.results.map((result) => result.value));
+          await vi.advanceTimersByTimeAsync(0);
+          if (focused) {
+            expect(test.show).not.toHaveBeenCalled();
+            expect(test.sound).not.toHaveBeenCalled();
+            return;
+          }
+          expect(test.show).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+              projectName: 'Project: decide',
+              sessionID: session.id,
+            })
+          );
+          expect(test.sound).toHaveBeenCalledOnce();
+          const sender = test.show.mock.contexts[0] as unknown as {
+            notificationUrlFor(id: string): Promise<string>;
+          };
+          const url = new URL(await sender.notificationUrlFor(session.id));
+          expect(url.searchParams.get('project')).toBe('/decide');
+          await handler.handleUri({
+            authority: url.hostname,
+            path: url.pathname,
+            query: url.search.slice(1),
+          } as never);
+          expect(open).toHaveBeenCalledExactlyOnceWith(session.id, '/decide', '/decide');
+          expect(oldWindow).not.toHaveBeenCalled();
+          test.vscode.window.state.focused = true;
+          onFocus();
+          expect(test.dismiss.mock.contexts[0]).toBe(test.show.mock.contexts[0]);
+        } finally {
+          await destination.provider.dispose();
+          await origin.provider.dispose();
+          await fs.rm(storage, { recursive: true, force: true });
+        }
+      }
+    );
+
+    it('keeps a visible link working when the destination window closes', async () => {
+      const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+      const storage = await fs.mkdtemp(join(tmpdir(), 'varro-moved-notifications-'));
+      const test = await mockDesktopNotifications();
+      const origin = await openWindow('/origin', storage);
+      try {
+        const destination = await openWindow('/decide', storage);
+        await destination.provider.dispose();
+        origin.finish();
+        await vi.waitFor(() =>
+          expect(test.show).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ sessionID: session.id })
+          )
+        );
+        expect(test.sound).toHaveBeenCalledOnce();
+      } finally {
+        await origin.provider.dispose();
+        await fs.rm(storage, { recursive: true, force: true });
+      }
+    });
+
+    it('leaves ordinary worktree chats in the same folder with their catalog owner', async () => {
+      const fs = await vi.importActual<typeof FsPromises>('node:fs/promises');
+      const storage = await fs.mkdtemp(join(tmpdir(), 'varro-worktree-notifications-'));
+      const test = await mockDesktopNotifications();
+      const { NotificationWindows } = await import('./notification-windows');
+      const check = vi.spyOn(NotificationWindows.prototype, 'deliveryFilter');
+      const origin = await openWindow('/origin', storage);
+      try {
+        vi.useFakeTimers();
+        vi.spyOn(origin.restProxy, 'getAuthorizedSessionOwningRoot').mockReturnValue('/origin');
+        origin.state.handleServerEvent({
+          type: 'session.updated',
+          properties: { info: { ...session, id: 'worktree' } },
+        });
+        origin.finish('worktree');
+        await vi.advanceTimersByTimeAsync(300);
+        expect(check).not.toHaveBeenCalled();
+        expect(test.show).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ sessionID: 'worktree' })
+        );
+      } finally {
+        await origin.provider.dispose();
+        await fs.rm(storage, { recursive: true, force: true });
+      }
+    });
   });
 
   it('lists all open roots with stable folder identities even when a saved workspace has no activity', async () => {

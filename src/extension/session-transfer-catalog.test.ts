@@ -75,6 +75,14 @@ describe('session transfer catalog', () => {
     const restored = new SessionTransferCatalog(persistence);
     expect(restored.list('server-a', ['/repo'])).toEqual([]);
     expect(restored.get('server-a', ['/repo'], moved.id)?.directory).toBe('/outside');
+    const lineage = ['child', moved.id];
+    expect(restored.findOriginLink('server-a', '/repo/', lineage)).toEqual({
+      directory: '/outside',
+      hidden: true,
+    });
+    expect(restored.findOriginLink('server-a', '/other', lineage)?.hidden).toBe(false);
+    expect(restored.findOriginLink('server-b', '/repo', lineage)).toBeUndefined();
+    expect(restored.findOriginLink('server-a', '/unrelated', lineage)).toBeUndefined();
     expect(restored.list('server-a', ['/repo'], { includeHidden: true })[0]?.transfer).toEqual({
       originDirectory: '/repo',
       available: false,
@@ -94,6 +102,8 @@ describe('session transfer catalog', () => {
     await restored.remember('server-a', { ...moved, directory: '/final' }, '/repo', ['/repo']);
     expect(new SessionTransferCatalog(persistence).list('server-a', ['/repo'])).toEqual([]);
     expect(restored.list('server-a', ['/other'])[0]?.directory).toBe('/final');
+    await restored.remember('server-a', { ...moved, directory: '/repo' }, '/final', ['/final']);
+    expect(restored.findOriginLink('server-a', '/repo', lineage)).toBeUndefined();
   });
 
   it('does not hide a destination, foreign server, unrelated origin, or unknown session', async () => {

@@ -30,6 +30,10 @@ export interface AttentionNotificationHost {
   getSettings(): AttentionNotificationSettings;
   isFocused(): boolean;
   isInScope(sessionID: string): boolean;
+  /** Check for an open destination only when a batch includes a moved chat. */
+  loadWindowFilter?(
+    sessionIDs: ReadonlySet<string>
+  ): Promise<(sessionID: string) => boolean> | undefined;
   titleFor(sessionID: string): string | undefined;
   /** Resolves once a missing title was looked up, or returns undefined when no read is needed. */
   loadTitle(sessionID: string): Promise<void> | undefined;
@@ -149,7 +153,7 @@ export class AttentionNotifications {
       // A fixed batching window avoids starvation during a continuous stream of asks.
       this.timer = setTimeout(
         () => {
-          this.loadTitlesAndDeliver();
+          void this.loadTitlesAndDeliver();
         },
         Math.max(300, this.nextDeliveryAt - Date.now())
       );
@@ -168,30 +172,34 @@ export class AttentionNotifications {
     this.transport.dispose();
   }
 
-  private loadTitlesAndDeliver(): void {
+  private queuedSessions() {
     const pending = this.host.getPending();
-    const sessionIDs = new Set([
+    return new Set([
       ...[...this.queued].flatMap((id) => pending.get(id)?.sessionID ?? []),
       ...this.completions.keys(),
       ...this.stuckQueued,
     ]);
-    // Only system notifications display a title. Sounds alone need no read.
-    const reads =
-      this.host.getSettings().native && !this.host.isFocused()
-        ? [...sessionIDs].flatMap((sessionID) => this.host.loadTitle(sessionID) ?? [])
-        : [];
-    if (reads.length === 0) {
-      this.deliver();
-      return;
-    }
-    // The fired timer keeps this batch reserved, so events that arrive meanwhile join it.
-    const timer = this.timer;
-    void Promise.all(reads).then(() => {
-      if (this.timer === timer) this.deliver();
-    });
   }
 
-  private deliver(): void {
+  private async loadTitlesAndDeliver(): Promise<void> {
+    // The fired timer keeps this batch reserved, so events that arrive meanwhile join it.
+    const timer = this.timer;
+    let sessions = this.queuedSessions();
+    // Only system notifications display a title. Sounds alone need no title lookup.
+    if (this.host.getSettings().native && !this.host.isFocused()) {
+      const reads = [...sessions].flatMap((id) => this.host.loadTitle(id) ?? []);
+      if (reads.length) {
+        await Promise.all(reads);
+        if (this.timer !== timer) return;
+        sessions = this.queuedSessions();
+      }
+    }
+    const lookup = this.host.loadWindowFilter?.(sessions);
+    const include = lookup && (await lookup);
+    if (this.timer === timer) this.deliver(include);
+  }
+
+  private deliver(include?: (sessionID: string) => boolean): void {
     this.timer = undefined;
     if (this.disposed) return;
     // Focus belongs to this VS Code window, not every window owned by the editor process.
@@ -222,7 +230,10 @@ export class AttentionNotifications {
       .filter((sessionID) => this.isCurrentStuck(sessionID, settings))
       .map((sessionID) => ({ sessionID, kind: 'background-stuck' as const }));
     this.stuckQueued.clear();
-    const first = requests[0] ?? completions[0] ?? stuck[0];
+    const events = [...requests, ...completions, ...stuck].filter(
+      (event) => !include || include(event.sessionID)
+    );
+    const first = events[0];
     if (!first) return;
     this.nextDeliveryAt = Date.now() + 5_000;
 
@@ -238,7 +249,6 @@ export class AttentionNotifications {
       'plan-ready': 'Plan ready for review',
       'background-stuck': 'Background process may be stuck',
     };
-    const events = [...requests, ...completions, ...stuck];
     const descriptions = [
       ...new Set(
         events
