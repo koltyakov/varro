@@ -375,6 +375,7 @@ beforeEach(() => {
   applyState(storePath('editorTabsOpen', false));
   applyState(storePath('editorSessionIds', []));
   applyState(storePath('openEditorSessionIds', []));
+  applyState(storePath('activeEditorSessionId', null));
   clearStateRecord('sessionStatus');
   applyState(storePath('compactingSessionIds', []));
   applyState(storePath('queuedMessages', []));
@@ -4290,6 +4291,43 @@ describe('SessionListView selection', () => {
 
     expect(container.querySelector('.session-item')?.classList.contains('active')).toBe(false);
     expect(container.querySelector('.session-item-main')?.getAttribute('aria-current')).toBeNull();
+  });
+
+  it('keeps tab markers independent of pinning, picker selection and split focus', () => {
+    mockEmptyDiffSummary();
+    const ids = ['background', 'visible', 'active', 'closed'];
+    applyState(
+      storePath(
+        'sessions',
+        ids.map((id, i) => session(id, Date.now() - i))
+      )
+    );
+    applyState(storePath('pinnedSessionIds', ['background']));
+    applyState(storePath('activeSessionId', 'closed'));
+    applyState(storePath('openEditorSessionIds', ids.slice(0, 3)));
+    applyState(storePath('editorSessionIds', ['visible', 'active']));
+    applyState(storePath('activeEditorSessionId', 'active'));
+    renderSessionList();
+
+    const item = (id: string) => container.querySelector(`[data-session-id="${id}"]`)!;
+    const marker = (id: string) => item(id).querySelector('.session-item-editor-tab');
+    expect(marker('background')?.getAttribute('aria-label')).toBe('Open in a background tab');
+    expect(item('background').querySelector('.session-item-pinned-marker')).not.toBeNull();
+    expect(marker('visible')?.getAttribute('aria-label')).toBe('Visible in another editor group');
+    expect(marker('active')?.getAttribute('aria-label')).toBe('Active editor');
+    expect(marker('closed')).toBeNull();
+
+    applyState(storePath('activeEditorSessionId', 'visible'));
+    flushSolid();
+    expect(item('visible').querySelector('[aria-current="page"]')).not.toBeNull();
+    expect(item('active').classList.contains('active')).toBe(false);
+    expect(marker('active')?.getAttribute('aria-label')).toBe('Visible in another editor group');
+    applyState(storePath('activeEditorSessionId', null));
+    applyState(storePath('openEditorSessionIds', ['visible', 'active']));
+    flushSolid();
+    expect(container.querySelector('.session-item.active')).toBeNull();
+    expect(marker('background')).toBeNull();
+    expect(marker('visible')).not.toBeNull();
   });
 
   it('highlights the active session in the embedded desktop list', () => {

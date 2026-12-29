@@ -216,6 +216,7 @@ function createPanel() {
     iconPath: undefined as unknown,
     options: { retainContextWhenHidden: true },
     visible: true,
+    active: false,
     viewColumn: 2,
     reveal: vi.fn(),
     dispose: vi.fn(() => {
@@ -252,6 +253,10 @@ function createPanel() {
     },
     setVisible: (visible: boolean) => {
       panel.visible = visible;
+      for (const listener of viewStateListeners) listener({ webviewPanel: panel });
+    },
+    setActive: (active: boolean) => {
+      panel.active = active;
       for (const listener of viewStateListeners) listener({ webviewPanel: panel });
     },
   };
@@ -3122,6 +3127,45 @@ describe('SidebarProvider editor panels', () => {
         openSessionIds: ['session-1'],
       },
     });
+  });
+
+  it('tracks the active root across visible splits and clears it for a non-chat editor', async () => {
+    const { provider } = await createSidebarProviderInstance();
+    const { posted } = attachTestView(provider);
+    const first = createPanel();
+    const second = createPanel();
+    first.panel.active = true;
+    getVscodeMock()
+      .window.createWebviewPanel.mockReturnValueOnce(first.panel)
+      .mockReturnValueOnce(second.panel);
+    try {
+      await provider.openSessionInEditor('child', 'Child', undefined, 'root');
+      await provider.openSessionInEditor('second');
+      const snapshots = () =>
+        posted.map(parseExtensionMessage).filter((msg) => msg?.type === 'editor-tabs/state');
+      const both = {
+        open: true,
+        sessionIds: ['root', 'second'],
+        openSessionIds: ['root', 'second'],
+      };
+      expect(snapshots().at(-1)?.payload).toEqual({ ...both, activeSessionId: 'root' });
+      const before = snapshots().length;
+      first.setActive(false);
+      second.setActive(true);
+      await Promise.resolve();
+      expect(snapshots().slice(before)).toEqual([
+        { type: 'editor-tabs/state', payload: { ...both, activeSessionId: 'second' } },
+      ]);
+      second.setActive(false);
+      await Promise.resolve();
+      expect(snapshots().at(-1)?.payload).toEqual(both);
+      first.setActive(true);
+      first.setVisible(false);
+      await Promise.resolve();
+      expect(snapshots().at(-1)?.payload).toEqual({ ...both, sessionIds: ['second'] });
+    } finally {
+      await provider.dispose();
+    }
   });
 
   it('closes a session editor before opening that session in the sidebar', async () => {

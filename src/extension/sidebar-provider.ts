@@ -26,6 +26,7 @@ import type {
   DroppedFile,
   EditorContext,
   EditorDiagnostic,
+  EditorTabsState,
   ExtensionMessage,
   QueuedMessageSnapshot,
   PermissionMode,
@@ -397,6 +398,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly endpoints = new Set<WebviewEndpoint>();
   private readonly serverMemoryPermissions: ServerMemoryPermissionStore;
   private readonly editorPanels = new Map<string, EditorEndpoint>();
+  private lastPostedActiveEditorSessionId: string | undefined;
   private lastFocusedContextViewId: string | null = null;
   private focusedChatSurface: WebviewInstanceContext['surface'] | null = null;
   private readonly permissionModeQueues = new Map<string, Promise<unknown>>();
@@ -1137,9 +1139,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         modelPreferences: () =>
           this.modelPreferences.needsMigration() ? undefined : this.modelPreferences.get(),
         modelPreferencesMigrationPending: () => this.modelPreferences.needsMigration(),
-        editorTabsOpen: () => this.editorPanels.size > 0,
-        editorSessionIds: () => this.visibleEditorSessionIds(),
-        openEditorSessionIds: () => this.openEditorSessionIds(),
+        editorTabsState: () => this.editorTabsState(),
         permissionAutomation: () => this.permissionAutomationFor(webviewContext.viewId),
         draftImages: () => this.draftImages.list(webviewContext.viewId),
         flushPendingServerEvents: () => this.serverEventBridge.flushPendingEvents(),
@@ -2445,9 +2445,20 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.postEditorTabsState();
     const retainsContext = panel.options.retainContextWhenHidden === true;
     let wasVisible = panel.visible;
+    let wasActive = panel.active;
     const viewStateDisposable = panel.onDidChangeViewState(({ webviewPanel }) => {
       if (this.disposing) return;
-      if (webviewPanel.visible === wasVisible) return;
+      const activeChanged = webviewPanel.active !== wasActive;
+      wasActive = webviewPanel.active;
+      if (webviewPanel.visible === wasVisible) {
+        // Switching splits changes two panels' active flags without changing visibility.
+        // Read both flags after VS Code has finished delivering the view-state events.
+        if (activeChanged)
+          queueMicrotask(() => {
+            if (!this.disposing) this.postEditorTabsState(true);
+          });
+        return;
+      }
       wasVisible = webviewPanel.visible;
       if (retainsContext) {
         // Hidden editors retain their document and requests, but hand off automation and queues.
@@ -2545,16 +2556,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.updateStatusBarItem();
   }
 
-  private postEditorTabsState() {
-    const sessionIds = this.visibleEditorSessionIds();
-    this.post({
-      type: 'editor-tabs/state',
-      payload: {
-        open: this.editorPanels.size > 0,
-        sessionIds,
-        openSessionIds: this.openEditorSessionIds(),
-      },
-    });
+  private postEditorTabsState(focusOnly = false) {
+    const payload = this.editorTabsState();
+    if (focusOnly && payload.activeSessionId === this.lastPostedActiveEditorSessionId) return;
+    this.lastPostedActiveEditorSessionId = payload.activeSessionId;
+    this.post({ type: 'editor-tabs/state', payload });
   }
 
   private editorKey(route: WebviewRoute, viewId: string) {
@@ -4513,28 +4519,24 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     return [...this.endpoints].some((endpoint) => endpoint.bridge.isVisible());
   }
 
-  private visibleEditorSessionIds() {
-    return [
-      ...new Set(
-        [...this.editorPanels.values()].flatMap((endpoint) =>
-          endpoint.panel.visible && endpoint.route.type === 'session'
-            ? [endpoint.route.rootSessionId || endpoint.route.sessionId]
-            : []
-        )
-      ),
-    ];
-  }
-
-  private openEditorSessionIds() {
-    return [
-      ...new Set(
-        [...this.editorPanels.values()].flatMap((endpoint) =>
-          endpoint.route.type === 'session'
-            ? [endpoint.route.rootSessionId || endpoint.route.sessionId]
-            : []
-        )
-      ),
-    ];
+  private editorTabsState(): EditorTabsState {
+    const visible = new Set<string>();
+    const open = new Set<string>();
+    let activeSessionId: string | undefined;
+    for (const { panel, route } of this.editorPanels.values()) {
+      if (route.type !== 'session') continue;
+      const id = route.rootSessionId || route.sessionId;
+      open.add(id);
+      if (!panel.visible) continue;
+      visible.add(id);
+      if (panel.active) activeSessionId = id;
+    }
+    return {
+      open: this.editorPanels.size > 0,
+      sessionIds: [...visible],
+      openSessionIds: [...open],
+      activeSessionId,
+    };
   }
 
   setOnContextFilesChanged(fn: () => void) {

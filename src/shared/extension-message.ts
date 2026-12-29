@@ -872,13 +872,17 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         Array.isArray(payload.sessionIds) &&
         payload.sessionIds.every(isString) &&
         Array.isArray(payload.openSessionIds) &&
-        payload.openSessionIds.every(isString)
+        payload.openSessionIds.every(isString) &&
+        (payload.activeSessionId === undefined ||
+          (isString(payload.activeSessionId) &&
+            payload.sessionIds.includes(payload.activeSessionId)))
         ? {
             type,
             payload: {
               open: payload.open,
               sessionIds: payload.sessionIds,
               openSessionIds: payload.openSessionIds,
+              activeSessionId: payload.activeSessionId,
             },
           }
         : null;

@@ -194,6 +194,7 @@ export interface AppState {
   editorSessionIds: string[];
   /** Root session ids open in editor tabs, including hidden tabs. */
   openEditorSessionIds: string[];
+  activeEditorSessionId: string | null;
   siblingWorkspaceAlerts: SiblingWorkspaceAlert[];
   /** Unfinished OpenCode V2 schedules in this view's folder; null hides the composer count. */
   schedulesSummary: SchedulesSummary | null;
@@ -564,6 +565,7 @@ export function createAppState(): AppStateInstance {
     editorTabsOpen: initialWebviewState.editorTabsOpen ?? false,
     editorSessionIds: initialWebviewState.editorSessionIds ?? [],
     openEditorSessionIds: initialWebviewState.openEditorSessionIds ?? [],
+    activeEditorSessionId: initialWebviewState.activeEditorSessionId ?? null,
     siblingWorkspaceAlerts: initialWebviewState.siblingWorkspaceAlerts ?? [],
     schedulesSummary: null,
     quotaContinuations: null,

@@ -929,11 +929,30 @@ describe('mount bridge helpers', () => {
     expect(markSessionSeen).toHaveBeenCalledWith('session-1');
     expect(markSessionSeen).toHaveBeenCalledWith('child-1');
 
+    flushSolid();
+    const visibleIds = state.editorSessionIds;
+    markSessionSeen.mockClear();
+    operations.handleExtensionMessage({
+      type: 'editor-tabs/state',
+      payload: {
+        open: true,
+        sessionIds: ['session-1'],
+        openSessionIds: ['session-1', 'session-2'],
+        activeSessionId: 'session-1',
+      },
+    });
+    flushSolid();
+    expect(state.activeEditorSessionId).toBe('session-1');
+    expect(state.editorSessionIds).toBe(visibleIds);
+    expect(markSessionSeen).not.toHaveBeenCalled();
+
     markSessionSeen.mockClear();
     operations.handleExtensionMessage({
       type: 'editor-tabs/state',
       payload: { open: false, sessionIds: [], openSessionIds: [] },
     });
+    flushSolid();
+    expect(state.activeEditorSessionId).toBeNull();
     expect(markSessionSeen).toHaveBeenCalledWith('session-1');
     expect(markSessionSeen).toHaveBeenCalledWith('child-1');
 

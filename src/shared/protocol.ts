@@ -1153,6 +1153,15 @@ export type HostCapabilities = {
   holdsTextOnReturn?: boolean;
 };
 
+export type EditorTabsState = {
+  open: boolean;
+  /** Visible root sessions across all editor groups. */
+  sessionIds: string[];
+  openSessionIds: string[];
+  /** Only the active group's active tab, absent for files and drafts. */
+  activeSessionId?: string;
+};
+
 export type InitialWebviewState = {
   documentId?: number;
   webviewContext?: WebviewInstanceContext;
@@ -1201,6 +1210,7 @@ export type InitialWebviewState = {
   editorSessionIds?: string[];
   /** Root session ids open in editor tabs, including hidden tabs. */
   openEditorSessionIds?: string[];
+  activeEditorSessionId?: string;
   siblingWorkspaceAlerts?: SiblingWorkspaceAlert[];
   permissionAutomation?: { owner: boolean; lease: number };
   interruptedSessionIds?: string[];
@@ -1370,7 +1380,7 @@ export type ExtensionMessage =
   | { type: 'model-preferences/sync'; payload: ModelPreferences }
   | {
       type: 'editor-tabs/state';
-      payload: { open: boolean; sessionIds: string[]; openSessionIds: string[] };
+      payload: EditorTabsState;
     }
   | { type: 'sibling-workspace-alerts/update'; payload: SiblingWorkspaceAlert[] }
   /** Unfinished OpenCode V2 schedules in the view's folder; null hides the composer count. */

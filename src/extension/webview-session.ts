@@ -20,6 +20,7 @@ import { watchStarterContext } from './starter-context';
 import { parseWebviewMessage } from './webview-host/message-decoder';
 import { renderEditorWebviewPlaceholderHtml, renderWebviewLoadingHtml } from './webview-html';
 import type {
+  EditorTabsState,
   ExtensionMessage,
   InitialWebviewState,
   ServerStatus,
@@ -156,9 +157,7 @@ export class WebviewSession {
       sessionModelMigrationPending(): boolean;
       modelPreferences(): InitialWebviewState['modelPreferences'];
       modelPreferencesMigrationPending(): boolean;
-      editorTabsOpen(): boolean;
-      editorSessionIds(): string[];
-      openEditorSessionIds(): string[];
+      editorTabsState(): EditorTabsState;
       permissionAutomation(): NonNullable<InitialWebviewState['permissionAutomation']>;
       draftImages(): InitialWebviewState['clipboardImages'];
       flushPendingServerEvents(): void;
@@ -596,6 +595,7 @@ export class WebviewSession {
         )
         .map((item) => item.id)
     );
+    const tabs = this.deps.editorTabsState();
     return {
       webviewContext: this.webviewContext,
       // VS Code recreates hidden editors from the same HTML, even after requests are invalidated.
@@ -643,9 +643,10 @@ export class WebviewSession {
       sessionModelMigrationPending: this.deps.sessionModelMigrationPending(),
       modelPreferences: this.deps.modelPreferences(),
       modelPreferencesMigrationPending: this.deps.modelPreferencesMigrationPending(),
-      editorTabsOpen: this.deps.editorTabsOpen(),
-      editorSessionIds: this.deps.editorSessionIds(),
-      openEditorSessionIds: this.deps.openEditorSessionIds(),
+      editorTabsOpen: tabs.open,
+      editorSessionIds: tabs.sessionIds,
+      openEditorSessionIds: tabs.openSessionIds,
+      activeEditorSessionId: tabs.activeSessionId,
       permissionAutomation: this.deps.permissionAutomation(),
       interruptedSessionIds: [],
       pendingPermissions: this.embeddedBlockingRequests
@@ -748,15 +749,7 @@ export class WebviewSession {
         this.bridge.post({ type: 'model-preferences/sync', payload: modelPreferences });
       }
     }
-    const editorSessionIds = this.deps.editorSessionIds();
-    this.bridge.post({
-      type: 'editor-tabs/state',
-      payload: {
-        open: this.deps.editorTabsOpen(),
-        sessionIds: editorSessionIds,
-        openSessionIds: this.deps.openEditorSessionIds(),
-      },
-    });
+    this.bridge.post({ type: 'editor-tabs/state', payload: this.deps.editorTabsState() });
     this.bridge.post({
       type: 'permission-automation/update',
       payload: this.deps.permissionAutomation(),

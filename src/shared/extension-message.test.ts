@@ -560,14 +560,16 @@ describe('parseExtensionMessage', () => {
   );
 
   it('parses editor-tab lifecycle state', () => {
-    expectAccepted({
-      type: 'editor-tabs/state',
-      payload: {
-        open: true,
-        sessionIds: ['session-1'],
-        openSessionIds: ['session-1', 'session-2'],
-      },
-    });
+    const type = 'editor-tabs/state';
+    const payload = {
+      open: true,
+      sessionIds: ['session-1'],
+      openSessionIds: ['session-1', 'session-2'],
+    };
+    expectAccepted({ type, payload });
+    expectAccepted({ type, payload: { ...payload, activeSessionId: 'session-1' } });
+    expectRejected({ type, payload: { ...payload, activeSessionId: 'session-2' } });
+    expectRejected({ type, payload: { ...payload, activeSessionId: true } });
     expectRejected({ type: 'editor-tabs/state', payload: { open: 'yes' } });
   });
 
