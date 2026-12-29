@@ -528,12 +528,15 @@ total depends on what the step was waiting for:
 Sessions deleted by an earlier Varro version keep question waits in their duration,
 because their archived statistics do not include tool call times.
 
-V2 reports also include native usage records for side questions, cache warming,
-session titles, and compaction. Side questions and warming share the **Session
-generation** row. These rows are **Unattributed** because OpenCode does not record
-their provider/model identity. They contribute tokens and cache rates, not user
-prompt counts or completed assistant duration. Activity dates come from each usage
-event, even when the session's last-update timestamp has not changed.
+V2 reports include side questions, cache warming, session titles, and compaction.
+These affect token counts and cache rates without adding prompts or assistant
+duration. Side questions and warming share the **Session generation** row.
+
+Varro credits completed compactions to the provider and model recorded on the
+summary. It first matches the token counts to a retained compaction event in the
+same session. Otherwise, it uses the summary's creation date and takes the tokens
+from the session's remaining counters only if every count fits. Usage without a
+recorded model stays **Unattributed**.
 
 Default V2 servers do not retain event history. Varro also reconciles cumulative
 native session counters against message and retained-event usage. The remainder
@@ -564,7 +567,7 @@ Use `Varro: Open Global AGENTS.md` to edit OpenCode's global instructions. `Varr
 
 Run **Varro: Export All-Time Usage to CSV** from the Command Palette and choose a `.csv` destination. Cancelling the save dialog does not query history or write a file. The command reads the local OpenCode database and `opencode-stats.db` without starting the server or fetching full transcripts through the API. It refuses attach-only connections rather than exporting an unrelated local database. Run it on the OpenCode server host.
 
-Each row groups recorded usage by **UTC day, provider, model, reasoning setting, and usage source**. Imported V1/V2 copies and live/archive duplicates use the same newest-complete-snapshot selection as `/stats`. Assistant days use recorded completion time, with pause and original migration-time corrections; unfinished records fall back to creation time. Auxiliary days use the usage event's timestamp. The export reads large assistant envelopes without the interactive report's message-body-size filter.
+Each row groups recorded usage by **UTC day, provider, model, reasoning setting, and usage source**. Imported V1/V2 copies and live/archive duplicates use the same newest-complete-snapshot selection as `/stats`. Assistant days use recorded completion time, with pause and original migration-time corrections; unfinished records fall back to creation time. Auxiliary days use the usage event's timestamp or, for compactions recovered from counters, the summary's creation time. The export reads large assistant envelopes without the interactive report's message-body-size filter.
 
 Columns:
 
@@ -572,10 +575,10 @@ Columns:
 day_utc,provider,model,reasoning_setting,messages,input_tokens,output_tokens,reasoning_tokens,cache_read_tokens,cache_write_tokens,total_tokens,reported_cost_usd,costed_messages,usage_source,auxiliary_requests,costed_auxiliary_requests
 ```
 
-- `reasoning_setting` is the model variant recorded on that assistant message, not an inference from current model configuration. Missing values, including older archives that did not retain this field, are `unknown`. New cleanup archives preserve the recorded variant. `reasoning_tokens` is a separate token count.
+- `reasoning_setting` is the model variant recorded on the assistant message or completed compaction. Missing values, including older archives that did not retain this field, are `unknown`. New cleanup archives preserve the recorded variant. `reasoning_tokens` is a separate token count.
 - `messages` counts contributing assistant message records, not user prompts or conversation turns. It is zero for auxiliary usage rows.
-- `usage_source` is `assistant`, `generate`, `title`, `compaction`, or `unrecorded`. `generate` includes side questions and cache warming when events were retained; the backend does not distinguish them. `unrecorded` is the reconciled remainder of native session counters and uses `unknown` as its day. Auxiliary rows use `unknown` for provider, model, and reasoning setting rather than inferring current session settings.
-- `auxiliary_requests` counts contributing native usage events. `costed_auxiliary_requests` counts those with recorded nonnegative costs. Both are zero for assistant rows and blank for `unrecorded` rows, where request counts are unknown.
+- `usage_source` is `assistant`, `generate`, `title`, `compaction`, or `unrecorded`. `generate` includes side questions and cache warming when events were retained; the backend does not distinguish them. `unrecorded` is the reconciled remainder of native session counters and uses `unknown` as its day. Compaction rows retain the recorded model when available. Other auxiliary rows use `unknown` for provider, model, and reasoning setting.
+- `auxiliary_requests` counts contributing native usage events and completed compaction records recovered from counters. One compaction record can summarize several model calls. `costed_auxiliary_requests` counts records with nonnegative costs. Both are zero for assistant rows and blank for `unrecorded` rows, where request counts are unknown.
 - `total_tokens` uses the reported total when present, otherwise the sum of the exported token components. Missing component counts follow `/stats` and contribute zero. Provider-specific accounting can differ from invoice totals.
 - `reported_cost_usd` sums only recorded nonnegative costs and is blank when none are known. `costed_messages` shows assistant-message coverage; `costed_auxiliary_requests` shows auxiliary coverage. Zero reported cost is distinct from an unknown cost. Prices are not recomputed from today's model catalog. Provider-side activity outside retained history is not included.
 

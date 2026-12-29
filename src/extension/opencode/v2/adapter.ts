@@ -1695,6 +1695,17 @@ export class OpenCodeV2Adapter {
           assistantFailed ||= hasVisibleAssistantFailure(message);
           if (projected.info.role === 'assistant' && parent)
             this.messageParents.set(message.id, parent);
+          // The projected user message carries the conversation's model, which can differ
+          // from the one that actually summarized it. Forks copy their parent's summaries.
+          if (
+            options.keepCompactionUsage &&
+            message.type === 'compaction' &&
+            message.status === 'completed' &&
+            message.model &&
+            message.tokens &&
+            !isCopiedMessage(message)
+          )
+            projected.info.compactionUsage = { model: message.model, tokens: message.tokens };
           if (options.stripMessageParts)
             projected.parts = options.keepQuestionTimings
               ? questionTimingParts(projected.parts)

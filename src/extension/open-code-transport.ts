@@ -59,6 +59,8 @@ export type OpenCodeRequestOptions = {
   stripMessageParts?: boolean;
   /** With `stripMessageParts`, keep tool names and times of messages that asked a question. */
   keepQuestionTimings?: boolean;
+  /** Include the recorded model and tokens of completed V2 compactions in usage reads. */
+  keepCompactionUsage?: boolean;
   stripSummaryDiffs?: boolean;
   stripToolAttachments?: boolean;
   unscoped?: boolean;

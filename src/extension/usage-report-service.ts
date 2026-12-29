@@ -255,6 +255,8 @@ type Tokens = {
   cacheWrite: number;
 };
 
+const TOKEN_BUCKETS = ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite'] as const;
+
 type Usage = {
   providerID: string;
   modelID: string;
@@ -758,6 +760,7 @@ export class UsageReportService {
         maxProjectedResponseBytes: SESSION_USAGE_MAX_BYTES,
         stripMessageParts: true,
         keepQuestionTimings: true,
+        keepCompactionUsage: this.server.apiVersion === 2,
         stripSummaryDiffs: true,
       });
       const messages = Array.isArray(response) ? response : asRecord(response)?.data;
@@ -767,12 +770,18 @@ export class UsageReportService {
       }
 
       const usage: Usage[] = [];
+      const compactions = new Map<string, Usage[]>();
       const messageIDs = new Set<string>();
       for (const value of messages) {
         const entry = normalizeUsage(value, session, warnings);
         if (!entry || messageIDs.has(entry.id)) continue;
         messageIDs.add(entry.id);
-        usage.push(entry.usage);
+        if (entry.compaction) {
+          const key = tokenKey(entry.usage.tokens);
+          const matches = compactions.get(key) ?? [];
+          matches.push(entry.usage);
+          compactions.set(key, matches);
+        } else usage.push(entry.usage);
       }
       if (this.server.apiVersion === 2) {
         try {
@@ -785,7 +794,15 @@ export class UsageReportService {
             undefined,
             { maxResponseBytes: SESSION_USAGE_MAX_BYTES }
           );
-          usage.push(...readAuxiliaryUsageLog(log, session.id));
+          for (const event of readAuxiliaryUsageLog(log, session.id)) {
+            // A retained event already contributes its tokens. Keep its date and
+            // use a matching completed message only once to identify the model.
+            const match =
+              event.source === 'compaction'
+                ? compactions.get(tokenKey(event.tokens))?.pop()
+                : undefined;
+            usage.push(match ? { ...match, created: event.created } : event);
+          }
         } catch (error) {
           warnings.push(
             `Could not read auxiliary usage for session ${session.id}: ${errorMessage(error)}.`
@@ -793,18 +810,19 @@ export class UsageReportService {
         }
         if (session.nativeTokens) {
           const remaining = { ...session.nativeTokens };
-          for (const entry of usage) {
-            for (const key of ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite'] as const)
-              remaining[key] -= entry.tokens[key];
+          for (const entry of usage)
+            for (const key of TOKEN_BUCKETS) remaining[key] -= entry.tokens[key];
+          for (const key of TOKEN_BUCKETS) remaining[key] = Math.max(0, remaining[key]);
+          // Default V2 servers only retain counters. Reassign whole records from
+          // the remainder without increasing any bucket, even with stale counters.
+          for (const matches of compactions.values()) {
+            for (const entry of matches) {
+              if (TOKEN_BUCKETS.some((key) => entry.tokens[key] > remaining[key])) continue;
+              for (const key of TOKEN_BUCKETS) remaining[key] -= entry.tokens[key];
+              usage.push(entry);
+            }
           }
-          for (const key of ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite'] as const)
-            remaining[key] = Math.max(0, remaining[key]);
-          remaining.total =
-            remaining.input +
-            remaining.output +
-            remaining.reasoning +
-            remaining.cacheRead +
-            remaining.cacheWrite;
+          remaining.total = TOKEN_BUCKETS.reduce((sum, key) => sum + remaining[key], 0);
           if (remaining.total > 0)
             usage.push({
               providerID: 'unknown',
@@ -1456,7 +1474,12 @@ const legacyInventory = (database) => {
           : 'NULL';
         const parentID = workerData.exportCsv ? 'NULL' : "coalesce(json_extract(m.data, '$.parentID'), (SELECT u.id FROM usage_prompt u WHERE u.session_id = m.session_id AND u.seq < m.seq ORDER BY u.seq DESC LIMIT 1))";
         const inlineQuestion = workerData.exportCsv ? '0' : "instr(m.data, '\"question\"') > 0";
-        messages.push("SELECT m.id, s.identity, 2 AS version, m.session_id, m.data, " + inlineQuestion + " AS inlineQuestion, NULL AS usageSource, " + originalCompleted + " AS originalCompleted, " + parentID + " AS parentID FROM selected s CROSS JOIN session_message m ON s.id = m.session_id WHERE s.archived = 0 AND s.version = 2 AND m.type = 'assistant'" + bodyLimit);
+        messages.push("SELECT m.id, s.identity, 2 AS version, m.session_id, m.data, " + inlineQuestion + " AS inlineQuestion, " +
+          "CASE WHEN m.type = 'compaction' THEN 'compaction-message' END AS usageSource, " +
+          "CASE WHEN m.type = 'assistant' THEN " + originalCompleted + " END AS originalCompleted, " +
+          "CASE WHEN m.type = 'assistant' THEN " + parentID + " END AS parentID " +
+          "FROM selected s CROSS JOIN session_message m ON s.id = m.session_id WHERE s.archived = 0 AND s.version = 2" + bodyLimit +
+          " AND (m.type = 'assistant' OR (m.type = 'compaction' AND json_extract(m.data, '$.status') = 'completed'))");
       }
       if (hasArchive && !archiveSessions) {
         messages.push("SELECT m.id, s.identity, 0 AS version, m.session_id, m.data, 0 AS inlineQuestion, NULL AS usageSource, NULL AS originalCompleted, " + (workerData.exportCsv ? 'NULL' : "json_extract(m.data, '$.parentID')") + " AS parentID FROM selected s CROSS JOIN stats.usage_message m ON s.id = m.session_id WHERE s.archived = 1" + bodyLimit);
@@ -1464,7 +1487,7 @@ const legacyInventory = (database) => {
       if (tables.has('event')) {
         // Durable usage events have no model identity or assistant message. Read only
         // the selected session's own events, never a fork parent's or step usage again.
-        messages.push("SELECT e.id, s.identity, 2 AS version, e.aggregate_id AS session_id, json_set(e.data, '$.time', json_object('created', e.created)) AS data, 0 AS inlineQuestion, CASE WHEN json_extract(e.data, '$.sessionID') = s.id THEN coalesce(json_extract(e.data, '$.source'),'invalid') ELSE 'invalid' END AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN event e ON s.id = e.aggregate_id WHERE s.archived = 0 AND s.version = 2 AND e.type = 'session.usage.recorded.1'" + (workerData.exportCsv ? '' : ' AND length(e.data) <= ?'));
+        messages.push("SELECT e.id, s.identity, 2 AS version, e.aggregate_id AS session_id, json_set(e.data, '$.time', json_object('created', e.created)) AS data, 0 AS inlineQuestion, CASE WHEN json_extract(e.data, '$.sessionID') = s.id AND json_extract(e.data, '$.source') IN ('generate','title','compaction') THEN json_extract(e.data, '$.source') ELSE 'invalid' END AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN event e ON s.id = e.aggregate_id WHERE s.archived = 0 AND s.version = 2 AND e.type = 'session.usage.recorded.1'" + (workerData.exportCsv ? '' : ' AND length(e.data) <= ?'));
       }
       if (hasArchivedAuxiliary) {
         messages.push("SELECT m.id, s.identity, 0 AS version, m.session_id, m.data, 0 AS inlineQuestion, coalesce(json_extract(m.data, '$.source'),'invalid') AS usageSource, NULL AS originalCompleted, NULL AS parentID FROM selected s CROSS JOIN stats.usage_auxiliary m ON s.id = m.session_id WHERE s.archived = 1" + bodyLimit);
@@ -1508,16 +1531,52 @@ const legacyInventory = (database) => {
           }
         }
       }
-      // Default V2 servers keep cumulative counters but do not persist event history.
-      // Reconcile only the remainder, never guess its date, source, or model.
+      const buckets = ${JSON.stringify(TOKEN_BUCKETS)};
+      const compactionKey = row => JSON.stringify([row.sessionID, ...buckets.map(key => row[key])]);
+      // Keep assistant rows streaming. Only compaction scalars need to be paired
+      // with their session's retained events before reconciling native counters.
       const usageRows = function* () {
-        for (const rawRow of rows) yield compact ? compactUsageRow(rawRow) : rawRow;
+        const compactions = new Map();
+        const events = [];
+        for (const rawRow of rows) {
+          recordScan();
+          const row = compact ? compactUsageRow(rawRow) : rawRow;
+          if (row.version === 2 && row.usageSource === 'compaction-message') {
+            const providerID = stringValue(row.nestedProviderID);
+            const modelID = stringValue(row.nestedModelID);
+            // A fork copies messages under msg_<event>_<seq> without their usage.
+            if (!providerID || !modelID || /^msg_[^_]+_\d+$/.test(row.messageID) ||
+              !Number.isSafeInteger(row.timeCreated) || row.timeCreated < 0 ||
+              buckets.some(key => optionalNonnegativeNumber(row[key]) === null) ||
+              !buckets.some(key => row[key] > 0)) continue;
+            const key = compactionKey(row);
+            const matches = compactions.get(key) ?? [];
+            matches.push({ ...row, providerID, modelID, usageSource: 'compaction', attributed: true, timeCompleted: null, total: null });
+            compactions.set(key, matches);
+          } else if (row.version === 2 && row.usageSource === 'compaction') events.push(row);
+          else yield row;
+        }
+        // Preserve the event's timestamp, cost and request count on a match.
+        for (const event of events) {
+          const match = compactions.get(compactionKey(event))?.pop();
+          yield match ? { ...event, providerID: match.providerID, modelID: match.modelID, variant: match.variant, attributed: true } : event;
+        }
+        for (const matches of compactions.values()) {
+          for (const row of matches) {
+            const remaining = nativeTotals.get(row.sessionID);
+            if (!remaining || buckets.some(key => row[key] > Math.max(0, remaining[key]))) continue;
+            // Summary usage is already in the counters. Never add a second charge.
+            if (row.cost > Math.max(0, remaining.cost) + Number.EPSILON * remaining.nativeCost * (remaining.knownRecords + 1)) row.cost = null;
+            yield row;
+          }
+        }
         for (const [sessionID, remaining] of nativeTotals) {
           const tokens = {};
-          for (const key of ['input','output','reasoning','cacheRead','cacheWrite']) tokens[key] = Math.max(0, remaining[key]);
+          for (const key of buckets) tokens[key] = Math.max(0, remaining[key]);
           const total = tokens.input + tokens.output + tokens.reasoning + tokens.cacheRead + tokens.cacheWrite;
           const cost = remaining.cost > Number.EPSILON * remaining.nativeCost * Math.max(1, remaining.knownRecords) ? remaining.cost : 0;
           if (total <= 0 && cost <= 0) continue;
+          recordScan();
           yield { sessionID, messageID: 'native-total-residual', version: 2, usageSource: 'unrecorded', parentID: null, timeCreated: null, timeCompleted: null, originalCompleted: null, total, cost, ...tokens };
         }
       };
@@ -1543,7 +1602,7 @@ const legacyInventory = (database) => {
         ? null
         : Math.min(...datedWindows.map((window) => window.start));
 
-      for (const row of usageRows()) {
+      function recordScan() {
         scannedAssistantRows += 1;
         if (!workerData.allTimeReport && scannedAssistantRows > workerData.maxScannedAssistantRows) {
           throw new Error('Usage report exceeds the ' + workerData.maxScannedAssistantRows.toLocaleString() + '-message local scan limit.');
@@ -1552,6 +1611,10 @@ const legacyInventory = (database) => {
           progressAt = Date.now();
           progress('Read ' + scannedAssistantRows.toLocaleString() + ' assistant messages', scannedAssistantRows);
         }
+        if (archive && scannedAssistantRows % 1000 === 0) progress('Read ' + scannedAssistantRows.toLocaleString() + ' usage records for archival');
+      }
+
+      for (const row of usageRows()) {
         const auxiliary = row.usageSource !== null && row.usageSource !== undefined;
         const undated = row.usageSource === 'unrecorded';
         if (auxiliary && !['generate','title','compaction','unrecorded'].includes(row.usageSource)) throw new Error('Unsupported auxiliary usage source.');
@@ -1561,7 +1624,7 @@ const legacyInventory = (database) => {
         if (row.version === 2 && !undated) {
           const remaining = nativeTotals.get(sessionID);
           if (remaining) {
-            for (const key of ['input','output','reasoning','cacheRead','cacheWrite']) remaining[key] -= nonnegativeNumber(row[key]);
+            for (const key of buckets) remaining[key] -= nonnegativeNumber(row[key]);
             remaining.cost -= nonnegativeNumber(row.cost);
             remaining.knownRecords++;
           }
@@ -1576,19 +1639,24 @@ const legacyInventory = (database) => {
           ? Math.max(timeCreated, Math.min(recordedCompleted ?? pausedAt, pausedAt))
           : recordedCompleted;
         const created = timeCompleted ?? timeCreated;
+        // Only a matched message or its archived scalars can identify an auxiliary model.
+        const attributed = row.usageSource === 'compaction' && (row.attributed || row.version === 0) &&
+          stringValue(row.providerID) && stringValue(row.modelID);
+        const unattributed = auxiliary && !attributed;
+        const providerID = unattributed ? 'unknown' : stringValue(row.providerID) || stringValue(row.nestedProviderID);
+        const modelID = unattributed ? 'unknown' : stringValue(row.modelID) || stringValue(row.nestedModelID);
         if (archive) {
           const questionWait = auxiliary ? 0 : questionWaits.read(row, timeCreated, timeCompleted);
           (auxiliary ? insertAuxiliary : insertUsage).run(row.messageID, row.sessionID, JSON.stringify({
             ...(auxiliary ? { source: row.usageSource } : {}),
-            providerID: auxiliary ? null : stringValue(row.providerID) || stringValue(row.nestedProviderID),
-            modelID: auxiliary ? null : stringValue(row.modelID) || stringValue(row.nestedModelID),
-            variant: auxiliary ? null : stringValue(row.variant),
+            providerID: unattributed ? null : providerID,
+            modelID: unattributed ? null : modelID,
+            variant: unattributed ? null : stringValue(row.variant),
             parentID: row.parentID,
             cost: row.cost,
             time: { created: row.timeCreated, completed: timeCompleted, ...(questionWait ? { questionWait } : {}) },
             tokens: { total: row.total, input: row.input, output: row.output, reasoning: row.reasoning, cache: { read: row.cacheRead, write: row.cacheWrite } },
           }));
-          if (scannedAssistantRows % 1000 === 0) progress('Archived usage for ' + scannedAssistantRows.toLocaleString() + ' assistant messages');
         }
         if (workerData.exportCsv && !undated && (created === null || !Number.isFinite(new Date(created).getTime()))) throw new Error('Cannot export usage with a missing or invalid message timestamp.');
         if (!undated && (created === null || (oldestWindowStart !== null && created < oldestWindowStart))) continue;
@@ -1596,8 +1664,6 @@ const legacyInventory = (database) => {
         if (!workerData.allTimeReport && assistantRows > (workerData.exportCsv ? workerData.maxScannedAssistantRows : workerData.maxAssistantRows)) {
           throw new Error('Usage report exceeds the ' + workerData.maxAssistantRows.toLocaleString() + '-message local aggregation limit.');
         }
-        const providerID = auxiliary ? 'unknown' : stringValue(row.providerID) || stringValue(row.nestedProviderID);
-        const modelID = auxiliary ? 'unknown' : stringValue(row.modelID) || stringValue(row.nestedModelID);
         const parentID = stringValue(row.parentID);
         if (!sessionID || !providerID || !modelID) {
           if (workerData.exportCsv) throw new Error('Cannot export usage with missing session, provider, or model identity.');
@@ -1615,7 +1681,7 @@ const legacyInventory = (database) => {
           const cost = optionalNonnegativeNumber(row.cost);
           if (total <= 0 && cost === null) continue;
           const day = undated ? 'unknown' : new Date(created).toISOString().slice(0, 10);
-          const variant = auxiliary ? 'unknown' : stringValue(row.variant) ?? 'unknown';
+          const variant = unattributed ? 'unknown' : stringValue(row.variant) ?? 'unknown';
           const source = auxiliary ? row.usageSource : 'assistant';
           const key = JSON.stringify([day, providerID, modelID, variant, source]);
           let group = csvGroups.get(key);
@@ -1631,11 +1697,11 @@ const legacyInventory = (database) => {
           continue;
         }
         if (total <= 0) continue;
-        const duration = timeCreated !== null && timeCompleted !== null && timeCompleted >= timeCreated
+        const duration = !auxiliary && timeCreated !== null && timeCompleted !== null && timeCompleted >= timeCreated
           ? timeCompleted - timeCreated - questionWaits.read(row, timeCreated, timeCompleted)
           : null;
         const promptID = parentID ? sessionID + '\u0000' + parentID : null;
-        const route = providerID + '\u0000' + modelID + (auxiliary ? '\u0000' + row.usageSource : '');
+        const route = providerID + '\u0000' + modelID + (unattributed ? '\u0000' + row.usageSource : '');
         if (!routes.has(route)) {
           if (routes.size >= workerData.maxRoutes) {
             throw new Error('Usage report exceeds the ' + workerData.maxRoutes.toLocaleString() + '-route local aggregation limit.');
@@ -1839,7 +1905,11 @@ function nativeUsageTokens(value: unknown): Tokens | undefined {
   };
 }
 
-/** Finite native logs are the only API source for usage without assistant messages. */
+function tokenKey(tokens: Tokens): string {
+  return TOKEN_BUCKETS.map((key) => tokens[key]).join(',');
+}
+
+/** Retained events have a date and source but no model identity. */
 function readAuxiliaryUsageLog(value: unknown, sessionID: string): Usage[] {
   if (typeof value !== 'string') throw new Error('Invalid auxiliary usage log.');
   const usage: Usage[] = [];
@@ -1897,9 +1967,24 @@ function normalizeUsage(
   value: unknown,
   session: Session,
   warnings: string[]
-): { id: string; usage: Usage } | null {
+): { id: string; usage: Usage; compaction?: boolean } | null {
   const record = asRecord(value);
   const info = asRecord(record?.info);
+  if (info?.role === 'user' && info.compactionUsage) {
+    const compaction = asRecord(info.compactionUsage);
+    const model = asRecord(compaction?.model);
+    const id = stringValue(info.id);
+    const providerID = stringValue(model?.providerID);
+    const modelID = stringValue(model?.id);
+    const tokens = nativeUsageTokens(compaction?.tokens);
+    const created = nonnegativeInteger(asRecord(info.time)?.created);
+    if (!id || !providerID || !modelID || !tokens?.total || created === null) return null;
+    return {
+      id,
+      compaction: true,
+      usage: { providerID, modelID, created, tokens, promptID: null, durationMs: null },
+    };
+  }
   if (info?.role !== 'assistant') return null;
 
   const id = stringValue(info.id);

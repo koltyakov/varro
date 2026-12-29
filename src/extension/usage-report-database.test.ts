@@ -525,6 +525,89 @@ describe('local usage database versions', () => {
     expect(section('All time')).toContain('| **Total** |  | 1 | 84 | 4s |');
   });
 
+  it('moves compaction tokens from retained events and counters to recorded models without changing totals or archive results', async () => {
+    const { add, auxiliary, database, now } = await fixture([2]);
+    add(2, 'one', now, 'chat');
+    const old = now - 60 * 86400000;
+    auxiliary('one', 'event', old, 'compaction');
+    auxiliary('one', 'title', now, 'title');
+    database.exec(`ALTER TABLE session_v2 ADD COLUMN cost REAL DEFAULT 0.625;
+      ALTER TABLE session_v2 ADD COLUMN tokens_input INTEGER DEFAULT 70;
+      ALTER TABLE session_v2 ADD COLUMN tokens_output INTEGER DEFAULT 35;
+      ALTER TABLE session_v2 ADD COLUMN tokens_reasoning INTEGER DEFAULT 14;
+      ALTER TABLE session_v2 ADD COLUMN tokens_cache_read INTEGER DEFAULT 21;
+      ALTER TABLE session_v2 ADD COLUMN tokens_cache_write INTEGER DEFAULT 7;`);
+    const service = new UsageReportService({ request: vi.fn() }, vi.fn());
+    const section = (name: string) => mocks.content.split(`## ${name}\n`)[1]?.split('\n## ')[0];
+    await service.openReport(true);
+    const total = '| **Total** |  | 1 | 147 | 4s | 70 | 35 | 14 | 21 | 7 | 21.4% |';
+    expect(section('All time')).toContain(total);
+    expect(section('All time')).toContain('| Unattributed | Compaction | 0 | 21 | - |');
+    expect(section('Undated session usage')).toContain(
+      '| Unattributed | Other session usage | 0 | 63 |'
+    );
+
+    const insert = database.prepare(
+      "INSERT INTO session_message VALUES (?, 'one', 'compaction', ?, ?)"
+    );
+    const summary = {
+      status: 'completed',
+      reason: 'auto',
+      summary: 'Private summary',
+      time: { created: now },
+      model: { providerID: 'provider', id: 'chat' },
+      tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 1 } },
+      cost: 0.125,
+    };
+    insert.run('logged', 4, JSON.stringify(summary));
+    insert.run(
+      'unlogged',
+      5,
+      JSON.stringify({
+        ...summary,
+        model: { providerID: 'other', id: 'summary', variant: 'high' },
+        tokens: { input: 20, output: 10, reasoning: 4, cache: { read: 6, write: 2 } },
+        cost: 0.25,
+      })
+    );
+    insert.run('failed', 6, JSON.stringify({ ...summary, status: 'failed' }));
+    insert.run('running', 7, JSON.stringify({ ...summary, status: 'running' }));
+    insert.run('missing', 8, JSON.stringify({ ...summary, model: { id: 'missing-provider' } }));
+    insert.run('msg_fork_9', 9, JSON.stringify(summary));
+    insert.run(
+      'stale',
+      10,
+      JSON.stringify({ ...summary, tokens: { ...summary.tokens, input: 11 } })
+    );
+    await service.openReport(true);
+    const all = section('All time');
+    expect(all).toContain(total);
+    expect(all).toContain('| provider | chat | 1 | 63 | 4s | 30 | 15 | 6 | 9 | 3 |');
+    expect(all).toContain('| other | summary | 0 | 42 | - | 20 | 10 | 4 | 6 | 2 |');
+    expect(all).toContain('| Unattributed | Session titles | 0 | 21 | - |');
+    expect(all).not.toContain('| Unattributed | Compaction |');
+    expect(section('Today')).toContain('| provider | chat | 1 | 42 | 4s |');
+    expect(section('Today')).toContain('| other | summary | 0 | 42 | - |');
+    expect(section('Undated session usage')).toContain(
+      '| Unattributed | Other session usage | 0 | 21 |'
+    );
+    const live = await readAllTimeUsageCsv();
+    expect(live.rowCount).toBe(5);
+    expect(live.csv).toContain(
+      `${new Date(old).toISOString().slice(0, 10)},provider,chat,unknown,0,10,5,2,3,1,21,0.125,0,compaction,1,1`
+    );
+    expect(live.csv).toContain(',other,summary,high,0,20,10,4,6,2,42,0.25,0,compaction,1,1');
+    expect(live.csv).toContain(
+      'unknown,unknown,unknown,unknown,0,10,5,2,3,1,21,0.125,0,unrecorded,,'
+    );
+    await archiveSessionUsage([{ id: 'one', directory: '/project', updated: now }]);
+    database.close();
+    await rm(usageDatabasePaths().databasePath);
+    expect(await readAllTimeUsageCsv()).toEqual(live);
+    await service.openReport(true);
+    expect(section('All time')).toEqual(all);
+  });
+
   it('does not invent residual cost from floating-point subtraction of fully accounted records', async () => {
     const { add, auxiliary, database, now } = await fixture([2]);
     add(2, 'one', now, 'model');

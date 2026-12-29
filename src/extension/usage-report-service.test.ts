@@ -58,6 +58,8 @@ vi.mock('node:worker_threads', () => ({
   Worker: workerMocks.FakeWorker,
 }));
 
+vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
 vi.mock('vscode', () => ({
   ProgressLocation: { Notification: 15 },
   commands: { executeCommand: mocks.executeCommand },
@@ -73,6 +75,7 @@ vi.mock('vscode', () => ({
 }));
 
 import type { OpenCodeServer } from './server';
+import { OpenCodeV2Adapter } from './opencode/v2/adapter';
 import {
   archiveSessionUsage,
   readAllTimeUsageCsv,
@@ -977,6 +980,7 @@ describe('UsageReportService', () => {
         maxProjectedResponseBytes: 16 * 1024 * 1024,
         stripMessageParts: true,
         keepQuestionTimings: true,
+        keepCompactionUsage: false,
         stripSummaryDiffs: true,
       }
     );
@@ -1363,6 +1367,96 @@ describe('UsageReportService session report', () => {
         .split('\n')
         .find((line) => line.startsWith('| Main task |'));
       expect(rootRow?.endsWith(rootTokens)).toBe(true);
+    }
+  );
+
+  it.each([false, true])(
+    'attributes completed V2 compactions once with retained events=%s and preserves the session total',
+    async (retained) => {
+      const tokens = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 1 } };
+      const model = { providerID: 'provider', id: 'chat' };
+      const summary = {
+        type: 'compaction',
+        id: 'msg_summary',
+        reason: 'auto',
+        status: 'completed',
+        time: { created: now },
+        summary: 'Private summary',
+        model,
+        tokens,
+      };
+      const history = [
+        { id: 'prompt', type: 'user', text: 'Hello', time: { created: now - 2000 } },
+        {
+          type: 'assistant',
+          id: 'reply',
+          agent: 'build',
+          model,
+          tokens,
+          content: [],
+          time: { created: now - 2000, completed: now },
+        },
+        {
+          id: 'switch',
+          type: 'model-switched',
+          model: { providerID: 'other', id: 'current' },
+          time: { created: now },
+        },
+        summary,
+        summary,
+        {
+          ...summary,
+          id: 'manual',
+          reason: 'manual',
+          model: { providerID: 'other', id: 'summary' },
+          tokens: { input: 20, output: 10, reasoning: 4, cache: { read: 6, write: 2 } },
+        },
+        { ...summary, id: 'missing', model: undefined },
+        { ...summary, id: 'running', status: 'running' },
+        { ...summary, id: 'failed', status: 'failed', error: { message: 'failed' } },
+        { ...summary, id: 'msg_fork_42' },
+        { ...summary, id: 'stale', tokens: { ...tokens, input: 11 } },
+      ];
+      const adapter = new OpenCodeV2Adapter(async (_method, path) => ({
+        data: path.endsWith('/inbox') ? [] : history.toReversed(),
+      }));
+      const request = vi.fn<Request>(async (method, path, body, options) => {
+        if (path.includes('/children')) return [];
+        if (path.includes('/message')) return adapter.request(method, path, body, options);
+        if (path.includes('/log?')) {
+          const event = {
+            id: 'evt_summary',
+            type: 'session.usage.recorded',
+            created: now,
+            durable: { aggregateID: 'root', seq: 1 },
+            data: { sessionID: 'root', source: 'compaction', tokens },
+          };
+          return [...(retained ? [event] : []), { type: 'log.synced', aggregateID: 'root' }]
+            .map((value) => `data: ${JSON.stringify(value)}\n\n`)
+            .join('');
+        }
+        return {
+          ...records.root,
+          tokens: { input: 50, output: 25, reasoning: 10, cache: { read: 15, write: 5 } },
+        };
+      });
+      const service = new UsageReportService(
+        { request, apiVersion: 2, isAttachOnly: true },
+        vi.fn()
+      );
+      await service.openSessionReport('root');
+
+      const byModel = reportSection(reportContent(), 'By model');
+      expect(byModel).toContain('| provider | chat | 1 | 42 | 2s | 22 | 10 | 4 | 6 |');
+      expect(byModel).toContain('| other | summary | 0 | 42 | - | 22 | 10 | 4 | 6 |');
+      expect(byModel).toContain(
+        '| Unattributed | Other session usage | 0 | 21 | - | 11 | 5 | 2 | 3 |'
+      );
+      expect(byModel).toContain('| **Total** |  | 1 | 105 | 2s | 55 | 25 | 10 | 15 |');
+      expect(byModel).not.toContain('| Unattributed | Compaction |');
+      expect(reportSection(reportContent(), 'By session')).toContain(
+        '| Main task | provider/chat, other/summary | 1 | 105 | 2s |'
+      );
     }
   );
 
