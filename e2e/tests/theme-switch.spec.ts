@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { postWebviewMessage } from './helpers';
 
 for (const themeId of ['Dark+', 'Default Dark+', 'Dark Modern', 'Visual Studio Dark']) {
@@ -128,15 +129,17 @@ for (const theme of ['dark', 'light'] as const) {
         return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
       }
       const bodyBackground = getComputedStyle(document.body).backgroundColor;
-      const style = (selector: string) => {
+      const style = (selector: string, pseudo?: string) => {
         const element = document.querySelector<HTMLElement>(selector);
         if (!element) throw new Error(`Missing typography probe: ${selector}`);
-        return getComputedStyle(element);
+        return getComputedStyle(element, pseudo);
       };
       const sessionStyle = style('.interactive-session');
       const markdownStyle = style('[data-typography-probe] .rendered-markdown');
       const codeStyle = style('[data-typography-probe] code');
       const composerStyle = style('.rich-composer');
+      const placeholder = style('.rich-composer[data-empty="true"]', '::before');
+      const inputBackground = composerStyle.getPropertyValue('--color-vscode-input-bg').trim();
       const toolTitleStyle = style('[data-typography-probe] .tool-invocation-title');
       return {
         isLinux: /Linux/.test(navigator.userAgent),
@@ -145,10 +148,13 @@ for (const theme of ['dark', 'light'] as const) {
         markdownFontWeight: markdownStyle.fontWeight,
         markdownLineHeight: markdownStyle.lineHeight,
         composerFontWeight: composerStyle.fontWeight,
+        placeholderOpacity: placeholder.opacity,
         toolTitleFontWeight: toolTitleStyle.fontWeight,
         codeBorderStyle: codeStyle.borderStyle,
         codeColor: codeStyle.color,
         contrasts: [
+          contrast(composerStyle.color, inputBackground),
+          contrast(placeholder.color, inputBackground),
           contrast(style('.assistant-activity-summary-counts').color, bodyBackground),
           contrast(style('.tool-invocation-activity-age').color, bodyBackground),
         ],
@@ -160,6 +166,7 @@ for (const theme of ['dark', 'light'] as const) {
     expect(metrics.markdownFontWeight).toBe('400');
     expect(metrics.markdownLineHeight).toBe(metrics.isLinux ? '21.45px' : '22.275px');
     expect(metrics.composerFontWeight).toBe('400');
+    expect(metrics.placeholderOpacity).toBe('1');
     expect(metrics.toolTitleFontWeight).toBe('400');
     expect(metrics.codeBorderStyle).toBe('solid');
     expect(metrics.codeColor).toBe(theme === 'dark' ? 'rgb(215, 186, 125)' : 'rgb(163, 21, 21)');
@@ -244,25 +251,11 @@ test('theme=high-contrast query renders the high-contrast VSCode variables', asy
   expect(values.contrastBorder).toBe('#ffffff');
 });
 
-test('high-contrast-light uses the contrast border for thinking and tool cards', async ({
-  page,
-}) => {
-  await page.goto(
-    '/e2e/harness/index.html?scenario=tool-cards-large-transcript&theme=high-contrast-light&expandedActivity=1'
-  );
-
-  const thinking = page.locator('.chat-thinking-box').first();
-  const tool = page.locator('.chat-tool-invocation-part').first();
-  await expect(thinking).toBeVisible();
-  await expect(tool).toBeVisible();
-
-  await expect(thinking).toHaveCSS('border-top-color', 'rgb(0, 0, 0)');
-  await expect(tool).toHaveCSS('border-top-color', 'rgb(0, 0, 0)');
-});
-
 for (const { theme, foreground, sidebar, border } of [
   { theme: 'dark', foreground: '#cccccc', sidebar: '#181818', border: '#2c2c2c' },
   { theme: 'light', foreground: '#3b3b3b', sidebar: '#f8f8f8', border: '#dadada' },
+  { theme: 'high-contrast', foreground: '#ffffff', sidebar: '#000000', border: '#1c1c1c' },
+  { theme: 'high-contrast-light', foreground: '#000000', sidebar: '#ffffff', border: '#e3e3e3' },
 ]) {
   test(`${theme} tool and thinking cards share one border in every state`, async ({ page }) => {
     await page.goto(`/e2e/harness/index.html?scenario=blank&theme=${theme}`);
@@ -316,22 +309,58 @@ for (const { theme, foreground, sidebar, border } of [
   });
 }
 
-test('high-contrast keeps the contrast border on expanded tool cards', async ({ page }) => {
-  await page.goto('/e2e/harness/index.html?scenario=blank&theme=high-contrast');
-  await expect(page.locator('.interactive-session')).toBeVisible();
-  await page.locator('.interactive-session').evaluate((session) => {
-    const card = document.createElement('div');
-    card.className = 'chat-tool-invocation-part';
-    card.dataset.card = 'expanded';
-    card.innerHTML = '<span class="tool-invocation-chevron expanded"></span>';
-    session.append(card);
+async function softPanelBorder(page: Page) {
+  return page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.color = 'color-mix(in srgb, var(--color-vscode-fg) 8%, transparent)';
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+}
+
+for (const theme of ['high-contrast', 'high-contrast-light']) {
+  test(`${theme} keeps todo and queue borders subtle`, async ({ page }) => {
+    await page.goto(`/e2e/harness/index.html?scenario=todo-queue&theme=${theme}`);
+    const todo = page.locator('.todo-block').first();
+    await expect(todo).toBeVisible();
+    await page.getByRole('textbox', { name: 'Message composer' }).fill('Check the changes');
+    await page.getByLabel('Add to queue (Enter)').click();
+    const queue = page.locator('.chat-queue-container').first();
+    await expect(queue).toBeVisible();
+
+    const soft = await softPanelBorder(page);
+    for (const panel of [todo, todo.locator('.todo-block-list'), queue]) {
+      await expect(panel).toHaveCSS('border-top-width', '1px');
+      await expect(panel).toHaveCSS('border-top-color', soft);
+    }
   });
 
-  await expect(page.locator('[data-card="expanded"]')).toHaveCSS(
-    'border-top-color',
-    'rgb(255, 255, 255)'
-  );
-});
+  test(`${theme} only outlines expanded activity rows and softens their dividers`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `/e2e/harness/index.html?scenario=tool-cards-large-transcript&theme=${theme}&expandedActivity=1`
+    );
+    const activity = page.locator('.assistant-activity-details');
+    const thinking = activity.locator('.chat-thinking-box').last();
+    const tool = activity
+      .locator('.chat-tool-invocation-part')
+      .filter({ hasText: 'npm run test' })
+      .last();
+    await expect(thinking).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+    await expect(tool).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+    const soft = await softPanelBorder(page);
+    await thinking.locator('.thinking-header').click();
+    await expect(thinking).toHaveCSS('border-top-color', soft);
+    await tool.locator('.tool-invocation-header').click();
+    await expect(tool).toHaveCSS('border-top-color', soft);
+    const detail = tool.locator('.tool-invocation-detail');
+    await expect(detail).toHaveCSS('border-top-width', '1px');
+    await expect(detail).toHaveCSS('border-top-color', soft);
+  });
+}
 
 test('theme/update message switches body to light theme', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=blank');

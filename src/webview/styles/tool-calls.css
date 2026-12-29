@@ -68,6 +68,11 @@
   white-space: nowrap;
 }
 
+.interactive-input-part .rich-composer[data-empty='true']::before {
+  color: color-mix(in srgb, var(--color-vscode-input-placeholder) 70%, currentColor);
+  opacity: 1;
+}
+
 .inline-chip {
   display: inline-flex;
   align-items: center;

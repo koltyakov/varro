@@ -904,6 +904,8 @@ body.vscode-high-contrast-light {
   --color-code-operator: var(--color-vscode-fg);
 }
 
+/* Reserve the theme's contrast border for floating menus and controls.
+   Chat panels and their dividers follow the foreground instead. */
 body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   :is(
     .assistant-turn-content,
@@ -911,7 +913,29 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
     .chat-queue-container,
     .chat-tool-invocation-part,
     .chat-thinking-box,
-    .diff-view-widget,
+    .diff-view-widget
+  ) {
+  --color-vscode-border-soft: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
+  box-shadow: none;
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(.assistant-turn-content, .diff-view-widget, .diff-view-widget-inline .diff-view-file) {
+  border-color: var(--color-vscode-card-border);
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(
+    .terminal-command-row + .terminal-command-row,
+    .structured-tool-row + .structured-tool-row,
+    .diff-view-lines,
+    .diff-view-preview-state
+  ) {
+  border-top-color: var(--color-vscode-border-soft);
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(
     .composer-completion-menu,
     .composer-completion-help,
     .toolbar-popover,
