@@ -1835,6 +1835,18 @@ describe('extension manifest', () => {
     });
   });
 
+  it('offers a dictation shortcut that users can rebind', () => {
+    expect(packageJson.contributes.commands).toContainEqual(
+      expect.objectContaining({ command: 'varro.chat.toggleDictation' })
+    );
+    expect(packageJson.contributes.keybindings).toContainEqual({
+      command: 'varro.chat.toggleDictation',
+      key: 'ctrl+alt+m',
+      mac: 'ctrl+alt+m',
+      when: 'varro:chatFocused',
+    });
+  });
+
   it('offers Hide without taking over native editor shortcuts', () => {
     expect(configurationProperties()['varro.chat.sessionsPaneSide']).toMatchObject({
       enum: ['left', 'right', 'hidden'],

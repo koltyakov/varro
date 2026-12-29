@@ -4626,6 +4626,14 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.webviewSession.requestInputFocus();
   }
 
+  /** Clicks the mic for the chat that has focus, or that last had it when run from elsewhere. */
+  async toggleDictation(revealSidebar: () => PromiseLike<void>) {
+    const endpoint = this.resolveContextEndpoint(this.lastFocusedContextViewId);
+    // Revealing a chat that already has focus would briefly take it from the composer.
+    if (!endpoint.focused) await this.revealContextTarget(endpoint.viewId, revealSidebar);
+    endpoint.webviewSession.queueCommand({ type: 'command/toggle-dictation' });
+  }
+
   searchSessions() {
     this.webviewSession.searchSessions();
   }

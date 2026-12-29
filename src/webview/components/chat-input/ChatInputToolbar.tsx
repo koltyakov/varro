@@ -164,6 +164,7 @@ export type ToolbarSharedProps = {
 type ChatInputMainToolbarProps = ToolbarSharedProps & {
   focusComposer: () => void;
   beginDictation: () => DictationDraft;
+  canStartDictation: () => boolean;
   remoteExtensionHost: boolean;
   inactiveMicHidden: boolean;
   showMicControl: boolean;
@@ -361,6 +362,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
         <DictationButton
           focusComposer={props.focusComposer}
           beginDictation={props.beginDictation}
+          canStart={props.canStartDictation}
           remote={props.remoteExtensionHost}
           hideInactive={props.inactiveMicHidden}
           hideIdle={!props.showMicControl}

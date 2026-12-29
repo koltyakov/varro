@@ -220,6 +220,10 @@
         "title": "Varro: Search Sessions"
       },
       {
+        "command": "varro.chat.toggleDictation",
+        "title": "Varro: Toggle Dictation"
+      },
+      {
         "command": "varro.chat.openSettings",
         "title": "Varro: Open Settings",
         "shortTitle": "Settings",
@@ -623,6 +627,12 @@
         "key": "alt+right",
         "mac": "ctrl+shift+-",
         "when": "varro:focusedChatSurface == sidebar && varro:canNavigateForward"
+      },
+      {
+        "command": "varro.chat.toggleDictation",
+        "key": "ctrl+alt+m",
+        "mac": "ctrl+alt+m",
+        "when": "varro:chatFocused"
       }
     ],
     "configuration": [

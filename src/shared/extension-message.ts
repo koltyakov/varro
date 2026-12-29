@@ -83,6 +83,7 @@ const KNOWN_TYPES = new Set<string>([
   'command/open-session',
   'command/highlight-session',
   'command/focus-input',
+  'command/toggle-dictation',
   'command/attach-problems',
   'command/search-sessions',
   'command/open-attention-sessions',
@@ -225,6 +226,7 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
 
     case 'command/highlight-session':
     case 'command/focus-input':
+    case 'command/toggle-dictation':
     case 'command/search-sessions':
     case 'command/open-attention-sessions':
     case 'command/open-completed-sessions':

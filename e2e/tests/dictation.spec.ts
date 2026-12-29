@@ -6,7 +6,7 @@ import type {
   ExtensionMessage,
   WebviewMessage,
 } from '../../src/shared/protocol';
-import { waitForHarnessStartup } from './helpers';
+import { postWebviewMessage, waitForHarnessStartup } from './helpers';
 
 interface DictationHarnessWindow extends Window {
   dictationActions?: string[];
@@ -606,4 +606,53 @@ test('narrowing keeps a recording mic so it can be stopped', async ({ page }) =>
 
   expect(layouts.every((layout) => layout.mic)).toBe(true);
   expect(layouts.at(-1)?.attach).toBe(false);
+});
+
+test('the keyboard shortcut waits until settings no longer cover the composer', async ({ page }) => {
+  await openDictationComposer(page, { running: true, state: 'recording' });
+  await page.evaluate(() => {
+    // SAFETY: The isolated harness bridge is replaced only on this test page.
+    const harness = window as DictationHarnessWindow;
+    const send = harness.__sendToExtension;
+    harness.dictationActions = [];
+    harness.__sendToExtension = (message) => {
+      // SAFETY: The composer sends protocol messages through this isolated harness bridge.
+      const request = message as WebviewMessage;
+      if (request.type !== 'dictation/request') return send?.(message);
+      const { action, requestId } = request.payload;
+      if (action !== 'status') harness.dictationActions?.push(action);
+      const result: ExtensionMessage = {
+        type: 'dictation/result',
+        payload: {
+          requestId,
+          available: true,
+          running: true,
+          provider: 'handy',
+          state: action === 'start' ? 'recording' : 'idle',
+        },
+      };
+      window.dispatchEvent(new MessageEvent('message', { data: result }));
+    };
+    window.dispatchEvent(new Event('focus'));
+  });
+  const actions = () =>
+    // SAFETY: The ledger belongs to this isolated test page.
+    page.evaluate(() => (window as DictationHarnessWindow).dictationActions);
+  const toggle = () => postWebviewMessage(page, { type: 'command/toggle-dictation' });
+  const row = page.locator('.composer-dictation-row');
+  await expect(row).toHaveCount(0);
+
+  await postWebviewMessage(page, { type: 'command/open-mcp-settings' });
+  await expect(page.locator('.mcp-settings-panel')).toBeVisible();
+  await toggle();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.mcp-settings-panel')).toHaveCount(0);
+  expect(await actions()).toEqual([]);
+
+  await toggle();
+  await expect(row).toBeVisible();
+  await expect(page.getByRole('textbox', { name: 'Message composer' }).first()).toBeFocused();
+  await toggle();
+  await expect(row).toHaveCount(0);
+  expect(await actions()).toEqual(['start', 'stop']);
 });

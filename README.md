@@ -83,7 +83,7 @@ On v2, `/pause` interrupts the run and pauses its queue in the current view. Res
 
 ### Dictation with Handy or Hex
 
-Open [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) and click the mic to dictate. With a supported local Hex model, a short pause adds each phrase to your draft. The mic stays on so you can keep speaking. Click again to finish or right-click to cancel.
+Open [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) and click the mic to dictate. With a supported local Hex model, a short pause adds each phrase to your draft. The mic stays on so you can keep speaking. Click again to finish or right-click to cancel. You can also press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) to start and finish, or [choose your own key](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex).
 
 Both integrations require a local desktop extension host, not SSH, WSL, or containers. See [dictation setup](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex) for app detection and CLI requirements.
 

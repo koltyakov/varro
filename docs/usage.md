@@ -352,6 +352,18 @@ Continuous dictation uses Hex's desktop microphone and a temporary local Hex hel
 
 With Handy, remote Hex models or Hex versions without desktop audio streaming, click **Done** or the mic again to have the app insert the recording into the focused composer. Click **Cancel** or right-click the mic to cancel. Disable Handy's Auto Submit to review text before sending.
 
+Press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) while a Varro chat has focus to start dictating, and again to finish. It does the same as clicking the mic, also when a narrow composer hides the mic. To change the key, open **Preferences: Open Keyboard Shortcuts**, search for `Varro: Toggle Dictation` and edit its keybinding. You can also add it to `keybindings.json`:
+
+```json
+{
+  "key": "ctrl+shift+space",
+  "command": "varro.chat.toggleDictation",
+  "when": "varro:chatFocused"
+}
+```
+
+Include `Ctrl` or `Cmd`, or use a function key. Other keys can also type a character into your draft. Without the `when` clause, the key works anywhere in VS Code and opens the chat you used last.
+
 Varro prefers Hex when both apps are running. It checks standard installation locations and `PATH`. Handy needs CLI remote-control support. Hex needs `hex status --json` and `hex dictation start|stop|cancel --json`. Both integrations require a local desktop extension host. They are unavailable over SSH, in WSL and in containers.
 
 ### Side questions
@@ -1302,6 +1314,7 @@ Recorded steps have limits:
 - `Varro: New Chat Window`
 - `Varro: New Terminal Editor`
 - `Varro: Search Sessions`
+- `Varro: Toggle Dictation` starts or finishes [dictation](#dictation-with-handy-or-hex), or `Ctrl+Alt+M` while a Varro chat has focus
 - `Varro: Open Settings`
 - `Varro: Show File Diffs` or `Varro: Hide File Diffs`
 - `Varro: Usage Stats`

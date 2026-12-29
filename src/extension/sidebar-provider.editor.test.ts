@@ -1471,6 +1471,51 @@ describe('SidebarProvider editor panels', () => {
     await provider.dispose();
   });
 
+  it('toggles dictation in the focused chat, and reveals the last focused one from elsewhere', async () => {
+    const { provider } = await createSidebarProviderInstance();
+    const sidebar = createPanel();
+    const editor = createPanel();
+    const revealSidebar = vi.fn(async () => {});
+    const start = async (view: ReturnType<typeof createPanel>) => {
+      await waitFor(() => expect(view.panel.webview.html).toContain('documentId'));
+      view.ready();
+      view.receive({
+        type: 'commands/state',
+        payload: { canAbort: false, canSwitchSessions: false, model: null },
+      });
+    };
+    const toggles = (view: ReturnType<typeof createPanel>) =>
+      view.panel.webview.postMessage.mock.calls.filter(
+        ([message]) => (message as { type?: string }).type === 'command/toggle-dictation'
+      ).length;
+    try {
+      await provider.resolveWebviewView(sidebar.panel as never, {} as never, {} as never);
+      await start(sidebar);
+      getVscodeMock().window.createWebviewPanel.mockReturnValue(editor.panel);
+      await provider.openNewEditor();
+      await start(editor);
+
+      await provider.toggleDictation(revealSidebar);
+      expect(revealSidebar).toHaveBeenCalledOnce();
+      await waitFor(() => expect(toggles(sidebar)).toBe(1));
+
+      editor.receive({ type: 'webview/focus', payload: { focused: true } });
+      editor.panel.reveal.mockClear();
+      await provider.toggleDictation(revealSidebar);
+      await waitFor(() => expect(toggles(editor)).toBe(1));
+      expect(editor.panel.reveal).not.toHaveBeenCalled();
+
+      editor.receive({ type: 'webview/focus', payload: { focused: false } });
+      await provider.toggleDictation(revealSidebar);
+      expect(editor.panel.reveal).toHaveBeenCalledOnce();
+      expect(toggles(editor)).toBe(2);
+      expect(toggles(sidebar)).toBe(1);
+      expect(revealSidebar).toHaveBeenCalledOnce();
+    } finally {
+      await provider.dispose();
+    }
+  });
+
   it('routes external context to the last focused chat and clears only that workspace draft', async () => {
     const { provider, posted } = await createRepoAProvider();
     const editor = await openNewEditorPanel(provider);

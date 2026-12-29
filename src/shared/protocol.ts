@@ -1400,6 +1400,7 @@ export type ExtensionMessage =
     }
   | { type: 'command/highlight-session' }
   | { type: 'command/focus-input' }
+  | { type: 'command/toggle-dictation' }
   | { type: 'command/attach-problems'; payload: { diagnostics: EditorDiagnostic[] } }
   | { type: 'command/search-sessions' }
   | { type: 'command/open-attention-sessions' }

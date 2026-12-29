@@ -501,6 +501,100 @@ describe('DictationButton', () => {
     expect(mocks.feedback).not.toHaveBeenCalled();
   });
 
+  describe('keyboard shortcut', () => {
+    const toggle = () => {
+      mocks.context.handler?.({ type: 'command/toggle-dictation' });
+      flushSolid();
+    };
+    const actions = () =>
+      mocks.post.mock.calls.map(([message]) =>
+        message.type === 'dictation/request' ? message.payload.action : message.type
+      );
+
+    it('starts and finishes like the mic, and ignores presses while a request is pending', () => {
+      mount();
+      reply();
+      toggle();
+      toggle();
+      expect(actions()).toEqual(['status', 'start']);
+      expect(focus).toHaveBeenCalledTimes(1);
+      reply();
+      expect(button().getAttribute('aria-pressed')).toBe('true');
+      toggle();
+      expect(actions()).toEqual(['status', 'start', 'stop']);
+      reply();
+      expect(button().getAttribute('aria-pressed')).toBe('false');
+      expect(mocks.feedback).not.toHaveBeenCalled();
+    });
+
+    it('toggles once while its key is held down', () => {
+      mount();
+      reply();
+      const press = (repeat: boolean) => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', repeat }));
+        toggle();
+      };
+      press(false);
+      reply();
+      for (let index = 0; index < 5; index += 1) {
+        vi.advanceTimersByTime(90);
+        press(true);
+      }
+      expect(actions()).toEqual(['status', 'start']);
+      vi.advanceTimersByTime(300);
+      press(false);
+      expect(actions()).toEqual(['status', 'start', 'stop']);
+    });
+
+    it('waits for the first status check before it starts', () => {
+      mount();
+      toggle();
+      expect(actions()).toEqual(['status']);
+      reply();
+      expect(actions()).toEqual(['status', 'start']);
+      expect(mocks.feedback).not.toHaveBeenCalled();
+    });
+
+    it('explains why it cannot start', () => {
+      mount();
+      toggle();
+      reply(false, false);
+      expect(mocks.feedback.mock.lastCall?.[0]).toBe('No supported dictation app was found.');
+      window.dispatchEvent(new Event('focus'));
+      flushSolid();
+      reply(true, false, undefined, 'idle', 'hex');
+      toggle();
+      expect(mocks.feedback.mock.lastCall?.[0]).toBe('Open Hex to dictate');
+      dispose?.();
+      mount(true);
+      toggle();
+      expect(mocks.feedback.mock.lastCall?.[0]).toBe('Dictation needs a local VS Code window.');
+      expect(actions()).toEqual(['status', 'status']);
+    });
+
+    it('works while the mic is hidden, and only finishes when the composer is covered', () => {
+      const [canStart, setCanStart] = createSignal(false);
+      dispose = render(
+        () => <DictationButton focusComposer={focus} remote={false} hideIdle canStart={canStart} />,
+        container
+      );
+      flushSolid();
+      reply();
+      expect(container.querySelector('button')).toBeNull();
+      toggle();
+      expect(actions()).toEqual(['status']);
+      setCanStart(true);
+      flushSolid();
+      toggle();
+      reply();
+      expect(button().getAttribute('aria-pressed')).toBe('true');
+      setCanStart(false);
+      flushSolid();
+      toggle();
+      expect(actions()).toEqual(['status', 'start', 'stop']);
+    });
+  });
+
   it('never disables the next recording because Handy omitted its final idle event', () => {
     mount();
     flushSolid();

@@ -50,6 +50,7 @@ Registers the VS Code command surface that surrounds the chat UI.
 - `varro.chat.statusBarClick`
 - `varro.chat.newSession`, `varro.chat.newEditor`, `varro.chat.newWindow`, and `varro.chat.newTerminalEditor`
 - `varro.chat.searchSessions`
+- `varro.chat.toggleDictation` posts `command/toggle-dictation` to the focused chat, or reveals the last focused one first
 - `varro.chat.abort`
 - `varro.chat.previousSession`
 - `varro.chat.nextSession`

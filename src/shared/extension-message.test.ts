@@ -325,6 +325,7 @@ describe('parseExtensionMessage', () => {
     expectAccepted({ type: 'command/open-session', payload: { sessionId: 'session-1' } });
     expectRejected({ type: 'command/open-session', payload: { sessionId: 1 } });
     expectAccepted({ type: 'command/focus-input' });
+    expectAccepted({ type: 'command/toggle-dictation' });
     expectAccepted({ type: 'command/search-sessions' });
     expectAccepted({ type: 'command/open-attention-sessions' });
     expectAccepted({ type: 'command/open-completed-sessions' });

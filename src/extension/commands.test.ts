@@ -179,6 +179,7 @@ function register(
     openNewTerminalEditor: vi.fn(),
     requestInputFocus: vi.fn(),
     searchSessions: vi.fn(),
+    toggleDictation: vi.fn(async (reveal: () => PromiseLike<void>) => reveal()),
     openSkillSettings: vi.fn(),
     openMcpSettings: vi.fn(),
     switchSession: vi.fn(),
@@ -1359,6 +1360,19 @@ describe('sidebar navigation commands', () => {
       'workbench.view.extension.varro'
     );
     expect(sidebar.requestInputFocus).toHaveBeenCalledOnce();
+  });
+
+  it('lets the provider reveal the chat for dictation and logs a failure', async () => {
+    const { sidebar } = register();
+
+    await runCommand('varro.chat.toggleDictation');
+    expect(sidebar.toggleDictation).toHaveBeenCalledOnce();
+    expect(vscodeMock.commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.view.extension.varro'
+    );
+
+    vscodeMock.commands.executeCommand.mockRejectedValueOnce(new Error('no such view'));
+    await expect(runCommand('varro.chat.toggleDictation')).resolves.toBeUndefined();
   });
 
   it('reveals the primary container for every direct navigation path in fork hosts', async () => {

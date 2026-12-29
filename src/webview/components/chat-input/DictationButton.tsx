@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onCleanup, onSettled, untrack } from 'solid-js';
+import { Show, createEffect, createSignal, flush, onCleanup, onSettled, untrack } from 'solid-js';
 import type { DictationAction, DictationProvider, WebviewMessage } from '../../../shared/protocol';
 import { ariaBoolean } from '../../lib/aria';
 import { onMessage, postMessage } from '../../lib/bridge';
@@ -8,6 +8,8 @@ import { UiIcon } from '../UiIcon';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 
 const REQUEST_TIMEOUT_MS = 25_000;
+/** Longer than the gap between key repeats plus the trip through the extension host. */
+const KEY_REPEAT_WINDOW_MS = 250;
 const PROVIDER_NAMES: Record<DictationProvider, string> = {
   handy: 'Handy',
   hex: 'Hex',
@@ -33,6 +35,8 @@ export type DictationControls = {
 
 export function DictationButton(props: {
   focusComposer: () => void;
+  /** Whether the keyboard shortcut may start recording. Panels and dialogs can cover the composer. */
+  canStart?: () => boolean;
   beginDictation?: () => DictationDraft;
   remote: boolean;
   /** Hides the mic while its dictation app is not running. */
@@ -58,14 +62,16 @@ export function DictationButton(props: {
   let queuedAction: (() => void) | undefined;
   let watchedRequestId: string | undefined;
   let lastRevision = -1;
+  let lastKeyRepeatAt = -Infinity;
   let pending:
     | { id: string; action: DictationAction; timer: ReturnType<typeof setTimeout> }
     | undefined;
 
   const label = () => `${activationRequested() ? 'Stop' : 'Start'} ${providerName()} dictation`;
+  const stoppedReason = () => disabledReason() ?? `Open ${providerName()} to dictate`;
   const tooltip = () =>
     !running()
-      ? (disabledReason() ?? `Open ${providerName()} to dictate`)
+      ? stoppedReason()
       : activationRequested()
         ? draft
           ? 'Pause to insert text. Click to finish or right-click to discard.'
@@ -194,6 +200,33 @@ export function DictationButton(props: {
     }
   }
 
+  /** Runs the keyboard shortcut, which also works while the mic itself is hidden. */
+  function toggle() {
+    // VS Code runs the shortcut again for every repeat of a held key.
+    if (Date.now() - lastKeyRepeatAt < KEY_REPEAT_WINDOW_MS) return;
+    if (activationRequested()) return request('stop');
+    if (props.canStart?.() === false) return;
+    if (props.remote) {
+      showSessionActionFeedback('Dictation needs a local VS Code window.', 'warning');
+    } else if (available() && running()) {
+      request('start');
+    } else if (pending) {
+      // The first status check has not said yet whether an app can record.
+      if (pending.action === 'status')
+        queuedAction ??= () => {
+          flush();
+          toggle();
+        };
+    } else {
+      showSessionActionFeedback(
+        available() ? stoppedReason() : 'No supported dictation app was found.',
+        'warning',
+        undefined,
+        true
+      );
+    }
+  }
+
   function dispatchQueuedAction() {
     const action = queuedAction;
     queuedAction = undefined;
@@ -201,6 +234,7 @@ export function DictationButton(props: {
   }
 
   const unsubscribe = onMessage((message) => {
+    if (message.type === 'command/toggle-dictation') return toggle();
     if (message.type === 'dictation/phrase') {
       const active = draft;
       if (active?.id === message.payload.recordingId && active.target.current())
@@ -262,11 +296,15 @@ export function DictationButton(props: {
       detach();
     }
   };
+  const trackKeyRepeat = (event: KeyboardEvent) => {
+    if (event.repeat) lastKeyRepeatAt = Date.now();
+  };
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   onSettled(() => {
     if (props.remote) return;
     refresh();
     window.addEventListener('focus', refresh);
+    window.addEventListener('keydown', trackKeyRepeat, true);
     document.addEventListener('visibilitychange', refresh);
     refreshTimer = setInterval(refresh, 30_000);
   });
@@ -278,6 +316,7 @@ export function DictationButton(props: {
     if (pending) clearTimeout(pending.timer);
     clearInterval(refreshTimer);
     window.removeEventListener('focus', refresh);
+    window.removeEventListener('keydown', trackKeyRepeat, true);
     document.removeEventListener('visibilitychange', refresh);
   });
 

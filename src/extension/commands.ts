@@ -215,6 +215,18 @@ export function registerCommands(
       }
     }),
 
+    vscode.commands.registerCommand('varro.chat.toggleDictation', async () => {
+      try {
+        await sidebar.toggleDictation(async () => {
+          await revealSidebar();
+        });
+      } catch (err) {
+        logger.error(
+          `varro.chat.toggleDictation: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }),
+
     vscode.commands.registerCommand('varro.chat.openSettings', async () => {
       await vscode.commands.executeCommand('workbench.action.openSettings', 'Varro >');
     }),

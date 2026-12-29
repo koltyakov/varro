@@ -577,6 +577,16 @@ export function ChatInput(
     setDictation(controls);
   }
 
+  /** Settings panels, dialogs and side questions can cover a composer that is still mounted. */
+  function canStartDictation() {
+    return (
+      !!richEditorRef &&
+      !richEditorRef.closest('[inert]') &&
+      getComputedStyle(richEditorRef).visibility !== 'hidden' &&
+      !document.querySelector('[aria-modal="true"]')
+    );
+  }
+
   function beginDictation() {
     const owner = draftOwner();
     const queuedId = queuedMessageEdit()?.id;
@@ -2657,6 +2667,7 @@ export function ChatInput(
           <ChatInputMainToolbar
             {...sharedToolbarHandlers}
             beginDictation={beginDictation}
+            canStartDictation={canStartDictation}
             focusComposer={() => {
               closePopups();
               richEditorRef?.focus();
