@@ -25,6 +25,8 @@ import {
   projectSummaryDiffs,
 } from './util/summary-projection';
 
+const oversizedHistory = Symbol('oversized session history');
+
 async function summarizeRemoteSession(
   diffs: unknown,
   messages: unknown,
@@ -32,13 +34,22 @@ async function summarizeRemoteSession(
   loadDescendantMessages: () => Promise<unknown[]>,
   metadata?: unknown
 ): Promise<SessionDiffSummary> {
-  const diffStats = summarizeSessionDiff(diffs);
+  // Descendant usage cannot complete a missing root. Keep any independent file counts.
+  if (messages === oversizedHistory) {
+    return {
+      ...summarizeSessionEdits(messages, [], diffs),
+      historyLimit: 'session',
+      historyStatsUnavailable: true,
+      tokens: 0,
+      durationMs: 0,
+      activeStartedAt: null,
+    };
+  }
   const historyStatsUnavailable = hasOmittedMessageHistory(messages);
-  const messageEditStats = summarizeSessionMessageEdits(messages);
-  const editStats = hasSessionEdits(diffStats) ? diffStats : messageEditStats;
   const session = summarizeSessionTokenUsage(messages);
   const subagents = emptySessionTokenUsage();
   const messageLists = await loadDescendantMessages();
+  const subagentHistoryLimited = messageLists.includes(oversizedHistory);
   for (let index = 0; index < descendants.length; index += 1) {
     const snapshot = summarizeTokenUsageRecord(asRecord(descendants[index]?.tokens));
     const messageUsage = summarizeSessionTokenUsage(messageLists[index]);
@@ -50,35 +61,38 @@ async function summarizeRemoteSession(
     subagents,
     subagentCount: descendants.length,
   } satisfies SessionTokenBreakdown;
-  const nestedContextBreakdown = estimateNestedContextBreakdown([
-    normalizeContextMessages(messages),
-    ...messageLists.map(normalizeContextMessages),
-  ]);
   const model = summarizeSessionModel(messages);
   const models = summarizeSessionModels([messages, ...messageLists]);
   const result: SessionDiffSummary = {
-    ...editStats,
+    ...summarizeSessionEdits(messages, messageLists, diffs),
     tokens:
       getSessionTokensExcludingCacheReads(tokenBreakdown.session) +
       getSessionTokensExcludingCacheReads(tokenBreakdown.subagents),
     ...summarizeSessionDuration(messages, readSessionPauses(metadata)),
   };
   if (historyStatsUnavailable) result.historyStatsUnavailable = true;
+  if (subagentHistoryLimited) result.historyLimit = 'subagent';
   if (model) result.model = model;
   if (models.length > 0) result.models = models;
-  if (!historyStatsUnavailable) result.tokenBreakdown = tokenBreakdown;
-  if (!historyStatsUnavailable && nestedContextBreakdown.length > 0) {
-    result.nestedContextBreakdown = nestedContextBreakdown;
+  if (!historyStatsUnavailable && !subagentHistoryLimited) {
+    result.tokenBreakdown = tokenBreakdown;
+    const nestedContextBreakdown = estimateNestedContextBreakdown([
+      normalizeContextMessages(messages),
+      ...messageLists.map(normalizeContextMessages),
+    ]);
+    if (nestedContextBreakdown.length > 0) result.nestedContextBreakdown = nestedContextBreakdown;
   }
   return result;
 }
 
-function summarizeSessionDiff(
-  value: unknown
-): Omit<SessionDiffSummary, 'tokens' | 'durationMs' | 'activeStartedAt'> {
-  const record = asRecord(value);
-  const candidates = Array.isArray(value)
-    ? value
+function summarizeSessionEdits(
+  messages: unknown,
+  descendants: readonly unknown[],
+  snapshot?: unknown
+): Pick<SessionDiffSummary, 'files' | 'filesTruncated' | 'additions' | 'deletions'> {
+  const record = asRecord(snapshot);
+  const candidates = Array.isArray(snapshot)
+    ? snapshot
     : record && isDiffRecord(record)
       ? [record]
       : Object.values(record ?? {});
@@ -90,21 +104,22 @@ function summarizeSessionDiff(
   let additions = 0;
   let deletions = 0;
 
-  for (const candidate of candidates) {
+  const hasFile = (file: string) =>
+    isAbsoluteSummaryFile(file)
+      ? absoluteFiles.has(file) ||
+        getSummaryFileSuffixes(file).some((suffix) => relativeFiles.has(suffix))
+      : relativeFiles.has(file) || absoluteFileSuffixes.has(file);
+
+  const addDiff = (candidate: unknown) => {
     const diff = asRecord(candidate);
-    if (!diff || !isDiffRecord(diff)) continue;
-    if (typeof diff.file === 'string' && isGeneratedDependencyPath(diff.file)) continue;
+    if (!diff || !isDiffRecord(diff)) return;
+    if (typeof diff.file === 'string' && isGeneratedDependencyPath(diff.file)) return;
     validDiffs += 1;
     if (typeof diff.file === 'string' && diff.file) {
       const file = normalizeSummaryFile(diff.file);
-      const absolute = isAbsoluteSummaryFile(file);
-      const duplicate = absolute
-        ? absoluteFiles.has(file) ||
-          getSummaryFileSuffixes(file).some((suffix) => relativeFiles.has(suffix))
-        : relativeFiles.has(file) || absoluteFileSuffixes.has(file);
-      if (!duplicate) {
+      if (!hasFile(file)) {
         fileCount += 1;
-        if (absolute) {
+        if (isAbsoluteSummaryFile(file)) {
           absoluteFiles.add(file);
           for (const suffix of getSummaryFileSuffixes(file)) absoluteFileSuffixes.add(suffix);
         } else {
@@ -114,10 +129,28 @@ function summarizeSessionDiff(
     }
     additions += readDiffLineCount(diff.additions, diff.added);
     deletions += readDiffLineCount(diff.deletions, diff.removed);
+  };
+  for (const candidate of candidates) addDiff(candidate);
+
+  // A root snapshot can include subagent changes. Exclude its paths before adding
+  // any history edits so repeated edits to a new path still contribute line counts.
+  const hasSnapshot = validDiffs > 0;
+  const edits: Record<string, unknown>[] = [];
+  let truncated = messages === oversizedHistory;
+  if (!hasSnapshot && collectMessageEdits(messages, edits)) truncated = true;
+  for (const history of descendants) {
+    if (collectMessageEdits(history, edits)) truncated = true;
   }
+  const additional = hasSnapshot
+    ? edits.filter(
+        (edit) => typeof edit.file !== 'string' || !hasFile(normalizeSummaryFile(edit.file))
+      )
+    : edits;
+  for (const edit of additional) addDiff(edit);
 
   return {
     files: fileCount || validDiffs,
+    ...(truncated && !validDiffs && { filesTruncated: true }),
     additions,
     deletions,
   };
@@ -144,12 +177,8 @@ function getSummaryFileSuffixes(path: string): string[] {
   return suffixes;
 }
 
-function summarizeSessionMessageEdits(
-  value: unknown
-): Omit<SessionDiffSummary, 'tokens' | 'durationMs' | 'activeStartedAt'> {
-  if (!Array.isArray(value)) return { files: 0, additions: 0, deletions: 0 };
-
-  const diffs: Record<string, unknown>[] = [];
+function collectMessageEdits(value: unknown, diffs: Record<string, unknown>[]): boolean {
+  if (!Array.isArray(value)) return false;
   let filesTruncated = false;
   for (const entry of value) {
     const message = asRecord(entry);
@@ -172,13 +201,18 @@ function summarizeSessionMessageEdits(
       if (part?.type !== 'tool' || typeof part.tool !== 'string') continue;
 
       const state = asRecord(part.state);
+      if (state?.status !== undefined && state.status !== 'completed') continue;
       const metadata = asRecord(state?.metadata);
       if (Array.isArray(metadata?.files)) {
         for (const item of metadata.files) {
           const diff = asRecord(item);
           const file = diff && readFirstString(diff, ['relativePath', 'file', 'path', 'filePath']);
           if (!diff || !file || isGeneratedDependencyPath(file)) continue;
-          diffs.push({ ...diff, file });
+          diffs.push({
+            file,
+            additions: diff.additions ?? diff.linesAdded ?? diff.added,
+            deletions: diff.deletions ?? diff.linesRemoved ?? diff.removed,
+          });
         }
         continue;
       }
@@ -203,9 +237,7 @@ function summarizeSessionMessageEdits(
       });
     }
   }
-  const summary = summarizeSessionDiff(diffs);
-  if (filesTruncated && summary.files === 0) summary.filesTruncated = true;
-  return summary;
+  return filesTruncated;
 }
 
 function hasOmittedMessageHistory(value: unknown): boolean {
@@ -229,19 +261,6 @@ function projectMessageHistory(value: unknown): unknown {
   });
 }
 
-function omittedMessageHistory() {
-  return [
-    {
-      info: {
-        role: 'user',
-        time: { created: 0 },
-        summary: { diffs: [], diffsOmitted: true, diffsTruncated: true },
-      },
-      parts: [],
-    },
-  ];
-}
-
 function asDiffRecord(value: unknown): Record<string, unknown>[] {
   const record = asRecord(value);
   return record ? [record] : [];
@@ -255,15 +274,8 @@ function readFirstString(source: Record<string, unknown>, keys: readonly string[
   return undefined;
 }
 
-function hasSessionEdits(
-  stats: Omit<SessionDiffSummary, 'tokens' | 'durationMs' | 'activeStartedAt'>
-) {
-  return (
-    stats.filesTruncated === true || stats.files > 0 || stats.additions > 0 || stats.deletions > 0
-  );
-}
-
-const SESSION_FILE_CHANGE_TOOLS = new Set([
+export const SESSION_FILE_CHANGE_TOOLS = new Set([
+  'patch',
   'apply_patch',
   'edit',
   'write',
@@ -313,10 +325,9 @@ function summarizeLocalSession(
   metadata?: unknown
 ): SessionDiffSummary {
   const messages = projectMessageHistory(data.messages);
-  const editStats = summarizeSessionMessageEdits(messages);
   const session = summarizeSessionTokenUsage(messages);
   const subagents = emptySessionTokenUsage();
-  const modelLists: unknown[] = [messages];
+  const messageLists: unknown[] = [];
   const contextSessions = [
     {
       messages,
@@ -331,7 +342,7 @@ function summarizeLocalSession(
     const messageUsage = summarizeSessionTokenUsage(descendantMessages);
     if (messageUsage.cost) snapshot.cost = messageUsage.cost;
     addSessionTokenUsage(subagents, snapshot.total > 0 ? snapshot : messageUsage);
-    modelLists.push(descendantMessages);
+    messageLists.push(descendantMessages);
     contextSessions.push({
       messages: descendantMessages,
       characters: descendant.contextCharacters,
@@ -345,18 +356,20 @@ function summarizeLocalSession(
     subagentCount: data.descendants.length,
   } satisfies SessionTokenBreakdown;
   const result: SessionDiffSummary = {
-    ...editStats,
+    ...summarizeSessionEdits(messages, messageLists),
     tokens:
       getSessionTokensExcludingCacheReads(session) + getSessionTokensExcludingCacheReads(subagents),
-    tokenBreakdown,
+    ...(data.subagentHistoryLimited ? { historyLimit: 'subagent' } : { tokenBreakdown }),
     ...summarizeSessionDuration(messages, readSessionPauses(metadata)),
   };
   const model = summarizeSessionModel(messages);
-  const models = summarizeSessionModels(modelLists);
-  const nestedContextBreakdown = estimateLocalContextBreakdown(contextSessions);
+  const models = summarizeSessionModels([messages, ...messageLists]);
   if (model) result.model = model;
   if (models.length > 0) result.models = models;
-  if (nestedContextBreakdown.length > 0) result.nestedContextBreakdown = nestedContextBreakdown;
+  if (!data.subagentHistoryLimited) {
+    const nestedContextBreakdown = estimateLocalContextBreakdown(contextSessions);
+    if (nestedContextBreakdown.length > 0) result.nestedContextBreakdown = nestedContextBreakdown;
+  }
   return result;
 }
 
@@ -591,5 +604,5 @@ export const sessionSummary = {
   fromLocal: summarizeLocalSession,
   fromRemote: summarizeRemoteSession,
   projectHistory: projectMessageHistory,
-  omittedHistory: omittedMessageHistory,
+  oversizedHistory,
 };

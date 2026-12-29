@@ -483,6 +483,213 @@ describe(
       }
     );
 
+    it('summarizes over 128 MiB of stored tool results without charging the output to the tree', async () => {
+      const path = createV2Database(true);
+      const database = new DatabaseSync(path);
+      addV2Session(database, 'root');
+      addV2Session(database, 'child', 'root');
+      // Reuse a single attachment to exercise the real byte budget without a large test database.
+      database.exec(`
+        ALTER TABLE session_part RENAME TO part_index;
+        CREATE TABLE payload (body TEXT);
+        CREATE VIEW session_part AS
+          SELECT message_id,session_id,ordinal,type,body AS data FROM part_index CROSS JOIN payload;
+        WITH RECURSIVE ordinals(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM ordinals WHERE n < 64)
+        INSERT INTO part_index (message_id,session_id,ordinal,type,time_created,time_updated,data)
+          SELECT id,id,n,'tool',1,2,'' FROM session_v2 CROSS JOIN ordinals;
+        INSERT INTO session_message SELECT id,id,'assistant',1,'{"tokens":{"input":10}}' FROM session_v2;
+      `);
+      database.prepare('INSERT INTO payload VALUES (?)').run(
+        JSON.stringify({
+          type: 'tool',
+          name: 'edit',
+          state: {
+            status: 'completed',
+            input: { filePath: 'one.ts' },
+            metadata: { additions: 2, deletions: 1 },
+            content: [
+              { type: 'text', text: 'saved' },
+              { type: 'file', uri: 'x'.repeat(1024 * 1024) },
+              { type: 'text', text: 'ok' },
+            ],
+          },
+        })
+      );
+      database.close();
+
+      const local = await readLocalSessionSummary('root', path, 2);
+      expect(local?.contextCharacters?.tool).toBe(65 * (16 + 7));
+      expect(local?.descendants[0]?.contextCharacters?.tool).toBe(65 * (16 + 7));
+      // Both sessions edit the same file 65 times.
+      expect(sessionSummary.fromLocal(local!)).toMatchObject({
+        files: 1,
+        additions: 260,
+        deletions: 130,
+        tokens: 20,
+        tokenBreakdown: { subagentCount: 1 },
+      });
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('counts hundreds of stored subagent edits alongside parent writes and nested inline patches', async () => {
+      const path = createV2Database(true);
+      const database = new DatabaseSync(path);
+      addV2Session(database, 'root');
+      addV2Session(database, 'child', 'root', [20, 0, 0, 0, 0]);
+      addV2Session(database, 'nested', 'child');
+      const insert = database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+      insert.run(
+        'parent',
+        'root',
+        'assistant',
+        1,
+        JSON.stringify({
+          content: ['a', 'b', 'c'].map((name) => ({
+            type: 'tool',
+            name: 'write',
+            state: { status: 'completed', input: { path: `/repo/${name}.ts` } },
+          })),
+        })
+      );
+      insert.run('reply', 'child', 'assistant', 1, '{}');
+      const patch = (files: Array<{ file: string; additions: number; deletions: number }>) => ({
+        type: 'tool',
+        name: 'patch',
+        state: {
+          status: 'completed',
+          metadata: { files },
+          input: { patchText: 'omitted patch body' },
+        },
+      });
+      addStoredPart(
+        database,
+        'reply',
+        'child',
+        0,
+        'tool',
+        JSON.stringify(
+          patch(
+            Array.from({ length: 220 }, (_, index) => ({
+              file: `src/${index}.ts`,
+              additions: 3,
+              deletions: 1,
+              patch: 'omitted patch body',
+            }))
+          )
+        )
+      );
+      insert.run(
+        'more',
+        'nested',
+        'assistant',
+        1,
+        JSON.stringify({
+          content: [
+            patch([
+              { file: '/repo/src/0.ts', additions: 5, deletions: 2 },
+              { file: './a.ts', additions: 1, deletions: 0 },
+              { file: 'extra.ts', additions: 2, deletions: 1 },
+              { file: 'node_modules/excluded.ts', additions: 500, deletions: 500 },
+            ]),
+            {
+              type: 'tool',
+              name: 'write',
+              state: { status: 'error', input: { path: 'failed.ts' } },
+            },
+          ],
+        })
+      );
+      database.close();
+
+      const local = await readLocalSessionSummary('root', path, 2);
+      expect(JSON.stringify(local)).not.toContain('omitted patch body');
+      expect(sessionSummary.fromLocal(local!)).toMatchObject({
+        files: 224,
+        additions: 668,
+        deletions: 223,
+        tokens: 20,
+      });
+    });
+
+    it('keeps v1 subagent edits when usage comes from a session snapshot', async () => {
+      const path = createDatabase();
+      const database = new DatabaseSync(path);
+      database.exec(`
+        INSERT INTO session VALUES ('root',NULL,0,0,0,0,0), ('child','root',40,0,0,0,0);
+        INSERT INTO message VALUES ('request','root',1,'{"role":"user"}'),
+          ('reply','child',2,'{"role":"assistant","tokens":{"input":12}}');
+        INSERT INTO part VALUES ('edit','reply','child',
+          '{"type":"tool","tool":"edit","state":{"status":"completed","input":{"filePath":"src/a.ts"},"metadata":{"additions":5,"deletions":2}}}');
+      `);
+      database.close();
+      const local = await readLocalSessionSummary('root', path);
+      expect(sessionSummary.fromLocal(local!)).toMatchObject({
+        files: 1,
+        additions: 5,
+        deletions: 2,
+        tokens: 40,
+      });
+    });
+
+    it('keeps the root, smaller siblings and snapshots when a subagent exceeds the part budget', async () => {
+      const path = createV2Database();
+      const database = new DatabaseSync(path);
+      addV2Session(database, 'root');
+      addV2Session(database, 'child', 'root', [50, 3, 0, 90, 0]);
+      addV2Session(database, 'small', 'root');
+      const insert = database.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)');
+      insert.run(
+        'main',
+        'root',
+        'assistant',
+        1,
+        JSON.stringify({
+          tokens: { input: 20 },
+          time: { created: 10, completed: 110 },
+          content: [{ type: 'tool', name: 'edit', state: { input: { filePath: 'root.ts' } } }],
+        })
+      );
+      insert.run(
+        'large',
+        'child',
+        'assistant',
+        1,
+        JSON.stringify({
+          content: Array.from({ length: 250_000 }, () => ({ type: 'text', text: '' })),
+        })
+      );
+      insert.run(
+        'sibling',
+        'small',
+        'assistant',
+        1,
+        JSON.stringify({
+          tokens: { input: 7 },
+          content: [
+            {
+              type: 'tool',
+              name: 'write',
+              state: { status: 'completed', input: { path: 'small.ts' } },
+            },
+          ],
+        })
+      );
+      database.close();
+
+      const local = await readLocalSessionSummary('root', path, 2);
+      expect(local?.subagentHistoryLimited).toBe(true);
+      const summary = sessionSummary.fromLocal(local!);
+      expect(summary).toMatchObject({
+        historyLimit: 'subagent',
+        files: 2,
+        durationMs: 100,
+        tokens: 80,
+      });
+      expect(summary.tokenBreakdown).toBeUndefined();
+      expect(summary.nestedContextBreakdown).toBeUndefined();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
     it.each(
       [
         { name: 'invalid JSON', data: '{invalid', reason: 'using API:' },
@@ -582,6 +789,19 @@ describe(
         expect.stringContaining('Local session exceeds the part limit'),
         expect.objectContaining({ databasePath })
       );
+
+      // A subsequent API fallback must not cause another local read on every revision.
+      const updated = new DatabaseSync(databasePath);
+      updated.exec(`UPDATE session_message SET data = '{"content":[]}'`);
+      updated.close();
+      await expect(readLocalSessionSummary('root', databasePath, 2)).resolves.toBeNull();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000);
+      try {
+        expect((await readLocalSessionSummary('root', databasePath, 2))?.messages).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it('falls back for an unsupported v2 stored-part schema', async () => {
@@ -641,6 +861,29 @@ describe(
         descendants: [],
         contextCharacters: { system: 0, user: 0, assistant: 0, tool: 0 },
       });
+    });
+
+    it('counts v1 tool output, errors and pending input while retaining only edit metadata', async () => {
+      const path = createDatabase();
+      const database = new DatabaseSync(path);
+      database.exec(`
+        INSERT INTO session VALUES ('root',NULL,0,0,0,0,0);
+        INSERT INTO message VALUES ('reply','root',1,'{"role":"assistant"}');
+      `);
+      const insert = database.prepare("INSERT INTO part VALUES (?, 'reply', 'root', ?)");
+      for (const state of [
+        { status: 'completed', output: 'saved', input: { filePath: 'edit.ts' } },
+        { status: 'pending', raw: 'abc' },
+        { status: 'error', error: 'bad' },
+      ]) {
+        insert.run(state.status, JSON.stringify({ type: 'tool', tool: 'edit', state }));
+      }
+      database.close();
+
+      const local = await readLocalSessionSummary('root', path);
+      expect(local?.contextCharacters?.tool).toBe(16 + 5 + 3 + 3);
+      expect(sessionSummary.fromLocal(local!).files).toBe(1);
+      expect(JSON.stringify(local)).not.toContain('saved');
     });
   }
 );

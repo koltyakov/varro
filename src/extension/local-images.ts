@@ -6,6 +6,7 @@ import { isAbsolute, parse, relative, sep } from 'node:path';
 import { isNetworkOrDevicePath } from '../shared/local-images';
 import type { LocalImageResponse } from '../shared/local-images';
 import type { ContextProvider } from './context-provider';
+import { svgDataUrl } from './svg-images';
 import { ImageThumbnails } from './thumbnails/image-thumbnails';
 import { THUMBNAIL_MAX_INPUT_BYTES } from './thumbnails/protocol';
 import type { ThumbnailFormat } from './thumbnails/protocol';
@@ -32,7 +33,7 @@ function isStrictlyInside(path: string, root: string): boolean {
 }
 
 /**
- * Read canonical raster files from open workspaces or the user's temp folders, never raw paths
+ * Read canonical image files from open workspaces or the user's temp folders, never raw paths
  * from the webview.
  */
 export class LocalImages {
@@ -101,8 +102,12 @@ export class LocalImages {
       }
       const input = bytes.subarray(0, offset);
       const format = imageFormat(input);
-      if (!format) throw new Error('Only raster images are supported');
       signal.throwIfAborted();
+      if (!format) {
+        const url = svgDataUrl(input);
+        if (!url) throw new Error('Local file is not a supported image');
+        return { url, path: target.path, mime: 'image/svg+xml' };
+      }
       const mime = `image/${format}`;
       if (original)
         return {

@@ -4,6 +4,7 @@ import type { SessionDiffSummary, SessionStepFiles } from '../../shared/protocol
 import { normalizeWorkspaceIdentity } from '../../shared/workspace-path';
 import type { LocalSessionSummaryData } from '../local-session-summary';
 import { sessionSummary } from '../session-summary';
+import { SessionSummaryCooldowns } from '../session-summary-cooldowns';
 import { addOwnSteps } from '../session-own-steps';
 import {
   combineSessionStepFiles,
@@ -64,6 +65,7 @@ export class SessionDetails {
   >();
 
   private sessionSummaryRequests = new Map<string, SessionSummaryCacheEntry>();
+  private readonly limitedHistories = new SessionSummaryCooldowns();
 
   private activeSessionSummaryDescendantRequests = 0;
 
@@ -290,7 +292,20 @@ export class SessionDetails {
     );
   }
 
-  private async readSessionDiffSummary(sessionID: string): Promise<SessionDiffSummary> {
+  private historyKey(sessionID: string, kind: 'session' | 'subagent') {
+    const directory = this.scope.directory.getStore();
+    return JSON.stringify([
+      this.callbacks.server.apiVersion,
+      directory && (normalizeWorkspaceIdentity(directory) ?? directory),
+      kind,
+      sessionID,
+    ]);
+  }
+
+  private async readSessionDiffSummary(
+    sessionID: string,
+    key: string
+  ): Promise<SessionDiffSummary> {
     let local: LocalSessionSummaryData | null | undefined;
     try {
       local = await this.callbacks.readLocalSessionSummary?.(sessionID);
@@ -302,12 +317,14 @@ export class SessionDetails {
     }
     if (local?.messages.length) {
       logger.info(`Session summary source for ${sessionID}: local database`);
-      return sessionSummary.fromLocal(local, local.metadata);
+      const summary = sessionSummary.fromLocal(local, local.metadata);
+      if (local.subagentHistoryLimited) this.limitedHistories.remember(key, summary);
+      return summary;
     }
 
     const encodedSessionID = encodeURIComponent(sessionID);
     logger.info(`Session summary source for ${sessionID}: API fallback`);
-    const [diffs, messages, sessions, session] = await Promise.all([
+    const [diffs, messages] = await Promise.all([
       this.scope.request('GET', `/session/${encodedSessionID}/diff`).catch((error: unknown) => {
         // Snapshot objects can disappear while the session's messages remain readable.
         logger.warn(
@@ -315,32 +332,43 @@ export class SessionDetails {
         );
         return [];
       }),
-      this.requestSessionMessagesForSummary(`/session/${encodedSessionID}/message`),
-      this.readSessionListForSummary(),
-      this.callbacks.server.apiVersion === 2
-        ? this.scope.request('GET', `/session/${encodedSessionID}`)
-        : undefined,
+      this.requestSessionMessagesForSummary(sessionID, 'session'),
     ]);
+    // Neither the descendant tree nor pause metadata can fill in a missing root.
+    const [sessions, session] =
+      messages === sessionSummary.oversizedHistory
+        ? []
+        : await Promise.all([
+            this.readSessionListForSummary(),
+            this.callbacks.server.apiVersion === 2
+              ? this.scope.request('GET', `/session/${encodedSessionID}`)
+              : undefined,
+          ]);
     const descendants = collectDescendantSessions(sessions, sessionID);
-    return sessionSummary.fromRemote(
+    const summary = await sessionSummary.fromRemote(
       diffs,
       messages,
       descendants,
       () =>
         mapWithConcurrency(descendants, SESSION_SUMMARY_DESCENDANT_CONCURRENCY, (descendant) =>
           this.withSessionSummaryDescendantSlot(() =>
-            this.scope.request('GET', `/session/${encodeURIComponent(descendant.id)}/message`)
+            this.requestSessionMessagesForSummary(descendant.id, 'subagent')
           )
         ),
       asRecord(session)?.metadata
     );
+    if (summary.historyLimit === 'session') this.limitedHistories.remember(key, summary);
+    return summary;
   }
 
   readCachedSessionDiffSummary(
     sessionID: string,
     revisionCacheKey: string | null
   ): Promise<SessionDiffSummary> {
-    const cacheKey = revisionCacheKey ?? sessionID;
+    const key = this.historyKey(sessionID, 'session');
+    const limited = this.limitedHistories.get(key);
+    if (limited?.summary) return Promise.resolve(limited.summary);
+    const cacheKey = revisionCacheKey ?? key;
     const now = Date.now();
     const cached = this.sessionSummaryRequests.get(cacheKey);
     if (cached && (cached.pending || cached.expiresAt > now)) {
@@ -350,7 +378,7 @@ export class SessionDetails {
     }
     if (cached) this.sessionSummaryRequests.delete(cacheKey);
 
-    const request = this.readSessionDiffSummary(sessionID);
+    const request = this.readSessionDiffSummary(sessionID, key);
     const entry = {
       pending: true,
       expiresAt: now + SESSION_SUMMARY_CACHE_TTL_MS,
@@ -378,19 +406,27 @@ export class SessionDetails {
     return request;
   }
 
-  private async requestSessionMessagesForSummary(path: string) {
+  private async requestSessionMessagesForSummary(sessionID: string, kind: 'session' | 'subagent') {
+    const childKey = kind === 'subagent' ? this.historyKey(sessionID, kind) : undefined;
+    if (childKey && this.limitedHistories.get(childKey)) return sessionSummary.oversizedHistory;
+    const path = `/session/${encodeURIComponent(sessionID)}/message`;
     try {
       return sessionSummary.projectHistory(
         await this.scope.request('GET', path, undefined, {
-          maxResponseBytes: SESSION_MESSAGE_FALLBACK_MAX_BYTES,
+          maxResponseBytes:
+            kind === 'session'
+              ? SESSION_MESSAGE_FALLBACK_MAX_BYTES
+              : SESSION_MESSAGE_RESPONSE_MAX_BYTES,
           maxProjectedResponseBytes: SESSION_MESSAGE_RESPONSE_MAX_BYTES,
           stripSummaryDiffs: true,
+          stripToolAttachments: true,
         })
       );
     } catch (err) {
       if (!(err instanceof OpenCodeResponseTooLargeError)) throw err;
       logger.warn(`Skipping oversized message history while summarizing ${path}`);
-      return sessionSummary.omittedHistory();
+      if (childKey) this.limitedHistories.remember(childKey);
+      return sessionSummary.oversizedHistory;
     }
   }
 

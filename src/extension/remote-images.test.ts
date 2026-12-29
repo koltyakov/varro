@@ -28,6 +28,7 @@ function setup() {
   const thumbnails = {
     peek: vi.fn<() => string | undefined>(() => undefined),
     getInput: vi.fn(async () => thumbnail),
+    remember: vi.fn(),
     dispose: vi.fn(),
   };
   const images = new RemoteImages({ resolve, download, thumbnails });
@@ -204,6 +205,33 @@ describe('RemoteImages', () => {
     await expect(images.load('https://images.test/4.png', signal())).rejects.toThrow('disposed');
   });
 
+  it('returns and caches SVG without the raster codec', async () => {
+    const { resolve, thumbnails } = setup();
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const download = vi.fn(async () => ({ bytes: Uint8Array.from(svg), format: 'svg' as const }));
+    const images = new RemoteImages({ resolve, download, thumbnails });
+    const url = `data:image/svg+xml;base64,${svg.toString('base64')}`;
+    expect(await images.load('https://images.test/a.svg', signal())).toEqual({
+      url,
+      hostname: 'images.test',
+    });
+    expect(thumbnails.getInput).not.toHaveBeenCalled();
+    expect(thumbnails.remember).toHaveBeenCalledExactlyOnceWith(expect.any(String), url);
+    images.dispose();
+  });
+
+  it('rejects a response that only claims to be SVG', async () => {
+    const { resolve, thumbnails } = setup();
+    const download = vi.fn(async () => ({
+      bytes: Uint8Array.from(Buffer.from('<html></html>')),
+      format: 'svg' as const,
+    }));
+    const images = new RemoteImages({ resolve, download, thumbnails });
+    await expect(images.load('https://images.test/a.svg', signal())).rejects.toThrow('SVG');
+    expect(thumbnails.remember).not.toHaveBeenCalled();
+    images.dispose();
+  });
+
   it('rejects failed image decoding', async () => {
     const { resolve, download, thumbnails } = setup();
     const images = new RemoteImages({
@@ -262,14 +290,25 @@ describe('HTTPS download boundary', () => {
     expect(options.rejectUnauthorized).toBe(true);
     expect(options.family).toBe(4);
     expect(options.headers).toEqual({
-      Accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif',
+      Accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/svg+xml',
     });
     const callback = vi.fn();
     options.lookup?.('images.test', {}, callback);
     expect(callback).toHaveBeenCalledWith(null, '8.8.8.8', 4);
   });
 
-  it.each(['image/svg+xml', 'text/html', 'application/octet-stream'])(
+  it('admits SVG with content-type parameters', async () => {
+    mockResponse(200, { 'content-type': 'image/svg+xml; charset=utf-8' }, [Buffer.from('<svg')]);
+    await expect(
+      downloadRemoteImage(
+        new URL('https://images.test/a.svg'),
+        { address: '8.8.8.8', family: 4 },
+        signal()
+      )
+    ).resolves.toMatchObject({ format: 'svg' });
+  });
+
+  it.each(['image/tiff', 'text/html', 'application/octet-stream'])(
     'rejects %s before reading its body',
     async (type) => {
       const response = mockResponse(200, { 'content-type': type }, []);
@@ -279,7 +318,7 @@ describe('HTTPS download boundary', () => {
           { address: '8.8.8.8', family: 4 },
           signal()
         )
-      ).rejects.toThrow('raster');
+      ).rejects.toThrow('supported image type');
       expect(response.destroyed).toBe(true);
     }
   );

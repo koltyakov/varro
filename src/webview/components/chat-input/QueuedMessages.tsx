@@ -12,7 +12,7 @@ import {
   arrowUpIcon,
   attachmentIcon,
   editPencilIcon,
-  hourglassIcon,
+  fastArrowUpIcon,
   mediaImageIcon,
   pauseIcon,
   playIcon,
@@ -121,7 +121,7 @@ export function PendingSteers(props: {
                     when={item.originSessionID}
                     fallback={
                       <span class="chat-steer-icon" aria-hidden="true">
-                        <UiIcon source={hourglassIcon} width={12} height={12} />
+                        <UiIcon source={fastArrowUpIcon} width={14} height={14} />
                       </span>
                     }
                   >

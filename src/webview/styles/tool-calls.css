@@ -2839,6 +2839,11 @@ kbd {
   -webkit-user-drag: none;
 }
 
+/* Vector icons scale cleanly, so never preview them smaller than their inline frame. */
+.chat-image-preview-img[src^='data:image/svg+xml;base64,'] {
+  min-width: min(384px, 100%);
+}
+
 .chat-image-preview-nav-group {
   display: contents;
 }

@@ -8,6 +8,8 @@ import { asRecord } from '../shared/type-utils';
 import type { OpenCodeApiVersion } from './opencode-connection';
 import type { OpenCodeV2SessionState } from './opencode/v2/session-state';
 import { logger } from './logger';
+import { SESSION_FILE_CHANGE_TOOLS } from './session-summary';
+import { SessionSummaryCooldowns } from './session-summary-cooldowns';
 
 const LOCAL_SESSION_SUMMARY_TIMEOUT_MS = 2_000;
 const LOCAL_SESSION_SUMMARY_MAX_SESSIONS = 10_000;
@@ -15,10 +17,14 @@ const LOCAL_SESSION_SUMMARY_MAX_MESSAGES = 100_000;
 const LOCAL_SESSION_SUMMARY_MAX_PARTS = 250_000;
 const LOCAL_SESSION_SUMMARY_MAX_ROW_BYTES = 64 * 1024 * 1024;
 const LOCAL_SESSION_SUMMARY_MAX_DATA_BYTES = 128 * 1024 * 1024;
+// The API can succeed after a local size failure. Skip only the failed database
+// read while allowing those successful API summaries to continue refreshing.
+const localLimits = new SessionSummaryCooldowns();
 
 export type LocalSessionSummaryData = {
   messages: unknown[];
   metadata?: unknown;
+  subagentHistoryLimited?: boolean;
   contextCharacters?: ContextCharacterCounts;
   contextInputTokens?: number;
   descendants: Array<{
@@ -36,6 +42,8 @@ export async function readLocalSessionSummary(
   apiVersion: OpenCodeApiVersion = 1,
   annotations?: OpenCodeV2SessionState
 ): Promise<LocalSessionSummaryData | null> {
+  const key = JSON.stringify([databasePath, apiVersion, sessionID]);
+  if (localLimits.get(key)) return null;
   const fallback = (reason: string) =>
     logger.warn(`Local session summary unavailable for ${sessionID}; using API: ${reason}`, {
       databasePath,
@@ -54,6 +62,7 @@ export async function readLocalSessionSummary(
         databasePath,
         sessionID,
         apiVersion,
+        fileChangeTools: SESSION_FILE_CHANGE_TOOLS,
         maxSessions: LOCAL_SESSION_SUMMARY_MAX_SESSIONS,
         maxMessages: LOCAL_SESSION_SUMMARY_MAX_MESSAGES,
         maxParts: LOCAL_SESSION_SUMMARY_MAX_PARTS,
@@ -79,7 +88,9 @@ export async function readLocalSessionSummary(
 
     worker.once('message', (value: unknown) => {
       const summary = normalizeLocalSessionSummary(value);
-      const reason = asRecord(value)?.fallbackReason;
+      const record = asRecord(value);
+      const reason = record?.fallbackReason;
+      if (!settled && record?.sizeLimited === true) localLimits.remember(key);
       finish(
         summary,
         summary
@@ -129,6 +140,7 @@ function normalizeLocalSessionSummary(value: unknown): LocalSessionSummaryData |
     messages: record.messages,
     descendants,
   };
+  if (record.subagentHistoryLimited === true) result.subagentHistoryLimited = true;
   if (record.metadata !== undefined) result.metadata = record.metadata;
   const characters = normalizeContextCharacterCounts(record.contextCharacters);
   const inputTokens = normalizeNonnegativeNumber(record.contextInputTokens);
@@ -184,9 +196,11 @@ const hasSchema = (database) =>
     return required.every((column) => columns.has(column));
   });
 
+class SummaryLimitError extends Error {}
 const parseData = (row) => {
-  if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > workerData.maxRowBytes) {
-    throw new Error('Local session row exceeds the size limit');
+  if (typeof row.data !== 'string') throw new Error('Local session row contains invalid JSON');
+  if (Buffer.byteLength(row.data) > workerData.maxRowBytes) {
+    throw new SummaryLimitError('Local session row exceeds the size limit');
   }
   const data = JSON.parse(row.data);
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -228,7 +242,7 @@ const FILE_KEYS = ['relativePath', 'file', 'path', 'filePath', 'filepath', 'file
 const projectFile = (value) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = {};
-  for (const key of [...FILE_KEYS, 'additions', 'deletions', 'linesAdded', 'linesRemoved']) {
+  for (const key of [...FILE_KEYS, 'additions', 'deletions', 'linesAdded', 'linesRemoved', 'added', 'removed']) {
     if (value[key] !== undefined) result[key] = value[key];
   }
   return result;
@@ -242,19 +256,25 @@ const projectFileSource = (value) => {
   if (Array.isArray(value.files)) result.files = value.files.map(projectFile);
   return result;
 };
-const projectPart = (value) => {
+const projectPart = (value, root) => {
   if (value.type === 'patch') return { type: 'patch', files: value.files };
   if (value.type !== 'tool') return null;
+  // Descendant context is already counted. Send only tools that can contribute edits.
+  if (!root && !Array.isArray(value.state?.metadata?.files) &&
+      !(typeof value.tool === 'string' && workerData.fileChangeTools.has(value.tool.trim().toLowerCase().split('.').pop()))) {
+    return null;
+  }
   return {
     type: 'tool',
     tool: value.tool,
     state: {
+      status: value.state?.status,
       input: projectFileSource(value.state?.input),
       metadata: projectFileSource(value.state?.metadata),
     },
   };
 };
-const addPartContext = (target, role, value) => {
+const addPartContext = (target, role, value, outputLength) => {
   if (role === 'user') {
     if (value.type === 'text') target.user += typeof value.text === 'string' ? value.text.length : 0;
     if (value.type === 'file') target.user += value.source?.text?.value?.length || 0;
@@ -270,10 +290,122 @@ const addPartContext = (target, role, value) => {
   const input = value.state.input && typeof value.state.input === 'object' && !Array.isArray(value.state.input)
     ? Object.keys(value.state.input).length * 16
     : 0;
-  if (value.state.status === 'pending') target.tool += input + (value.state.raw?.length || 0);
-  else if (value.state.status === 'completed') target.tool += input + (value.state.output?.length || 0);
-  else if (value.state.status === 'error') target.tool += input + (value.state.error?.length || 0);
-  else target.tool += input;
+  target.tool += input + (outputLength || 0);
+};
+
+// Count text inside SQLite. File attachments, tool output and progress logs must not
+// cross into the worker or consume the budget for edit metadata and usage records.
+const v1PartColumns =
+  "json_remove(data, '$.state.output', '$.state.raw', '$.state.error', '$.state.attachments', '$.state.metadata.output', '$.url') AS data," +
+  " CASE json_extract(data, '$.state.status')" +
+  " WHEN 'completed' THEN length(json_extract(data, '$.state.output'))" +
+  " WHEN 'pending' THEN length(json_extract(data, '$.state.raw'))" +
+  " WHEN 'error' THEN length(json_extract(data, '$.state.error')) END AS outputLength";
+const v2PartColumns = (data, type) =>
+  "CASE WHEN " + type + " = 'tool' THEN json_remove(" + data +
+  ", '$.state.content', '$.state.metadata.output', '$.state.attachments', '$.state.error') ELSE " + data + " END AS data," +
+  " CASE WHEN " + type + " = 'tool' THEN" +
+  " (CASE WHEN json_extract(" + data + ", '$.state.status') = 'error'" +
+  " THEN coalesce(length(json_extract(" + data + ", '$.state.error.message')),0) ELSE 0 END)" +
+  " + coalesce((SELECT sum(CASE WHEN item.type = 'object' AND json_extract(item.value, '$.type') = 'text'" +
+  " AND json_type(item.value, '$.text') = 'text' THEN length(json_extract(item.value, '$.text')) END)" +
+  " FROM json_each(" + data + ", '$.state.content') item),0) END AS outputLength";
+
+// The root gets first use of one bounded read budget. Discard a half-read child
+// but retain its session-level token snapshot and flag the missing history.
+const readTree = (sessions, readHistory, metadataJSON = null) => {
+  const metadata = metadataJSON === null ? undefined : parseData({ data: metadataJSON });
+  const budget = {
+    bytes: workerData.maxDataBytes - (metadataJSON ? Buffer.byteLength(metadataJSON) : 0),
+    messages: workerData.maxMessages,
+    parts: workerData.maxParts,
+    read(row, parts = 0, messages = 0) {
+      this.messages -= messages;
+      this.bytes -= typeof row.data === 'string' ? Buffer.byteLength(row.data) : 0;
+      if (this.messages < 0) throw new SummaryLimitError('Local session exceeds the message limit');
+      if (this.bytes < 0) throw new SummaryLimitError('Local session exceeds the data limit');
+      // An inline array that cannot fit is never expanded. Leave room for smaller siblings.
+      if (parts > this.parts) throw new SummaryLimitError('Local session exceeds the part limit');
+      this.parts -= parts;
+      return parseData(row);
+    },
+  };
+  const root = readHistory(workerData.sessionID, budget);
+  const descendants = [];
+  let subagentHistoryLimited = false;
+  for (const session of sessions) {
+    if (session.id === workerData.sessionID) continue;
+    const tokens = {
+      input: session.tokens_input, output: session.tokens_output, reasoning: session.tokens_reasoning,
+      cache: { read: session.tokens_cache_read, write: session.tokens_cache_write },
+    };
+    let history;
+    if (budget.messages >= 0 && budget.bytes >= 0) {
+      try {
+        history = readHistory(session.id, budget);
+      } catch (error) {
+        if (!(error instanceof SummaryLimitError)) throw error;
+      }
+    }
+    if (!history) subagentHistoryLimited = true;
+    const useSnapshot = workerData.apiVersion === 1 &&
+      tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write > 0;
+    const messages = history?.messages ?? [];
+    descendants.push({
+      id: session.id, tokens, ...history,
+      // A v1 usage snapshot replaces token reads, but contains no file paths.
+      messages: useSnapshot ? messages.filter((message) => message.parts.length || message.info.summary) : messages,
+    });
+  }
+  return { ...root, metadata, descendants, subagentHistoryLimited };
+};
+
+const readV1 = (database) => {
+  if (!hasSchema(database)) return { fallbackReason: 'Unsupported OpenCode v1 database schema' };
+  const sessions = database.prepare(
+    tree +
+      ' SELECT session.id, session.tokens_input, session.tokens_output, session.tokens_reasoning,' +
+      ' session.tokens_cache_read, session.tokens_cache_write' +
+      ' FROM session JOIN tree ON session.id = tree.id LIMIT ?'
+  ).all(workerData.sessionID, workerData.maxSessions + 1);
+  if (!sessions.length) return { fallbackReason: 'Session not found in the local v1 database' };
+  if (sessions.length > workerData.maxSessions) throw new SummaryLimitError('Local session exceeds the session limit');
+  // Joining the recursive tree directly can scan the machine-wide message and part tables.
+  const rows = database.prepare(
+    'SELECT id,data FROM message WHERE session_id = ? ORDER BY time_created,id LIMIT ?'
+  );
+  const parts = database.prepare(
+    'SELECT id,message_id,' + v1PartColumns + ' FROM part WHERE session_id = ? ORDER BY message_id,id LIMIT ?'
+  );
+  return readTree(sessions, (id, budget) => {
+    const messages = new Map();
+    const context = contextCharacters();
+    let inputTokens;
+    for (const row of rows.iterate(id, budget.messages + 1)) {
+      const data = budget.read(row, 0, 1);
+      if (data.role === 'assistant' && Number.isFinite(data.tokens?.input) && data.tokens.input > 0) {
+        inputTokens = data.tokens.input;
+      }
+      if (data.role === 'user' && typeof data.system === 'string' && data.system.trim()) {
+        context.system = data.system.trim().length;
+      }
+      messages.set(row.id, {
+        info: { ...projectInfo(data), id: row.id, sessionID: id },
+        parts: [],
+      });
+    }
+    for (const row of parts.iterate(id, budget.parts + 1)) {
+      const data = budget.read(row, 1);
+      const message = messages.get(row.message_id);
+      if (!message) continue;
+      addPartContext(context, message.info.role, data, row.outputLength);
+      const projected = projectPart(data, id === workerData.sessionID);
+      if (projected) message.parts.push({
+        ...projected, id: row.id, messageID: row.message_id, sessionID: id,
+      });
+    }
+    return { messages: [...messages.values()], contextCharacters: context, contextInputTokens: inputTokens };
+  });
 };
 
 const readV2 = (database) => {
@@ -293,7 +425,7 @@ const readV2 = (database) => {
     ' s.tokens_cache_read,s.tokens_cache_write FROM session_v2 s JOIN tree ON s.id = tree.id LIMIT ?'
   ).all(workerData.sessionID, workerData.maxSessions + 1);
   if (!sessions.length) return { fallbackReason: 'Session not found in the local v2 database' };
-  if (sessions.length > workerData.maxSessions) return { fallbackReason: 'Local session exceeds the session limit' };
+  if (sessions.length > workerData.maxSessions) throw new SummaryLimitError('Local session exceeds the session limit');
   // Forks inherit earlier messages; staged reverts alter visible history. Let the API
   // resolve those boundaries rather than returning a partial or stale local summary.
   if (sessions.some((session) => session.fork_session_id || session.revert)) {
@@ -303,25 +435,26 @@ const readV2 = (database) => {
   const metadataJSON = hasMetadata
     ? database.prepare('SELECT metadata FROM session_v2 WHERE id = ?').get(workerData.sessionID).metadata
     : null;
-  const metadata = metadataJSON === null ? undefined : parseData({ data: metadataJSON });
-  const sessionIDs = sessions.map((session) => session.id);
   const partColumns = new Set(database.prepare('PRAGMA table_info(session_part)').all().map((row) => row.name));
   if (partColumns.size && !['message_id', 'session_id', 'ordinal', 'type', 'data'].every((column) => partColumns.has(column))) {
     return { fallbackReason: 'Unsupported OpenCode v2 stored-part schema' };
   }
-  const messagesBySession = new Map(sessionIDs.map((id) => [id, []]));
-  const contexts = new Map(sessionIDs.map((id) => [id, contextCharacters()]));
-  const inputTokens = new Map();
-  const parents = new Map();
-  let bytes = typeof metadataJSON === 'string' ? Buffer.byteLength(metadataJSON) : 0;
-  let parts = 0;
-  const readData = (row) => {
-    bytes += typeof row.data === 'string' ? Buffer.byteLength(row.data) : 0;
-    if (bytes > workerData.maxDataBytes) throw new Error('Local session exceeds the data limit');
-    return parseData(row);
-  };
-  const addContent = (content, context, projected) => {
-    if (++parts > workerData.maxParts) throw new Error('Local session exceeds the part limit');
+  const storedRows = partColumns.size ? database.prepare(
+    'SELECT message_id,ordinal,type,' + v2PartColumns('p.data', 'p.type') +
+    ' FROM session_part p WHERE session_id = ? ORDER BY message_id,ordinal LIMIT ?'
+  ) : null;
+  const rows = database.prepare(
+    "SELECT id,type,CASE type WHEN 'assistant' THEN json_remove(data, '$.content')" +
+    " WHEN 'shell' THEN json_remove(data, '$.output') ELSE data END AS data," +
+    " CASE WHEN type = 'assistant' THEN json_array_length(data, '$.content') END AS inlineCount," +
+    " CASE WHEN type = 'shell' THEN length(json_extract(data, '$.output.output')) END AS outputLength" +
+    " FROM session_message WHERE session_id = ? ORDER BY seq LIMIT ?"
+  );
+  const inlineRows = database.prepare(
+    "SELECT " + v2PartColumns('part.value', "json_extract(part.value, '$.type')") +
+    " FROM session_message m CROSS JOIN json_each(m.data, '$.content') part WHERE m.id = ? AND m.session_id = ?"
+  );
+  const addContent = (content, outputLength, context, parts, root) => {
     if (content.type === 'text' || content.type === 'reasoning') {
       context.assistant += typeof content.text === 'string' ? content.text.length : 0;
       return;
@@ -329,26 +462,23 @@ const readV2 = (database) => {
     if (content.type !== 'tool') return;
     const state = content.state ?? {};
     const input = state.input && typeof state.input === 'object' ? Object.keys(state.input).length * 16 : 0;
-    context.tool += input;
+    context.tool += input + (outputLength || 0);
     if (state.status === 'streaming') context.tool += typeof state.input === 'string' ? state.input.length : 0;
-    if (state.status === 'error') context.tool += state.error?.message?.length || 0;
-    for (const output of Array.isArray(state.content) ? state.content : []) {
-      if (output.type === 'text' && typeof output.text === 'string') context.tool += output.text.length;
-    }
-    if (projected) projected.push(projectPart({
+    const projected = projectPart({
       type: 'tool', tool: content.name === 'shell' ? 'bash' : content.name === 'subagent' ? 'task' : content.name,
       state,
-    }));
+    }, root);
+    if (projected) parts.push(projected);
   };
-  // Project stored parts immediately, retaining neither text nor tool output in the worker result.
-  const storedByMessage = new Map();
-  if (partColumns.size) {
-    const storedRows = database.prepare(
-      'SELECT message_id,session_id,ordinal,type,data FROM session_part WHERE session_id IN (' +
-      sessionIDs.map(() => '?').join(',') + ') ORDER BY message_id,ordinal LIMIT ?'
-    ).iterate(...sessionIDs, workerData.maxParts + 1);
-    for (const row of storedRows) {
-      const content = readData(row);
+  // The session/message/ordinal index supplies stored parts in order without a temp sort.
+  return readTree(sessions, (id, budget) => {
+    const messages = [];
+    const context = contextCharacters();
+    let inputTokens;
+    let parent;
+    const storedByMessage = new Map();
+    for (const row of storedRows?.iterate(id, budget.parts + 1) ?? []) {
+      const content = budget.read(row, 1);
       if (content.type !== row.type || !['text', 'reasoning', 'tool'].includes(row.type)) {
         throw new Error('Malformed or unsupported OpenCode v2 stored part');
       }
@@ -360,188 +490,69 @@ const readV2 = (database) => {
       }
       let stored = storedByMessage.get(row.message_id);
       if (!stored) {
-        stored = { sessionID: row.session_id, ordinal: -1, parts: [] };
+        stored = { ordinal: -1, parts: [] };
         storedByMessage.set(row.message_id, stored);
       }
-      if (stored.sessionID !== row.session_id || !Number.isSafeInteger(row.ordinal) || row.ordinal < 0 || row.ordinal <= stored.ordinal) {
+      if (!Number.isSafeInteger(row.ordinal) || row.ordinal < 0 || row.ordinal <= stored.ordinal) {
         throw new Error('Malformed OpenCode v2 stored part ownership or ordinal');
       }
       stored.ordinal = row.ordinal;
-      addContent(content, contexts.get(row.session_id), row.session_id === workerData.sessionID ? stored.parts : undefined);
+      addContent(content, row.outputLength, context, stored.parts, id === workerData.sessionID);
     }
-  }
-  const rows = database.prepare(
-    'SELECT id,session_id,type,data FROM session_message WHERE session_id IN (' +
-    sessionIDs.map(() => '?').join(',') + ') ORDER BY session_id,seq LIMIT ?'
-  ).iterate(...sessionIDs, workerData.maxMessages + 1);
-  let count = 0;
-  for (const row of rows) {
-    if (++count > workerData.maxMessages) throw new Error('Local session exceeds the message limit');
-    const data = readData(row);
-    const stored = storedByMessage.get(row.id);
-    if (stored && (row.type !== 'assistant' || stored.sessionID !== row.session_id)) {
-      throw new Error('OpenCode v2 stored part does not belong to its assistant message');
+    for (const row of rows.iterate(id, budget.messages + 1)) {
+      const data = budget.read(row, row.inlineCount || 0, 1);
+      const stored = storedByMessage.get(row.id);
+      if (stored && row.type !== 'assistant') {
+        throw new Error('OpenCode v2 stored part does not belong to its assistant message');
+      }
+      storedByMessage.delete(row.id);
+      const user = row.type === 'user' || row.type === 'synthetic' || row.type === 'compaction';
+      const assistant = row.type === 'assistant' || row.type === 'shell' || row.type === 'skill' ||
+        (row.type === 'idle' && data.outcome === 'failed');
+      if (!user && !assistant) continue;
+      if (row.type === 'user') parent = row.id;
+      const info = {
+        ...projectInfo(data), id: row.id, sessionID: id,
+        role: user ? 'user' : 'assistant', parentID: assistant ? parent : undefined,
+        providerID: data.model?.providerID, modelID: data.model?.id, variant: data.model?.variant,
+      };
+      if (row.type === 'skill' || row.type === 'idle') {
+        info.time = { created: data.time?.created, completed: data.time?.created };
+      }
+      if (row.type === 'skill') context.tool += 16 + (typeof data.text === 'string' ? data.text.length : 0);
+      if (row.type === 'shell') context.tool += 16 + (row.outputLength || 0);
+      if (user && typeof data.text === 'string') context.user += data.text.length;
+      if (row.type === 'assistant' && Number.isFinite(data.tokens?.input) && data.tokens.input > 0) {
+        inputTokens = data.tokens.input;
+      }
+      // Older writers can leave inline content after the separately stored parts.
+      const message = { info, parts: stored?.parts ?? [] };
+      if (row.inlineCount) {
+        for (const part of inlineRows.iterate(row.id, id)) {
+          addContent(budget.read(part), part.outputLength, context, message.parts, id === workerData.sessionID);
+        }
+      }
+      messages.push(message);
     }
-    storedByMessage.delete(row.id);
-    const context = contexts.get(row.session_id);
-    const user = row.type === 'user' || row.type === 'synthetic' || row.type === 'compaction';
-    const assistant = row.type === 'assistant' || row.type === 'shell' || row.type === 'skill' ||
-      (row.type === 'idle' && data.outcome === 'failed');
-    if (!user && !assistant) continue;
-    if (row.type === 'user') parents.set(row.session_id, row.id);
-    const info = {
-      ...projectInfo(data), id: row.id, sessionID: row.session_id,
-      role: user ? 'user' : 'assistant', parentID: assistant ? parents.get(row.session_id) : undefined,
-      providerID: data.model?.providerID, modelID: data.model?.id, variant: data.model?.variant,
-    };
-    if (row.type === 'skill' || row.type === 'idle') {
-      info.time = { created: data.time?.created, completed: data.time?.created };
+    if (storedByMessage.size) {
+      throw new Error('OpenCode v2 stored part has no assistant message or does not belong to its session');
     }
-    if (row.type === 'skill') context.tool += 16 + (typeof data.text === 'string' ? data.text.length : 0);
-    if (row.type === 'shell') context.tool += 16 + (typeof data.output?.output === 'string' ? data.output.output.length : 0);
-    if (user && typeof data.text === 'string') context.user += data.text.length;
-    if (row.type === 'assistant' && Number.isFinite(data.tokens?.input) && data.tokens.input > 0) {
-      inputTokens.set(row.session_id, data.tokens.input);
-    }
-    // Match OpenCode hydration: stored parts precede any inline content from older writers.
-    const message = { info, parts: stored?.parts ?? [] };
-    for (const content of row.type === 'assistant' && Array.isArray(data.content) ? data.content : []) {
-      addContent(content, context, row.session_id === workerData.sessionID ? message.parts : undefined);
-    }
-    messagesBySession.get(row.session_id).push(message);
-  }
-  if (storedByMessage.size) throw new Error('OpenCode v2 stored part has no assistant message');
-  return {
-    messages: messagesBySession.get(workerData.sessionID),
-    metadata,
-    contextCharacters: contexts.get(workerData.sessionID),
-    contextInputTokens: inputTokens.get(workerData.sessionID),
-    descendants: sessions.filter((session) => session.id !== workerData.sessionID).map((session) => ({
-      id: session.id,
-      tokens: {
-        input: session.tokens_input, output: session.tokens_output, reasoning: session.tokens_reasoning,
-        cache: { read: session.tokens_cache_read, write: session.tokens_cache_write },
-      },
-      messages: messagesBySession.get(session.id),
-      contextCharacters: contexts.get(session.id),
-      contextInputTokens: inputTokens.get(session.id),
-    })),
-  };
+    return { messages, contextCharacters: context, contextInputTokens: inputTokens };
+  }, metadataJSON);
 };
 
 try {
   const database = new DatabaseSync(workerData.databasePath, { readOnly: true });
   try {
     database.exec('BEGIN');
-    if (workerData.apiVersion === 2) {
-      parentPort.postMessage(readV2(database));
-    } else if (!hasSchema(database)) {
-      parentPort.postMessage({ fallbackReason: 'Unsupported OpenCode v1 database schema' });
-    } else {
-      const sessions = database.prepare(
-        tree +
-          ' SELECT session.id, session.parent_id,' +
-          ' session.tokens_input, session.tokens_output, session.tokens_reasoning,' +
-          ' session.tokens_cache_read, session.tokens_cache_write' +
-          ' FROM session JOIN tree ON session.id = tree.id LIMIT ?'
-      ).all(workerData.sessionID, workerData.maxSessions + 1);
-      if (sessions.length === 0 || sessions.length > workerData.maxSessions) {
-        parentPort.postMessage({ fallbackReason: sessions.length === 0
-          ? 'Session not found in the local v1 database'
-          : 'Local session exceeds the session limit' });
-      } else {
-        // CTE joins make SQLite scan the machine-wide message and part tables despite their session indexes.
-        const sessionIDs = sessions.map((session) => session.id);
-        const placeholders = sessionIDs.map(() => '?').join(',');
-        const messageRows = database.prepare(
-          'SELECT message.id, message.session_id, message.time_created, message.data' +
-            ' FROM message WHERE message.session_id IN (' + placeholders + ')' +
-            ' ORDER BY message.time_created, message.id LIMIT ?'
-        ).iterate(...sessionIDs, workerData.maxMessages + 1);
-        const messageRoles = new Map();
-        const messagesByID = new Map();
-        const contextBySession = new Map(sessions.map((session) => [session.id, contextCharacters()]));
-        const contextInputBySession = new Map();
-        const messagesBySession = new Map();
-        let dataBytes = 0;
-        let messageCount = 0;
-        for (const row of messageRows) {
-          messageCount += 1;
-          if (messageCount > workerData.maxMessages) throw new Error('Local session exceeds the message limit');
-          dataBytes += typeof row.data === 'string' ? Buffer.byteLength(row.data) : 0;
-          if (dataBytes > workerData.maxDataBytes) throw new Error('Local session exceeds the data limit');
-          const data = parseData(row);
-          messageRoles.set(row.id, data.role);
-          if (data.role === 'assistant' && Number.isFinite(data.tokens?.input) && data.tokens.input > 0) {
-            contextInputBySession.set(row.session_id, data.tokens.input);
-          }
-          const context = contextBySession.get(row.session_id);
-          if (context && data.role === 'user' && typeof data.system === 'string' && data.system.trim()) {
-            context.system = data.system.trim().length;
-          }
-          const message = {
-            info: { ...projectInfo(data), id: row.id, sessionID: row.session_id },
-            parts: [],
-          };
-          messagesByID.set(row.id, message);
-          const list = messagesBySession.get(row.session_id);
-          if (list) list.push(message);
-          else messagesBySession.set(row.session_id, [message]);
-        }
-        const partRows = database.prepare(
-          'SELECT part.id, part.message_id, part.session_id, part.data' +
-            ' FROM part WHERE part.session_id IN (' + placeholders + ')' +
-            ' ORDER BY part.message_id, part.id LIMIT ?'
-        ).iterate(...sessionIDs, workerData.maxParts + 1);
-        let partCount = 0;
-        for (const row of partRows) {
-          partCount += 1;
-          if (partCount > workerData.maxParts) throw new Error('Local session exceeds the part limit');
-          dataBytes += typeof row.data === 'string' ? Buffer.byteLength(row.data) : 0;
-          if (dataBytes > workerData.maxDataBytes) throw new Error('Local session exceeds the data limit');
-          const data = parseData(row);
-          addPartContext(contextBySession.get(row.session_id), messageRoles.get(row.message_id), data);
-          const projected = projectPart(data);
-          const message = messagesByID.get(row.message_id);
-          if (!projected || !message || row.session_id !== workerData.sessionID) continue;
-          message.parts.push({
-            ...projected,
-            id: row.id,
-            messageID: row.message_id,
-            sessionID: row.session_id,
-          });
-        }
-        const descendants = sessions
-          .filter((session) => session.id !== workerData.sessionID)
-          .map((session) => {
-            const tokens = {
-              input: session.tokens_input,
-              output: session.tokens_output,
-              reasoning: session.tokens_reasoning,
-              cache: { read: session.tokens_cache_read, write: session.tokens_cache_write },
-            };
-            const hasTokenSnapshot =
-              tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write > 0;
-            return {
-              id: session.id,
-              tokens,
-              messages: hasTokenSnapshot ? [] : (messagesBySession.get(session.id) || []),
-              contextCharacters: contextBySession.get(session.id),
-              contextInputTokens: contextInputBySession.get(session.id),
-            };
-          });
-        parentPort.postMessage({
-          messages: messagesBySession.get(workerData.sessionID) || [],
-          contextCharacters: contextBySession.get(workerData.sessionID),
-          contextInputTokens: contextInputBySession.get(workerData.sessionID),
-          descendants,
-        });
-      }
-    }
+    parentPort.postMessage(workerData.apiVersion === 2 ? readV2(database) : readV1(database));
   } finally {
     database.close();
   }
 } catch (error) {
-  parentPort.postMessage({ fallbackReason: error instanceof Error ? error.message : String(error) });
+  parentPort.postMessage({
+    fallbackReason: error instanceof Error ? error.message : String(error),
+    sizeLimited: error instanceof SummaryLimitError,
+  });
 }
 `;

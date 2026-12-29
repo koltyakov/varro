@@ -1259,7 +1259,7 @@ Editable user messages expose an edit action. Sending the replacement removes th
 
 Remote images in responses default to `ask`, with **Load image** and **Load all** controls. Load all applies to the current response. Set `varro.chat.remoteImages` to `on` in user settings to load nearby images automatically, or `off` to show only alt text. Workspace settings cannot enable automatic loading.
 
-Downloads accept bounded public HTTPS raster images and send no cookies or authorization headers, but disclose the requested URL and extension host's IP to the image server.
+Downloads accept bounded public HTTPS PNG, JPEG, WebP, GIF, AVIF and SVG images and send no cookies or authorization headers, but disclose the requested URL and extension host's IP to the image server. SVG files can be up to 256 KB. They display as images, so scripts and linked resources inside them never run or load.
 
 ### Shell Edits In Claude Agent Chats
 

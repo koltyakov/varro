@@ -113,7 +113,8 @@ export class ImageThumbnails {
     }
   }
 
-  private remember(key: string, url: string) {
+  /** Cache a bounded preview, including one that needs no conversion. */
+  remember(key: string, url: string) {
     this.remove(key);
     this.cache.set(key, { url, expires: Date.now() + CACHE_TTL_MS });
     this.bytes += url.length * 2;

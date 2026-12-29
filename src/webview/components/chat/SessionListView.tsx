@@ -2924,6 +2924,7 @@ export function SessionListView(props: {
               isSummaryLoading={
                 diffSummary()?.status === 'loading' && diffSummary()?.stats === null
               }
+              summaryFailed={diffSummary()?.status === 'error'}
               tokens={
                 diffSummary()?.stats?.historyStatsUnavailable
                   ? null
@@ -4056,6 +4057,7 @@ function SessionListItem(props: {
   summaryUpdated: number;
   diffSummary: SessionDiffSummary | null;
   isSummaryLoading: boolean;
+  summaryFailed: boolean;
   tokens: number | null;
   durationMs: number | null;
   activeStartedAt: number | null;
@@ -4142,7 +4144,13 @@ function SessionListItem(props: {
     }
     return { files: unique.size, iterations: run.iterations.length };
   };
-  const summaryStats = () => props.diffSummary ?? getSessionSummaryStats(props.session);
+  const summaryStats = () => {
+    const summary = props.diffSummary;
+    if (summary?.historyLimit === 'session' && summary.filesTruncated) {
+      return getSessionSummaryStats(props.session, summary);
+    }
+    return summary ?? getSessionSummaryStats(props.session);
+  };
   const sessionCost = () => {
     const summary = props.diffSummary;
     if (summary?.historyStatsUnavailable) return '';
@@ -4573,18 +4581,36 @@ function SessionListItem(props: {
                     />
                   }
                 >
-                  <Show when={summaryStats()}>
+                  <Show
+                    when={summaryStats()}
+                    fallback={props.summaryFailed ? 'Statistics unavailable' : null}
+                  >
                     {(summary) => (
-                      <Show when={!summary().filesTruncated} fallback={<>Large change set</>}>
+                      <Show
+                        when={!summary().filesTruncated}
+                        fallback={
+                          props.diffSummary?.historyLimit === 'session'
+                            ? 'Session too large to summarize'
+                            : 'Large change set'
+                        }
+                      >
+                        <Show when={props.diffSummary?.historyLimit === 'subagent'}>
+                          <span title="Some subagent histories were too large to include in file and token totals">
+                            Partial
+                          </span>
+                          {' · '}
+                        </Show>
                         {summary().files} file
                         {summary().files !== 1 ? 's' : ''}
-                        {' · '}
-                        <span class="diff-lines-added">
-                          +{formatEditCount(summary().additions)}
-                        </span>{' '}
-                        <span class="diff-lines-removed">
-                          -{formatEditCount(summary().deletions)}
-                        </span>
+                        <Show when={summary().additions > 0 || summary().deletions > 0}>
+                          {' · '}
+                          <span class="diff-lines-added">
+                            +{formatEditCount(summary().additions)}
+                          </span>{' '}
+                          <span class="diff-lines-removed">
+                            -{formatEditCount(summary().deletions)}
+                          </span>
+                        </Show>
                       </Show>
                     )}
                   </Show>

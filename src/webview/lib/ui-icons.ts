@@ -35,6 +35,7 @@ import editPencilIcon from 'iconoir/icons/edit-pencil.svg';
 import emptyPageIcon from 'iconoir/icons/empty-page.svg';
 import expandIcon from 'iconoir/icons/expand.svg';
 import eyeIcon from 'iconoir/icons/eye.svg';
+import fastArrowUpIcon from 'iconoir/icons/fast-arrow-up.svg';
 import fingerprintCircleIcon from 'iconoir/icons/fingerprint-circle.svg';
 import flashIcon from 'iconoir/icons/flash.svg';
 import flashSolidIcon from 'iconoir/icons/flash-solid.svg';
@@ -148,6 +149,7 @@ export {
   emptyPageIcon,
   expandIcon,
   eyeIcon,
+  fastArrowUpIcon,
   folderIcon,
   folderPlusIcon,
   folderSettingsIcon,

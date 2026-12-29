@@ -5,6 +5,7 @@ import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import { parseRemoteImageUrl } from '../shared/remote-images';
 import type { RemoteImageResponse } from '../shared/remote-images';
+import { svgDataUrl } from './svg-images';
 import { ImageThumbnails } from './thumbnails/image-thumbnails';
 import type { ThumbnailFormat } from './thumbnails/protocol';
 
@@ -13,14 +14,16 @@ const MAX_REDIRECTS = 3;
 const MAX_DOWNLOADS = 2;
 const DOWNLOAD_TIMEOUT_MS = 15_000;
 
+type RemoteImageFormat = ThumbnailFormat | 'svg';
+
 type DownloadResult =
   | { redirect: string }
-  | { bytes: Uint8Array<ArrayBuffer>; format: ThumbnailFormat };
+  | { bytes: Uint8Array<ArrayBuffer>; format: RemoteImageFormat };
 
 type RemoteImageDependencies = {
   resolve: (hostname: string) => Promise<LookupAddress[]>;
   download: (url: URL, address: LookupAddress, signal: AbortSignal) => Promise<DownloadResult>;
-  thumbnails: Pick<ImageThumbnails, 'peek' | 'getInput' | 'dispose'>;
+  thumbnails: Pick<ImageThumbnails, 'peek' | 'getInput' | 'remember' | 'dispose'>;
 };
 
 /** Conservative public-unicast check, including IPv4-mapped and transition IPv6 exclusions. */
@@ -54,7 +57,7 @@ export function isPublicImageAddress(address: string): boolean {
   );
 }
 
-function rasterFormat(contentType: string | undefined): ThumbnailFormat | null {
+function imageFormat(contentType: string | undefined): RemoteImageFormat | null {
   switch (contentType?.split(';')[0]?.trim().toLowerCase()) {
     case 'image/png':
       return 'png';
@@ -66,6 +69,8 @@ function rasterFormat(contentType: string | undefined): ThumbnailFormat | null {
       return 'gif';
     case 'image/avif':
       return 'avif';
+    case 'image/svg+xml':
+      return 'svg';
     default:
       return null;
   }
@@ -88,7 +93,9 @@ export function downloadRemoteImage(
         rejectUnauthorized: true,
         family: address.family,
         lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
-        headers: { Accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif' },
+        headers: {
+          Accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/svg+xml',
+        },
       },
       (response) => {
         response.on('error', reject);
@@ -100,14 +107,14 @@ export function downloadRemoteImage(
           else resolve({ redirect });
           return;
         }
-        const format = rasterFormat(response.headers['content-type']);
+        const format = imageFormat(response.headers['content-type']);
         if (status !== 200 || !format) {
           response.destroy();
           reject(
             new Error(
               status !== 200
                 ? `Image server returned HTTP ${status}`
-                : 'Only raster images are supported'
+                : 'The server did not return a supported image type'
             )
           );
           return;
@@ -252,6 +259,12 @@ export class RemoteImages {
         if (!destination) throw new Error('Image redirect is not an allowed HTTPS URL');
         url = destination;
         continue;
+      }
+      if (result.format === 'svg') {
+        const image = svgDataUrl(result.bytes);
+        if (!image) throw new Error('SVG is invalid or larger than 256 KB');
+        this.dependencies.thumbnails.remember(key, image);
+        return { url: image, hostname: url.hostname };
       }
       const thumbnail = await this.dependencies.thumbnails.getInput(
         key,

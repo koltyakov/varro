@@ -81,7 +81,10 @@ export function RemoteMarkdownImage(props: {
       const result = await remoteImageRequests.load(source.href, current.signal, automatic);
       // Mode changes and disposal cancel this controller before a late result can paint.
       if (current.signal.aborted) return;
-      if (!/^data:image\/(webp|avif);base64,/.test(result.url) || result.url.length > 350_000)
+      if (
+        !/^data:image\/(webp|avif|svg\+xml);base64,/.test(result.url) ||
+        result.url.length > 350_000
+      )
         throw new Error('Invalid image preview response');
       rememberRemoteImagePreview(key, result);
       setImage(result);
@@ -239,7 +242,7 @@ export function RemoteMarkdownImage(props: {
                   url: loaded().url,
                   alt: props.alt,
                   title: `${props.alt || 'Remote image'} · ${loaded().hostname}`,
-                  mime: 'image/webp',
+                  mime: loaded().url.slice('data:'.length, loaded().url.indexOf(';')),
                 });
               })}
             >

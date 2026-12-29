@@ -1,6 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { sessionSummary } from './session-summary';
 
+describe('session tree file statistics', () => {
+  it('adds subagent edits outside the root diff without recounting paths covered by the snapshot', async () => {
+    const patch = (file: string, additions: number, deletions: number) => ({
+      type: 'tool',
+      tool: 'apply_patch',
+      state: { status: 'completed', metadata: { files: [{ file, additions, deletions }] } },
+    });
+    const summary = await sessionSummary.fromRemote(
+      [{ file: 'src/shared.ts', additions: 10, deletions: 4 }],
+      [{ parts: [patch('src/shared.ts', 10, 4)] }],
+      [{ id: 'child' }, { id: 'nested' }],
+      async () => [
+        [{ parts: [patch('/repo/src/shared.ts', 4, 2), patch('child.ts', 3, 1)] }],
+        [{ parts: [patch('/repo/child.ts', 4, 2), patch('nested.ts', 1, 0)] }],
+      ]
+    );
+    expect(summary).toMatchObject({ files: 3, additions: 18, deletions: 7 });
+  });
+});
+
 describe('paused session duration', () => {
   const metadata = { varro: { pauses: [{ messageId: 'paused', pausedAt: 11_000 }] } };
   const prompt = { info: { id: 'prompt', role: 'user', time: { created: 1_000 } }, parts: [] };

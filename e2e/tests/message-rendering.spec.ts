@@ -739,6 +739,48 @@ test('keeps PDF icons visible before and after exact-path validation', async ({ 
     await expect(icon).toBeVisible();
 });
 
+test('keeps the selection flush below a table link icon', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=message-rendering');
+  await expect(page.getByRole('link', { name: 'release notes' })).toBeVisible();
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'message-rendering-assistant-part-1',
+          sessionID: 'session-message-rendering',
+          messageID: 'message-rendering-assistant',
+          type: 'text',
+          text: '| Name | Action |\n| --- | --- |\n| [long-arrow-right-up](https://example.test) | Redirecting the current turn |',
+        },
+      },
+    },
+  });
+  const link = page.getByRole('link', { name: 'long-arrow-right-up' });
+  const cell = link.locator('..');
+  await link.scrollIntoViewIfNeeded();
+  // Exercise Chromium's native image selection even when it normally skips user-select: none.
+  await link.locator('img').evaluate((icon) => (icon.style.userSelect = 'text'));
+  await link.evaluate((element) => window.getSelection()?.selectAllChildren(element));
+  await expect(link.locator('.link-leading-content')).toHaveClass(/link-icon-selected/);
+  const { columns, bottom } = await cell.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const leading = element.querySelector('.link-leading-content')!.getBoundingClientRect();
+    return {
+      columns: [leading.left + 2, leading.right + 3].map((x) => Math.round(x - box.left)),
+      bottom: Math.round(leading.bottom - box.top),
+    };
+  });
+  // Include the cell padding so a second highlight below the line box is visible.
+  await expectSelectionEdgeContinuity(page, await cell.screenshot(), columns, [
+    bottom - 1,
+    bottom,
+    bottom + 1,
+    bottom + 2,
+  ]);
+});
+
 for (const [role, content] of [
   [
     'assistant',

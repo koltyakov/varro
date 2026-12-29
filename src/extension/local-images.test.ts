@@ -157,12 +157,24 @@ describe('LocalImages', () => {
     await expect(images.load(path, root, new AbortController().signal)).rejects.toThrow();
   });
 
-  it('rejects SVG and other non-raster file contents, including original requests', async () => {
-    const { root, path, images, convert } = await fixture(
-      Buffer.from('<svg onload="alert(1)"></svg>')
-    );
+  it.each([false, true])(
+    'returns SVG for an image element when original is %s',
+    async (original) => {
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+      const { root, path, images, convert } = await fixture(svg);
+      expect(await images.load(path, root, new AbortController().signal, original)).toEqual({
+        url: `data:image/svg+xml;base64,${svg.toString('base64')}`,
+        path,
+        mime: 'image/svg+xml',
+      });
+      expect(convert).not.toHaveBeenCalled();
+    }
+  );
+
+  it('rejects non-image file contents, including original requests', async () => {
+    const { root, path, images, convert } = await fixture(Buffer.from('<html></html>'));
     await expect(images.load(path, root, new AbortController().signal, true)).rejects.toThrow(
-      'Only raster'
+      'not a supported image'
     );
     expect(convert).not.toHaveBeenCalled();
   });

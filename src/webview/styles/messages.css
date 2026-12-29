@@ -2526,6 +2526,12 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   left: 0;
 }
 
+/* The wrapper paints the selection. An image's own highlight follows its baseline
+   transform and can extend below the selected text. */
+.rendered-markdown .link-leading-content > img::selection {
+  background-color: transparent;
+}
+
 .rendered-markdown .link-icon-annotated > .link-leading-label::before {
   right: 100%;
 }
@@ -2723,6 +2729,11 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   overflow: hidden;
 }
 
+/* Table columns size to their content. Hold them open at the same width before and after loading. */
+.rendered-markdown.remote-images-enabled :is(td, th) [data-remote-image] {
+  min-width: 192px;
+}
+
 /* Unavailable local images drop their reserved frame instead of showing an empty box. */
 .rendered-markdown [data-local-image][hidden] {
   display: none;
@@ -2746,7 +2757,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   align-items: stretch;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
   min-width: 0;
   min-height: 0;
@@ -2822,6 +2833,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
 }
 
 .remote-markdown-image {
+  container: remote-image / size;
   display: flex;
   width: 100%;
   height: 100%;
@@ -2854,12 +2866,11 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
 }
 
 .rendered-markdown .remote-markdown-image-url {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  display: block;
   min-width: 0;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   line-height: 1.45;
   color: var(--color-vscode-muted);
@@ -2877,7 +2888,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
   align-items: center;
   justify-content: center;
   width: 22px;
-  height: 22px;
+  height: 16px;
   padding: 0;
   border: none;
   border-radius: 4px;
@@ -2889,6 +2900,25 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .remote-markdown-ima
 .remote-markdown-image-copy-url:hover {
   color: var(--color-vscode-fg);
   background: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
+}
+
+/* Fit a whole URL line in the shortest frames. */
+@container remote-image (height < 121px) {
+  .remote-markdown-image-placeholder {
+    padding-block: 8px;
+  }
+
+  .remote-markdown-image-alt {
+    -webkit-line-clamp: 1;
+  }
+}
+
+/* An error needs the URL's space. Hide the row instead of showing a clipped line. */
+@container remote-image (height < 154px) {
+  .remote-markdown-image-placeholder:has(.remote-markdown-image-error)
+    .remote-markdown-image-url-row {
+    visibility: hidden;
+  }
 }
 
 .remote-markdown-image-footer {

@@ -334,10 +334,14 @@ export type SessionLookup = {
   external: boolean;
 };
 
+export const SESSION_SUMMARY_LIMIT_COOLDOWN_MS = 5 * 60_000;
+
 export type SessionDiffSummary = {
   files: number;
   filesTruncated?: boolean;
   historyStatsUnavailable?: boolean;
+  /** A size limit prevented a full read. Subagent totals include available usage snapshots. */
+  historyLimit?: 'session' | 'subagent';
   additions: number;
   deletions: number;
   tokens: number;

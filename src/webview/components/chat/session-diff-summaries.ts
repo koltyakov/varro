@@ -1,4 +1,5 @@
 import { createSignal, untrack } from 'solid-js';
+import { SESSION_SUMMARY_LIMIT_COOLDOWN_MS } from '../../../shared/protocol';
 import type { SessionDiffSummary } from '../../../shared/protocol';
 import { client } from '../../lib/client';
 import { getSessionTreeUpdated, state } from '../../lib/state';
@@ -8,6 +9,7 @@ type SessionDiffSummaryCacheEntry = {
   status: 'loading' | 'ready' | 'error';
   updated: number;
   stats: SessionDiffSummary | null;
+  retryAfter?: number;
 };
 
 type SessionDiffSummaryRequest = {
@@ -135,7 +137,9 @@ function enqueue(request: SessionDiffSummaryRequest) {
   const cached = untrack(cache)[sessionId];
   // A matching failure is settled for this revision. Retrying from this reactive
   // effect would otherwise form a tight request loop until the server recovers.
-  if (cached?.updated === updated && (cached.status === 'ready' || cached.status === 'error')) {
+  if (cached?.retryAfter !== undefined) {
+    if (cached.retryAfter > Date.now()) return;
+  } else if (cached?.updated === updated && cached.status !== 'loading') {
     return;
   }
 
@@ -174,6 +178,10 @@ function pumpDiffSummaryQueue() {
           status: 'ready',
           updated: request.updated,
           stats: summary,
+          retryAfter:
+            summary.historyLimit === 'session'
+              ? Date.now() + SESSION_SUMMARY_LIMIT_COOLDOWN_MS
+              : undefined,
         });
       })
       .catch(() => {

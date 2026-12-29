@@ -6282,6 +6282,11 @@ async function handleApiRequest(
   if (method === 'POST' && path === '/varro/remote-image') {
     // Deterministic host response only. This fixture never contacts the supplied URL.
     await new Promise<void>((resolve) => window.setTimeout(resolve, 300));
+    if (String(asRecord(body)?.url).endsWith('.svg')) {
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24"><path fill="none" stroke="#888" stroke-width="1.5" d="M12 20V4m0 0l6 6m-6-6l-6 6"/></svg>';
+      return { url: `data:image/svg+xml;base64,${btoa(svg)}`, hostname: 'images.example' };
+    }
     const canvas = document.createElement('canvas');
     canvas.width = 384;
     canvas.height = 216;

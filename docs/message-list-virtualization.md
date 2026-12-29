@@ -691,6 +691,8 @@ sources out of the webview CSP.
   paths and `file://` URLs. Hide unavailable frames and image-only paragraphs. Remember failures per
   path, directory and session for the webview lifetime. Collapse on remount without reserving or
   retrying. Request original raster bytes only for preview and keep the thumbnail on failure.
+- Remote and local SVG skips the raster codec and reaches the webview as a bounded base64 data URL.
+  Use it only as an `<img>` source, which disables scripts and external resources. Never inline it.
 - History file parts use scoped references. Request bounded thumbnails near the viewport and originals
   only for open previews or edit drafts. Unsupported formats keep placeholders until opened. Generate
   on demand for any client in the lazy host ImageMagick WASM worker. Correctness cannot depend on

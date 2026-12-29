@@ -3230,6 +3230,18 @@ describe('SessionListView diff summaries', () => {
     expect(messagesSpy).not.toHaveBeenCalled();
   });
 
+  it('shows the file count without +0 -0 when writes only identify file paths', async () => {
+    mockEmptyDiffSummary({ files: 3, tokens: 15_000_000, durationMs: 12_240_000 });
+    seedSessions([session('root', Date.now())]);
+    renderSessionList();
+
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-item-stats-meta')?.textContent).toBe(
+        '3 files · 15.0M tokens · 3h 24m'
+      )
+    );
+  });
+
   it('compacts large edit counts', async () => {
     vi.spyOn(client.varro.session, 'diffSummary').mockResolvedValue({
       files: 62,
@@ -3275,6 +3287,91 @@ describe('SessionListView diff summaries', () => {
       expect(meta).not.toContain('tokens');
     });
     flushSolid();
+  });
+
+  it('replaces the loading bar with a size notice and skips repeated reads during updates', async () => {
+    const pending = deferred<SessionDiffSummary>();
+    const read = mockEmptyDiffSummary({ files: 2, tokens: 100 }).mockReturnValueOnce(
+      pending.promise
+    );
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const update = (offset: number) =>
+      seedSessions([
+        session('root', now + offset, { summary: undefined }),
+        session('child', now + offset + 1, { parentID: 'root' }),
+      ]);
+    update(0);
+    renderSessionList();
+    const meta = container.querySelector('[data-session-id="root"] .session-item-stats-meta')!;
+    await vi.waitFor(() =>
+      expect(meta.querySelector('.session-item-meta-skeleton')).not.toBeNull()
+    );
+    pending.resolve({
+      files: 0,
+      additions: 0,
+      deletions: 0,
+      tokens: 0,
+      durationMs: 0,
+      activeStartedAt: null,
+      filesTruncated: true,
+      historyStatsUnavailable: true,
+      historyLimit: 'session',
+    });
+    await vi.waitFor(() => expect(meta.textContent).toBe('Session too large to summarize'));
+    expect(meta.querySelector('.session-item-meta-skeleton')).toBeNull();
+    for (const offset of [1_000, 10_000, 60_000]) {
+      clock.mockReturnValue(now + offset);
+      update(offset);
+      expect(meta.textContent).toBe('Session too large to summarize');
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 301_000);
+    update(301_000);
+    await vi.waitFor(() => expect(meta.textContent).toContain('2 files'));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(meta.textContent).not.toContain('too large');
+  });
+
+  it('marks partial subagent file and token totals while keeping duration statistics', async () => {
+    mockEmptyDiffSummary({
+      historyLimit: 'subagent',
+      files: 1,
+      additions: 2,
+      tokens: 150,
+      durationMs: 65_000,
+    });
+    seedSessions([session('root', Date.now())]);
+    renderSessionList();
+    await vi.waitFor(() =>
+      expect(container.querySelector('.session-item-stats-meta')?.textContent).toBe(
+        'Partial · 1 file · +2 -0 · 150 tokens · 1m 5s'
+      )
+    );
+  });
+
+  it('shows a fallback for missing statistics and keeps cached counts on a failed refresh', async () => {
+    const read = mockEmptyDiffSummary({ files: 3, tokens: 100 }).mockRejectedValueOnce(
+      new Error('offline')
+    );
+    const now = Date.now();
+    const update = (offset: number) =>
+      seedSessions([session('root', now + offset, { summary: undefined })]);
+    update(0);
+    renderSessionList();
+    const meta = container.querySelector('.session-item-stats-meta')!;
+    await vi.waitFor(() => expect(meta.textContent).toBe('Statistics unavailable'));
+    update(1);
+    await vi.waitFor(() => expect(meta.textContent).toContain('3 files'));
+    read.mockRejectedValueOnce(new Error('offline'));
+    update(2);
+    await vi.waitFor(() => {
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(getSessionDiffSummaryStateForTests().active).toBe(0);
+    });
+    expect(meta.textContent).toContain('3 files');
+    expect(meta.textContent).toContain('100 tokens');
+    expect(meta.textContent).not.toContain('unavailable');
   });
 
   it('uses loaded diff counts when stale edit counts already exist on the session', async () => {

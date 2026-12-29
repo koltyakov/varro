@@ -187,22 +187,30 @@ describe('RemoteMarkdownImage', () => {
     expect(bridge.apiCall).toHaveBeenCalledTimes(2);
   });
 
-  it('accepts an AVIF original from a host that cannot decode it', async () => {
-    const url = 'data:image/avif;base64,AAAA';
+  it.each(['image/avif', 'image/svg+xml'])('displays and previews an %s original', async (mime) => {
+    const url = `data:${mime};base64,AAAA`;
     bridge.apiCall.mockResolvedValue({ url, hostname: 'images.test' });
     applyState(storePath('remoteImages', 'ask'));
-    mount('https://images.test/chart.avif');
+    mount('https://images.test/chart');
     flushSolid();
     imageAction()?.click();
     flushSolid();
     await vi.waitFor(() => expect(container.querySelector('img')?.src).toBe(url));
     expect(container.textContent).not.toContain('Invalid image preview response');
+    imageAction()?.click();
+    flushSolid();
+    expect(document.body.querySelector('.chat-image-preview-caption-mime')?.textContent).toContain(
+      mime
+    );
+    document.body.querySelector<HTMLButtonElement>('[aria-label="Close image preview"]')?.click();
+    flushSolid();
   });
 
   it.each([
     ['an oversized WebP', `data:image/webp;base64,${'A'.repeat(350_000)}`],
     ['an oversized AVIF', `data:image/avif;base64,${'A'.repeat(350_000)}`],
-    ['an SVG', 'data:image/svg+xml;base64,AAAA'],
+    ['an oversized SVG', `data:image/svg+xml;base64,${'A'.repeat(350_000)}`],
+    ['an unencoded SVG', 'data:image/svg+xml,AAAA'],
     ['an unencoded AVIF', 'data:image/avif,AAAA'],
     ['a remote AVIF', 'https://images.test/data:image/avif;base64,AAAA'],
   ])('rejects a host response containing %s', async (_name, url) => {

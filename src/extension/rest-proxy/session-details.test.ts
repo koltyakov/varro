@@ -8,6 +8,7 @@ import {
   expectApiResponse,
   makePayload,
   requestsTo,
+  useFakeClock,
 } from '../rest-proxy.test-support';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -433,6 +434,13 @@ describe('RestProxy session-details', () => {
 
     await proxy.handleRequest(makePayload(82, 'GET', '/varro/session/session-1/diff-summary'));
 
+    const childOptions = {
+      directory: '/repo',
+      maxResponseBytes: 16 * 1024 * 1024,
+      maxProjectedResponseBytes: 16 * 1024 * 1024,
+      stripSummaryDiffs: true,
+      stripToolAttachments: true,
+    };
     expect(serverRequest.mock.calls).toEqual([
       ['GET', '/session/session-1/diff', undefined, { directory: '/repo' }],
       [
@@ -440,15 +448,13 @@ describe('RestProxy session-details', () => {
         '/session/session-1/message',
         undefined,
         {
+          ...childOptions,
           maxResponseBytes: 256 * 1024 * 1024,
-          maxProjectedResponseBytes: 16 * 1024 * 1024,
-          stripSummaryDiffs: true,
-          directory: '/repo',
         },
       ],
       ['GET', '/session?limit=1000000', undefined, { directory: '/repo' }],
-      ['GET', '/session/child-1/message', undefined, { directory: '/repo' }],
-      ['GET', '/session/grandchild-1/message', undefined, { directory: '/repo' }],
+      ['GET', '/session/child-1/message', undefined, childOptions],
+      ['GET', '/session/grandchild-1/message', undefined, childOptions],
     ]);
     expectApiResponse(callbacks, {
       id: 82,
@@ -1048,11 +1054,162 @@ describe('RestProxy session-details', () => {
       data: expect.objectContaining({
         files: 0,
         filesTruncated: true,
+        historyLimit: 'session',
         historyStatsUnavailable: true,
         additions: 0,
         deletions: 0,
       }),
     });
+  });
+
+  it('keeps independent diffs and cools down oversized root reads across revisions and header requests', async () => {
+    useFakeClock();
+    const path = '/varro/session/root/diff-summary';
+    const local = vi.fn(async () => null);
+    const request = vi.fn(async (_method: string, target: string) => {
+      if (target === '/session?limit=1000000') return [{ id: 'child', parentID: 'root' }];
+      if (target.endsWith('/diff')) return [{ file: 'a.ts', additions: 4, deletions: 2 }];
+      if (target === '/session/root/message')
+        throw new OpenCodeResponseTooLargeError(16 * 1024 * 1024);
+      return [];
+    });
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(request),
+      readLocalSessionSummary: local,
+    });
+
+    await proxy.handleRequest(makePayload(1, 'GET', `${path}?revision=1`));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await proxy.handleRequest(makePayload(2, 'GET', `${path}?revision=2`));
+    await proxy.handleRequest(makePayload(3, 'GET', path));
+    expectApiResponse(callbacks, {
+      id: 3,
+      data: expect.objectContaining({
+        historyLimit: 'session',
+        historyStatsUnavailable: true,
+        files: 1,
+        additions: 4,
+        deletions: 2,
+      }),
+    });
+    expect(local).toHaveBeenCalledTimes(1);
+    expect(requestsTo(request, '/session/root/message')).toBe(1);
+    expect(requestsTo(request, '/session/root/diff')).toBe(1);
+    expect(requestsTo(request, '/session?limit=1000000')).toBe(0);
+    expect(requestsTo(request, '/session/child/message')).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    await proxy.handleRequest(makePayload(4, 'GET', `${path}?revision=3`));
+    expect(local).toHaveBeenCalledTimes(2);
+    expect(requestsTo(request, '/session/root/message')).toBe(2);
+  });
+
+  it('reuses a partial local tree when a child exhausts the shared budget', async () => {
+    useFakeClock();
+    const readLocalSessionSummary = vi.fn(async () => ({
+      messages: [{ info: { role: 'assistant', tokens: { input: 10 } } }],
+      descendants: [{ id: 'child', tokens: { output: 4 }, messages: [] }],
+      subagentHistoryLimited: true,
+    }));
+    const request = vi.fn<RestProxyCallbacks['server']['request']>();
+    const { proxy, callbacks } = createProxy({
+      readLocalSessionSummary,
+      server: serverWith(request),
+    });
+    const path = '/varro/session/root/diff-summary';
+    await proxy.handleRequest(makePayload(1, 'GET', `${path}?revision=1`));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await proxy.handleRequest(makePayload(2, 'GET', path));
+    expectApiResponse(callbacks, {
+      id: 2,
+      data: expect.objectContaining({ historyLimit: 'subagent', tokens: 14 }),
+    });
+    expect(readLocalSessionSummary).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'preserves the parent and siblings when a child exceeds its budget (snapshot: %s)',
+    async (snapshot) => {
+      useFakeClock();
+      const path = '/varro/session/root/diff-summary';
+      const request = vi.fn(async (_method: string, target: string) => {
+        if (target === '/session?limit=1000000')
+          return [
+            {
+              id: 'large',
+              parentID: 'root',
+              tokens: snapshot ? { input: 7, cache: { read: 100 } } : undefined,
+            },
+            { id: 'small', parentID: 'root' },
+          ];
+        if (target === '/session/large/message')
+          throw new OpenCodeResponseTooLargeError(16 * 1024 * 1024);
+        if (target === '/session/small/message')
+          return [
+            {
+              info: { role: 'assistant', tokens: { total: 11 } },
+              parts: [{ type: 'patch', files: ['/repo/a.ts', 'b.ts'] }],
+            },
+          ];
+        if (target === '/session/root/message')
+          return [
+            {
+              info: {
+                role: 'assistant',
+                tokens: { total: 20 },
+                time: { created: 1, completed: 501 },
+                providerID: 'p',
+                modelID: 'm',
+              },
+              parts: [{ type: 'patch', files: ['a.ts'] }],
+            },
+          ];
+        return [];
+      });
+      const { proxy, callbacks } = createProxy({ server: serverWith(request) });
+
+      for (const id of [1, 2]) {
+        await proxy.handleRequest(makePayload(id, 'GET', `${path}?revision=${id}`));
+        expectApiResponse(callbacks, {
+          id,
+          data: {
+            files: 2,
+            additions: 0,
+            deletions: 0,
+            tokens: snapshot ? 38 : 31,
+            historyLimit: 'subagent',
+            durationMs: 500,
+            activeStartedAt: null,
+            model: { providerID: 'p', modelID: 'm' },
+            models: [{ providerID: 'p', modelID: 'm' }],
+          },
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      expect(requestsTo(request, '/session/root/message')).toBe(2);
+      expect(requestsTo(request, '/session/small/message')).toBe(2);
+      expect(requestsTo(request, '/session/large/message')).toBe(1);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await proxy.handleRequest(makePayload(3, 'GET', path));
+      expect(requestsTo(request, '/session/large/message')).toBe(2);
+    }
+  );
+
+  it('does not treat a temporary child failure as a size limit', async () => {
+    const request = vi.fn(async (_method: string, target: string) => {
+      if (target === '/session?limit=1000000') return [{ id: 'child', parentID: 'root' }];
+      if (target === '/session/child/message') throw new Error('offline');
+      return [];
+    });
+    const { proxy, callbacks } = createProxy({ server: serverWith(request) });
+    for (const id of [1, 2]) {
+      await proxy.handleRequest(
+        makePayload(id, 'GET', `/varro/session/root/diff-summary?revision=${id}`)
+      );
+      expectApiResponse(callbacks, { id, error: 'offline' });
+    }
+    expect(requestsTo(request, '/session/child/message')).toBe(2);
   });
 
   it('recovers explicit file edits from an oversized message history', async () => {

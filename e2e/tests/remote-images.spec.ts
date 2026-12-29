@@ -27,9 +27,14 @@ async function setMode(page: Page, remoteImages: 'off' | 'ask' | 'on') {
   );
 }
 
-async function installImage(page: Page, messageId = 'message-large-assistant-239', count = 1) {
+async function installImage(
+  page: Page,
+  messageId = 'message-large-assistant-239',
+  count = 1,
+  markdown?: string
+) {
   await page.evaluate(
-    ({ id, imageCount }) => {
+    ({ id, imageCount, text }) => {
       // SAFETY: This page is the isolated E2E harness, which installs these fixture methods.
       const harness = (
         window as Window & {
@@ -51,6 +56,7 @@ async function installImage(page: Page, messageId = 'message-large-assistant-239
         messageID: message.info.id,
         type: 'text',
         text:
+          text ??
           Array.from(
             { length: imageCount },
             (_, index) =>
@@ -59,7 +65,7 @@ async function installImage(page: Page, messageId = 'message-large-assistant-239
       };
       harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
     },
-    { id: messageId, imageCount: count }
+    { id: messageId, imageCount: count, text: markdown }
   );
 }
 
@@ -244,6 +250,59 @@ for (const theme of ['light', 'high-contrast'] as const) {
     await placeholder.screenshot({ path: test.info().outputPath('remote-image-placeholder.png') });
   });
 }
+
+test('truncates the URL on one line in a narrow table frame and displays SVG', async ({ page }) => {
+  await page.setViewportSize({ width: 486, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  const source = 'https://images.example/iconoir/a-long-icon-name-that-cannot-fit.svg';
+  await installImage(
+    page,
+    undefined,
+    1,
+    `| Icon | Name | Meaning |\n| --- | --- | --- |\n| ![](${source}) | [bubble-upload](https://images.example/a) | Message entering the conversation |\n| ![](${source}?b.svg) | [bubble-outcome](https://images.example/b) | Outgoing message |`
+  );
+  const frame = page
+    .locator('[data-msg-id="message-large-assistant-239"] [data-remote-image]')
+    .first();
+  const load = frame.getByRole('button', { name: 'Load image', exact: true });
+  await expect(load).toBeVisible();
+  await expect(frame.locator('.remote-markdown-image-url')).toBeVisible();
+  const layout = await frame.evaluate((element) => {
+    const url = element.querySelector<HTMLElement>('.remote-markdown-image-url');
+    const row = element.querySelector<HTMLElement>('.remote-markdown-image-url-row');
+    if (!url || !row) throw new Error('Image URL missing');
+    return {
+      frameWidth: element.getBoundingClientRect().width,
+      lineHeight: Number.parseFloat(getComputedStyle(url).lineHeight),
+      urlHeight: url.getBoundingClientRect().height,
+      rowHeight: row.getBoundingClientRect().height,
+      truncated: url.scrollWidth > url.clientWidth,
+    };
+  });
+  expect(layout.frameWidth).toBeGreaterThanOrEqual(192);
+  expect(layout.frameWidth).toBeLessThan(260);
+  expect(layout.truncated).toBe(true);
+  expect(layout.urlHeight).toBeLessThan(layout.lineHeight * 1.5);
+  expect(layout.rowHeight).toBeGreaterThanOrEqual(layout.urlHeight);
+  await page.screenshot({ path: test.info().outputPath('remote-image-table.png') });
+
+  const before = await frame.boundingBox();
+  await load.click();
+  const image = frame.locator('img');
+  await expect(image).toBeVisible();
+  // SAFETY: This locator selects the image element rendered by RemoteMarkdownImage.
+  expect(await image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(22);
+  const after = await frame.boundingBox();
+  expect([after?.width, after?.height]).toEqual([before?.width, before?.height]);
+  await page.screenshot({ path: test.info().outputPath('remote-image-table-svg.png') });
+  await image.click();
+  await expect(page.locator('.chat-image-preview-img')).toBeVisible();
+  await expect
+    .poll(async () => (await page.locator('.chat-image-preview-img').boundingBox())?.width)
+    .toBeGreaterThan(200);
+  await page.screenshot({ path: test.info().outputPath('remote-image-svg-preview.png') });
+});
 
 test('loads all images only in the selected response', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=large-transcript');
