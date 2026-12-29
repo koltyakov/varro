@@ -6,6 +6,15 @@
   "editor.insertSpaces": true,
   "editor.detectIndentation": false,
   "oxc.fmt.configPath": "oxfmt.config.mts",
+  "files.exclude": {
+    "**/node_modules": true,
+    ".ruff_cache": true,
+    ".vitest": true,
+    ".vscode": true,
+    "artifacts": true,
+    "dist": true,
+    "varro-playback*": true
+  },
   "freshDeps.packageRules": [
     {
       "ecosystem": "npm",

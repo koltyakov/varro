@@ -1,15 +1,27 @@
+# Dependencies
 node_modules/
+
+# Build output
 dist/
-artifacts/
 *.vsix
+
+# Tool caches
+.ruff_cache/
+.vitest/
+
+# Generated data, logs and reports
+artifacts/
+logs/
+reports/
+research_notes/
 tmp/
-.DS_Store
+varro-playback.db*
+
+# Local OpenCode config
 opencode.json
 opencode.jsonc
-varro-playback.db*
-.idea
-research_notes/
-reports/
-logs/
-.vitest/
+
+# Editor and OS files
+.idea/
 *.ts.swp
+.DS_Store
