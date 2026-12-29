@@ -244,28 +244,37 @@ describe('composer dictation integration', () => {
     expect(
       container?.querySelector('.chat-input-container[data-dictation-requested="true"]')
     ).not.toBeNull();
-    expect(container?.querySelector('.composer-dictation-status > .sr-only')?.textContent).toBe(
-      'Dictation on. Click mic when done.'
+    const row = container!.querySelector('.composer-dictation-row')!;
+    expect(row.querySelector('[role="status"]')?.textContent).toBe(
+      'Dictation on. Click Done when finished.'
     );
-    expect(
-      container?.querySelector('.composer-dictation-status > [aria-hidden="true"]')?.textContent
-    ).toBe('Rec');
+    expect(row.querySelector('.composer-dictation-label')?.textContent).toBe(
+      'Recording with Handy'
+    );
+    expect(row.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('1 attachment');
     expect(
       [...container!.querySelectorAll('.chat-attachment-chip')].find((chip) =>
         chip.textContent?.includes('composer.css')
       )
     ).toBe(attachment);
-    expect(editor.getAttribute('aria-placeholder')).toBe('Your words will appear here');
+    expect(editor.getAttribute('aria-placeholder')).toBe(
+      'Speak, then click Done to insert your text'
+    );
     expect(editor.firstChild).toBe(textNode);
     expect(window.getSelection()?.anchorNode).toBe(textNode);
     expect(window.getSelection()?.anchorOffset).toBe(8);
     expect(inputText()).toBe('Existing draft');
-    mic?.click();
+    addContextFile({ path: '/repo/late.css', relativePath: 'late.css', type: 'file' });
+    flushSolid();
+    expect(row.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe('2 attachments');
+    row.querySelector<HTMLButtonElement>('.composer-dictation-done')!.click();
     await flushOneTick();
+    expect(sent.at(-1)).toMatchObject({ payload: { action: 'stop' } });
+    expect(document.activeElement).toBe(editor);
     expect(
       container?.querySelector('.chat-input-container[data-dictation-requested="true"]')
     ).toBeNull();
-    expect(container?.querySelector('.composer-dictation-status')).toBeNull();
+    expect(container?.querySelector('.composer-dictation-row')).toBeNull();
     expect(inputText()).toBe('Existing draft');
   });
 });

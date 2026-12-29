@@ -117,6 +117,8 @@ import { ImagePreviewOverlay } from './ImagePreview';
 import { UiIcon } from './UiIcon';
 import { showSessionActionFeedback } from './chat/SessionActionFeedback';
 import { AttachmentStrip } from './chat-input/AttachmentStrip';
+import type { DictationControls } from './chat-input/DictationButton';
+import { DictationRow } from './chat-input/DictationRow';
 import { ImageCompressionMenu } from './chat-input/ImageCompressionMenu';
 import { ChatInputMainToolbar, ChatInputMetaToolbar } from './chat-input/ChatInputToolbar';
 import type { ToolbarSharedProps } from './chat-input/ChatInputToolbar';
@@ -529,7 +531,10 @@ export function ChatInput(
 
   const [isFocused, setIsFocused] = createSignal(false);
   // The dictation button reports deactivation from cleanup when it unmounts.
-  const [dictationRequested, setDictationRequested] = createSignal(false, { ownedWrite: true });
+  const [dictation, setDictation] = createSignal<DictationControls | undefined>(undefined, {
+    ownedWrite: true,
+  });
+  const [dictationMinHeight, setDictationMinHeight] = createSignal(0, { ownedWrite: true });
   const [promptComposing, setPromptComposing] = createSignal(false);
   const [composerSelectionCollapsed, setComposerSelectionCollapsed] = createSignal(true);
   const [historyIndex, setHistoryIndex] = createSignal<number | null>(null);
@@ -560,6 +565,17 @@ export function ChatInput(
       composerEditingMessage()?.messageId,
     ]);
   const compressionOwner = createMemo(draftOwner);
+
+  function updateDictation(controls: DictationControls | undefined) {
+    // The recording row can be shorter than the attachments it replaces. Hold the
+    // height so that the chat above does not move when they swap.
+    setDictationMinHeight(
+      controls && hasAttachmentStripItems()
+        ? (inputFrameRef?.getBoundingClientRect().height ?? 0)
+        : 0
+    );
+    setDictation(controls);
+  }
 
   function beginDictation() {
     const owner = draftOwner();
@@ -758,6 +774,18 @@ export function ChatInput(
     isChipExpandable,
     expandChip,
   } = attachments;
+
+  /** Attachments that the next message includes, without the ones switched off. */
+  const includedAttachmentCount = () =>
+    (activeContextEnabled(composerSessionId())
+      ? (composerExtensionContexts()?.length ?? 0) + (activeContext() ? 1 : 0)
+      : 0) +
+    (composerIssueCount() > 0 && state.issuesEnabled !== false ? 1 : 0) +
+    (visibleTerminalSelection() && !inputText().includes(TERMINAL_SELECTION_MARKER) ? 1 : 0) +
+    (state.autoAttachProblems && visibleDiagnostics() && !visibleDiagnostics()!.inline ? 1 : 0) +
+    visibleFiles().length +
+    visibleClipboardImages().length +
+    visibleNativePdfs().length;
 
   const mentionAgents = createMemo(() =>
     state.allAgents
@@ -2290,9 +2318,12 @@ export function ChatInput(
             inputFrameRef = el;
           }}
           class={`chat-input-container ${isFocused() ? 'focused' : ''} ${showModelPicker() ? 'showing-model-picker' : ''} ${showAgentPicker() || showVariantPicker() || showBusyMenu() || (isFocused() && showCompletionMenu()) ? 'showing-context-popup' : ''}`}
-          data-dictation-requested={dictationRequested() ? 'true' : undefined}
+          data-dictation-requested={dictation() ? 'true' : undefined}
           style={{
-            'min-height': sendComposerMinHeight() ? `${sendComposerMinHeight()}px` : undefined,
+            'min-height':
+              sendComposerMinHeight() || dictationMinHeight()
+                ? `${sendComposerMinHeight() || dictationMinHeight()}px`
+                : undefined,
           }}
           onDragEnter={(e) => {
             if (isInternalDrag(e)) return;
@@ -2396,11 +2427,10 @@ export function ChatInput(
             }}
           </Show>
 
-          <Show when={dictationRequested()}>
-            <div class="composer-dictation-status" role="status" aria-live="polite">
-              <span class="sr-only">Dictation on. Click mic when done.</span>
-              <span aria-hidden="true">Rec</span>
-            </div>
+          <Show when={dictation()} keyed>
+            {(controls) => (
+              <DictationRow controls={controls} attachmentCount={includedAttachmentCount()} />
+            )}
           </Show>
 
           <RichComposerArea
@@ -2412,8 +2442,10 @@ export function ChatInput(
             placeholder={
               sendAnimationActive()
                 ? ''
-                : dictationRequested()
-                  ? 'Your words will appear here'
+                : dictation()
+                  ? dictation()!.streams
+                    ? 'Your words will appear here'
+                    : 'Speak, then click Done to insert your text'
                   : composerEditingMessage()
                     ? 'Edit your message'
                     : composerHasActiveQuestion() || composerHasActivePermission()
@@ -2636,7 +2668,7 @@ export function ChatInput(
               micAvailable = available;
               toolbarFitter.schedule({ contentChanged: true });
             }}
-            onDictationActivationChange={setDictationRequested}
+            onDictationActivationChange={updateDictation}
             toolbarRef={(el) => {
               toolbarRef = el;
             }}

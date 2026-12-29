@@ -26,7 +26,7 @@ import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import { AttachButton } from './AttachButton';
 import { DictationButton } from './DictationButton';
-import type { DictationDraft } from './DictationButton';
+import type { DictationControls, DictationDraft } from './DictationButton';
 import { BusySendMenu } from './BusySendMenu';
 import { ContextPopup, ContextUsageButton, formatContextUsageTitle } from './ContextPopup';
 import type { ContextPopupModel, PromptCacheActivity } from './ContextPopup';
@@ -168,7 +168,7 @@ type ChatInputMainToolbarProps = ToolbarSharedProps & {
   inactiveMicHidden: boolean;
   showMicControl: boolean;
   onDictationVisibilityChange: (available: boolean) => void;
-  onDictationActivationChange: (requested: boolean) => void;
+  onDictationActivationChange: (controls: DictationControls | undefined) => void;
   toolbarRef: (el: HTMLDivElement) => void;
   toolbarLeftRef: (el: HTMLDivElement) => void;
   toolbarRightRef: (el: HTMLDivElement) => void;

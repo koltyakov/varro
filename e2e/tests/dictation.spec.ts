@@ -99,8 +99,8 @@ for (const provider of ['handy', 'hex'] as const) {
       const idleCaretColor = await composer.evaluate(
         (element) => getComputedStyle(element).caretColor
       );
-      const dictationStatus = page.locator('.composer-dictation-status');
-      await expect(dictationStatus).toHaveCount(0);
+      const dictationRow = page.locator('.composer-dictation-row');
+      await expect(dictationRow).toHaveCount(0);
       await page.evaluate(() => {
         // A theme may map chart-orange to red. It must not recolor the caret.
         document.documentElement.style.setProperty('--vscode-charts-orange', '#f14c4c');
@@ -138,30 +138,23 @@ for (const provider of ['handy', 'hex'] as const) {
       );
       await mic.click();
       await expect(mic).toHaveAttribute('aria-pressed', 'true');
-      await expect(dictationStatus.locator('.sr-only')).toHaveText(
-        'Dictation on. Click mic when done.'
+      await expect(dictationRow.getByRole('status')).toHaveText(
+        'Dictation on. Click Done when finished.'
       );
-      await expect(dictationStatus.locator('[aria-hidden="true"]')).toHaveText('Rec');
-      await expect(dictationStatus).toHaveAttribute('role', 'status');
-      await expect(dictationStatus.locator('.sr-only')).toHaveCSS('position', 'absolute');
-      await expect(dictationStatus).toHaveCSS('position', 'absolute');
-      await expect(dictationStatus).toHaveCSS('pointer-events', 'none');
+      await expect(dictationRow.getByRole('img', { name: '1 attachment' })).toBeVisible();
+      await expect(attachment).toBeHidden();
       expect(await frame.boundingBox()).toEqual(idleFrameBox);
-      expect(await composer.boundingBox()).toEqual(idleComposerBox);
-      expect(await attachment.boundingBox()).toEqual(idleAttachmentBox);
-      const indicatorBox = await dictationStatus.boundingBox();
-      expect(indicatorBox).not.toBeNull();
-      const topInset = indicatorBox!.y - idleFrameBox!.y;
-      const rightInset =
-        idleFrameBox!.x + idleFrameBox!.width - indicatorBox!.x - indicatorBox!.width;
-      expect(topInset).toBeCloseTo(rightInset, 2);
-      await expect(dictationStatus).toHaveCSS('top', '6px');
-      await expect(dictationStatus).toHaveCSS('right', '6px');
-      await expect(composer).toHaveAttribute('aria-placeholder', 'Your words will appear here');
-      const dictationColor = 'rgb(255, 165, 0)';
-      const recordingColor = await dictationStatus.evaluate(
-        (element) => getComputedStyle(element).color
+      const composerBox = await composer.boundingBox();
+      expect(Math.abs(composerBox!.y - idleComposerBox!.y)).toBeLessThan(0.5);
+      await expectEvenRowInsets(page);
+      await expect(composer).toHaveAttribute(
+        'aria-placeholder',
+        'Speak, then click Done to insert your text'
       );
+      const dictationColor = 'rgb(255, 165, 0)';
+      const recordingColor = await dictationRow
+        .locator('.composer-dictation-dot')
+        .evaluate((element) => getComputedStyle(element).backgroundColor);
       expect(recordingColor).not.toBe(dictationColor);
       await expect(composer).toHaveCSS('caret-color', dictationColor);
       await expect(frame).toHaveCSS('border-top-color', 'rgb(241, 76, 76)');
@@ -173,7 +166,9 @@ for (const provider of ['handy', 'hex'] as const) {
       await mic.click();
       await expect(mic).toHaveAttribute('aria-pressed', 'false');
       await expect(mic).toBeEnabled();
-      await expect(dictationStatus).toHaveCount(0);
+      await expect(dictationRow).toHaveCount(0);
+      expect(await frame.boundingBox()).toEqual(idleFrameBox);
+      expect(await attachment.boundingBox()).toEqual(idleAttachmentBox);
       await expect(composer).toHaveCSS('caret-color', idleCaretColor);
       await expect(frame).toHaveCSS('border-top-color', idleBorderColor);
       await expect(frame).toHaveCSS('background-image', idleBackground);
@@ -184,7 +179,14 @@ for (const provider of ['handy', 'hex'] as const) {
       await mic.click();
       await mic.click({ button: 'right' });
       await expect(mic).toHaveAttribute('aria-pressed', 'false');
-      await expect(dictationStatus).toHaveCount(0);
+      await expect(dictationRow).toHaveCount(0);
+      for (const name of ['Done', 'Cancel']) {
+        await mic.click();
+        await dictationRow.getByRole('button', { name }).click();
+        await expect(dictationRow).toHaveCount(0);
+        await expect(attachment).toBeVisible();
+        await expect(composer).toBeFocused();
+      }
       await expect(composer).toHaveCSS('caret-color', idleCaretColor);
       const result = await page.evaluate(() => {
         // SAFETY: These ledgers belong to the isolated test page, not a live session.
@@ -196,10 +198,42 @@ for (const provider of ['handy', 'hex'] as const) {
           ).length,
         };
       });
-      expect(result.actions).toEqual(['status', 'start', 'stop', 'start', 'cancel']);
+      expect(result.actions).toEqual([
+        'status',
+        'start',
+        'stop',
+        'start',
+        'cancel',
+        'start',
+        'stop',
+        'start',
+        'cancel',
+      ]);
       expect(result.sends).toBe(0);
     });
   }
+}
+
+/** The row's last button sits as far from the frame as Send does. */
+async function expectEvenRowInsets(page: Page) {
+  const insets = await page
+    .locator('.chat-input-container')
+    .first()
+    .evaluate((frame) => {
+      const outer = frame.getBoundingClientRect();
+      const done = frame.querySelector('.composer-dictation-done')!.getBoundingClientRect();
+      // The narrowest toolbar drops Send to keep an active mic.
+      const send = frame.querySelector('.toolbar-send-controls')?.getBoundingClientRect();
+      // Measured from inside the 1px border.
+      return {
+        top: done.top - outer.top - 1,
+        right: outer.right - done.right - 1,
+        send: send && outer.right - send.right - 1,
+      };
+    });
+  expect(insets.top).toBeCloseTo(8, 1);
+  expect(insets.right).toBeCloseTo(8, 1);
+  if (insets.send !== undefined) expect(insets.right).toBeCloseTo(insets.send, 1);
 }
 
 async function openDictationComposer(page: Page, dictation: Omit<DictationStatus, 'available'>) {
@@ -255,7 +289,7 @@ test('a disabled Hex mic explains the missing permission', async ({ page }) => {
   await expect(mic).toHaveAccessibleDescription(reason);
 });
 
-test('focusing a second window does not light its Rec indicator or interrupt the first', async ({
+test('focusing a second window does not show its recording row or interrupt the first', async ({
   page,
 }) => {
   const other = await page.context().newPage();
@@ -302,11 +336,11 @@ test('focusing a second window does not light its Rec indicator or interrupt the
   const otherMic = other.locator('.toolbar-dictation-button');
   await page.bringToFront();
   await mic.click();
-  await expect(page.locator('.composer-dictation-status')).toBeVisible();
+  await expect(page.locator('.composer-dictation-row')).toBeVisible();
   await other.bringToFront();
   await other.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(otherMic).toHaveAttribute('aria-pressed', 'false');
-  await expect(other.locator('.composer-dictation-status')).toHaveCount(0);
+  await expect(other.locator('.composer-dictation-row')).toHaveCount(0);
   await expect(other.locator('.chat-input-container[data-dictation-requested="true"]')).toHaveCount(
     0
   );
@@ -314,8 +348,87 @@ test('focusing a second window does not light its Rec indicator or interrupt the
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(mic).toHaveAttribute('aria-pressed', 'true');
   await mic.click();
-  await expect(page.locator('.composer-dictation-status')).toHaveCount(0);
+  await expect(page.locator('.composer-dictation-row')).toHaveCount(0);
 });
+
+for (const { width, files } of [
+  { width: 440, files: 6 },
+  { width: 300, files: 2 },
+  { width: 240, files: 2 },
+]) {
+  test(`the recording row replaces ${files} attachments at ${width}px without moving the chat`, async ({
+    page,
+  }) => {
+    await openDictationComposer(page, { provider: 'wispr', running: true, state: 'recording' });
+    await page.setViewportSize({ width, height: 800 });
+    const row = page.locator('.composer-dictation-row');
+    const mic = page.locator('.toolbar-dictation-button');
+    const frame = page.locator('.chat-input-container').first();
+    const report = (state: DictationRecordingState) =>
+      page.evaluate((next) => {
+        // SAFETY: The isolated harness owns the simulated recording state.
+        const harness = window as DictationHarnessWindow;
+        harness.__sendToExtension = (message) => {
+          // SAFETY: The composer sends typed messages through this harness bridge.
+          const request = message as WebviewMessage;
+          if (request.type !== 'dictation/request') return;
+          if (request.payload.action !== 'status')
+            harness.dictationState = request.payload.action === 'start' ? 'recording' : 'idle';
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              data: {
+                type: 'dictation/result',
+                payload: {
+                  requestId: request.payload.requestId,
+                  available: true,
+                  running: true,
+                  provider: 'wispr',
+                  state: harness.dictationState,
+                },
+              },
+            })
+          );
+        };
+        harness.dictationState = next;
+        window.dispatchEvent(new Event('focus'));
+      }, state);
+    await report('idle');
+    await expect(row).toHaveCount(0);
+    await page.evaluate((count) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'files/dropped',
+            payload: Array.from({ length: count }, (_, index) => ({
+              path: `/workspace/attached-file-${index}.css`,
+              relativePath: `attached-file-${index}.css`,
+              type: 'file',
+            })),
+          },
+        })
+      );
+    }, files);
+    await expect(page.locator('.chat-attachment-chip')).toHaveCount(files);
+    // The narrowest composer hides an idle mic, so start from a wider one.
+    if (width < 300) await page.setViewportSize({ width: 300, height: 800 });
+    await expect(mic).toBeVisible();
+    const idle = await frame.boundingBox();
+    await mic.click();
+    await expect(row).toBeVisible();
+    expect(await frame.boundingBox()).toEqual(idle);
+    if (width < 300) await page.setViewportSize({ width, height: 800 });
+    await expect(row.getByRole('button')).toHaveText(['Done']);
+    await expectEvenRowInsets(page);
+    const overflow = await row
+      .locator('.composer-dictation-info')
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBe(0);
+    await row.getByRole('button', { name: 'Done' }).click();
+    await expect(row).toHaveCount(0);
+    await expect(page.locator('.chat-attachment-chip').first()).toBeVisible();
+    if (width >= 300) expect(await frame.boundingBox()).toEqual(idle);
+  });
+}
 
 test('Hex inserts paused phrases at the caret, drains on finish and protects manual edits', async ({
   page,

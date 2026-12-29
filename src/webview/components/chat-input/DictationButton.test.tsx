@@ -33,11 +33,17 @@ vi.mock('../../lib/bridge', () => ({
 }));
 vi.mock('../chat/SessionActionFeedback', () => ({ showSessionActionFeedback: mocks.feedback }));
 import { DictationButton } from './DictationButton';
+import type { DictationControls } from './DictationButton';
 
 let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
 const focus = vi.fn();
-const activationChange = vi.fn<(requested: boolean) => void>();
+const activationChange = vi.fn<(controls: DictationControls | undefined) => void>();
+const controls = () => {
+  const current = activationChange.mock.calls.at(-1)?.[0];
+  if (!current) throw new Error('Missing dictation controls');
+  return current;
+};
 const visibilityChange = vi.fn<(available: boolean) => void>();
 beforeEach(() => {
   vi.useFakeTimers();
@@ -118,8 +124,11 @@ describe('DictationButton', () => {
     button().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     flushSolid();
     expect(mocks.post).toHaveBeenCalledTimes(sent);
-    button().click();
+    expect(controls().canCancel()).toBe(false);
+    expect(controls().providerName()).toBe('Wispr Flow');
+    controls().finish();
     flushSolid();
+    expect(controls().busy()).toBe(true);
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({
       payload: { action: 'stop', provider: 'wispr' },
     });
@@ -287,7 +296,7 @@ describe('DictationButton', () => {
     dispose = undefined;
     flushSolid();
 
-    expect(activationChange).toHaveBeenLastCalledWith(false);
+    expect(activationChange).toHaveBeenLastCalledWith(undefined);
     expect(visibilityChange).not.toHaveBeenCalled();
   });
 
@@ -307,7 +316,7 @@ describe('DictationButton', () => {
     expect(mocks.post).toHaveBeenCalledTimes(2);
     reply();
     expect(button().getAttribute('aria-pressed')).toBe('true');
-    expect(activationChange).toHaveBeenLastCalledWith(true);
+    expect(activationChange).toHaveBeenLastCalledWith(expect.any(Object));
     expect(
       button().querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
     ).toBe(toCssUrl(microphoneSpeakingSolidIcon));
@@ -316,9 +325,27 @@ describe('DictationButton', () => {
     expect(activationChange).toHaveBeenCalledTimes(1);
     reply();
     expect(button().getAttribute('aria-pressed')).toBe('false');
-    expect(activationChange).toHaveBeenLastCalledWith(false);
+    expect(activationChange).toHaveBeenLastCalledWith(undefined);
     // Start and stop change the icon, but the visible button has the same width.
     expect(visibilityChange.mock.calls).toEqual([[true]]);
+  });
+
+  it('lets the composer cancel the recording', () => {
+    mount();
+    reply(true, true, undefined, 'idle', 'hex');
+    button().click();
+    flushSolid();
+    reply(true, true, undefined, 'recording', 'hex');
+    focus.mockClear();
+    expect(controls().canCancel()).toBe(true);
+    controls().cancel();
+    flushSolid();
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({
+      payload: { action: 'cancel', provider: 'hex' },
+    });
+    reply(true, true, undefined, 'idle', 'hex');
+    expect(activationChange).toHaveBeenLastCalledWith(undefined);
   });
 
   it('explains the normal two-click dictation flow in short tooltips', () => {
@@ -360,7 +387,7 @@ describe('DictationButton', () => {
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({ payload: { action: 'cancel' } });
     reply();
     expect(button().getAttribute('aria-pressed')).toBe('false');
-    expect(activationChange.mock.calls.map(([requested]) => requested)).toEqual([true, false]);
+    expect(activationChange.mock.calls.map(([active]) => !!active)).toEqual([true, false]);
   });
 
   it.each([
@@ -374,11 +401,11 @@ describe('DictationButton', () => {
     button().click();
     flushSolid();
     reply();
-    expect(activationChange).toHaveBeenLastCalledWith(true);
+    expect(activationChange).toHaveBeenLastCalledWith(expect.any(Object));
     window.dispatchEvent(new Event('focus'));
     flushSolid();
     reply(status.available, status.running, status.error);
-    expect(activationChange).toHaveBeenLastCalledWith(false);
+    expect(activationChange).toHaveBeenLastCalledWith(undefined);
   });
 
   it('clears input feedback on a command timeout and on disposal', () => {
@@ -392,15 +419,15 @@ describe('DictationButton', () => {
     flushSolid();
     vi.advanceTimersByTime(25_000);
     flushSolid();
-    expect(activationChange).toHaveBeenLastCalledWith(false);
+    expect(activationChange).toHaveBeenLastCalledWith(undefined);
     button().click();
     flushSolid();
     reply();
-    expect(activationChange).toHaveBeenLastCalledWith(true);
+    expect(activationChange).toHaveBeenLastCalledWith(expect.any(Object));
     dispose?.();
     flushSolid();
     dispose = undefined;
-    expect(activationChange).toHaveBeenLastCalledWith(false);
+    expect(activationChange).toHaveBeenLastCalledWith(undefined);
   });
 
   it('ignores unrelated responses and reports failures without replaying commands', () => {

@@ -20,6 +20,17 @@ export type DictationDraft = {
   discard(): void;
 };
 
+/** Lets the composer finish or cancel the recording that the mic button owns. */
+export type DictationControls = {
+  providerName: () => string;
+  /** Text arrives while the user speaks, not only after they finish. */
+  streams: boolean;
+  canCancel: () => boolean;
+  busy: () => boolean;
+  finish(): void;
+  cancel(): void;
+};
+
 export function DictationButton(props: {
   focusComposer: () => void;
   beginDictation?: () => DictationDraft;
@@ -30,7 +41,8 @@ export function DictationButton(props: {
   hideIdle?: boolean;
   /** The mic may have appeared or disappeared, so the toolbar has to fit again. */
   onVisibilityChange?: (available: boolean) => void;
-  onActivationChange?: (requested: boolean) => void;
+  /** Receives controls when recording starts, and undefined when it ends. */
+  onActivationChange?: (controls: DictationControls | undefined) => void;
 }) {
   const [available, setAvailable] = createSignal(false);
   const [running, setRunning] = createSignal(false);
@@ -68,6 +80,9 @@ export function DictationButton(props: {
     return !props.hideIdle && (running() || !props.hideInactive);
   };
 
+  // Wispr Flow has no link for cancelling a dictation.
+  const canCancel = () => provider() !== 'wispr';
+
   function updateStatus(nextAvailable: boolean, nextRunning: boolean, requested: boolean) {
     const activationChanged = activationRequested() !== requested;
     const needsFit =
@@ -77,7 +92,18 @@ export function DictationButton(props: {
     setRunning(nextRunning);
     if (activationChanged) {
       setActivationRequested(requested);
-      props.onActivationChange?.(requested);
+      props.onActivationChange?.(
+        requested
+          ? {
+              providerName,
+              streams: !!draft,
+              canCancel,
+              busy,
+              finish: () => request('stop'),
+              cancel: () => request('cancel'),
+            }
+          : undefined
+      );
     }
     if (needsFit) props.onVisibilityChange?.(nextAvailable);
   }
@@ -247,7 +273,7 @@ export function DictationButton(props: {
   onCleanup(() => {
     if (draft) release(draft.id);
     // The toolbar is going away too, so report the end of recording without refitting it.
-    if (activationRequested()) props.onActivationChange?.(false);
+    if (activationRequested()) props.onActivationChange?.(undefined);
     unsubscribe();
     if (pending) clearTimeout(pending.timer);
     clearInterval(refreshTimer);
@@ -270,8 +296,7 @@ export function DictationButton(props: {
           onClick={() => request(activationRequested() ? 'stop' : 'start')}
           onContextMenu={(event) => {
             event.preventDefault();
-            // Wispr Flow has no link for cancelling a dictation.
-            if (provider() === 'wispr') return;
+            if (!canCancel()) return;
             if (running() && !busy() && (provider() !== 'hex' || activationRequested()))
               request('cancel');
           }}
