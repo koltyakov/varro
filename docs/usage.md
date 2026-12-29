@@ -75,7 +75,7 @@ For WSL, open the project in a VS Code WSL window, then install and authenticate
 
 | Version | Minimum supported | Tested with this release | npm package |
 | --- | --- | --- | --- |
-| v2, recommended | 2.0.6 | 2.6.7 | `@opencode/cli` |
+| v2, recommended | 2.0.6 | 2.7.0 | `@opencode/cli` |
 | v1, still supported | 1.17.0 | 1.19.6 | `opencode-ai` |
 
 OpenCode v2.0.5 lacks the API Varro uses to reload global configuration. If you're still using it, let active sessions finish and update OpenCode before reconnecting.
@@ -804,6 +804,7 @@ This example uses supported v1-format configuration for both CLI families. It ad
         "skill": "allow",
         "webfetch": "allow",
         "websearch": "allow",
+        "execute": "allow",
         "question": "allow"
       }
     }
@@ -812,6 +813,8 @@ This example uses supported v1-format configuration for both CLI families. It ad
 ```
 
 The `"*": "deny"` rule is the read-only boundary. The prompt describes expected behavior, but it does not prevent tool calls by itself. Put the catch-all rule before the specific read-oriented allowances because OpenCode uses the last matching permission rule.
+
+OpenCode 2.7.0 removed the `webfetch` tool. Agents now open URLs with `fetch()` in Code Mode, which needs both `execute` and `webfetch`. If you defined your own `ask` agent or another agent with `"*": "deny"`, add `"execute": "allow"` to keep web access. Each file, command, or API call in a script still needs its own permission, so allowing `execute` does not allow edits or commands.
 
 Omit `model` to use the configured global model, or add a provider-qualified model such as `"model": "openai/gpt-5.6-sol"` inside the agent. Add `"default_agent": "ask"` at the top level if new sessions should select it by default.
 
@@ -1452,7 +1455,7 @@ Other settings were renamed or removed without backward compatibility. Varro no 
 ## Troubleshooting
 
 - OpenCode CLI missing: follow [First Run And Connection](#first-run-and-connection) for v2 or [Choose And Update OpenCode](#choose-and-update-opencode) for v1.
-- OpenCode CLI incompatible: Varro supports the v1 API from `1.17.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.6.7`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
+- OpenCode CLI incompatible: Varro supports the v1 API from `1.17.0` and the v2 API from `2.0.6`. This release was tested with v1 `1.19.6` and v2 `2.7.0`. Varro selects the API automatically, including when `varro.server.command` points to a custom binary such as `opencode2`. Updates use the installed CLI's package family.
 - OpenCode v2 authentication: Varro captures managed-server credentials automatically and redacts them from output. Existing local services use their registered credentials. An externally managed server can also use `OPENCODE_SERVER_PASSWORD` and `OPENCODE_SERVER_USERNAME` from the extension host's environment.
 - OpenCode v2 session settings: Varro stores mutable session annotations locally because the released v2 API cannot update session metadata. Session sharing is unavailable through this API, so its menu action is disabled. Existing v1-format configuration remains supported.
 - CLI not on `PATH`: set `varro.server.command` to the executable path.

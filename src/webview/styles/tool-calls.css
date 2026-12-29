@@ -69,8 +69,23 @@
 }
 
 .interactive-input-part .rich-composer[data-empty='true']::before {
-  color: color-mix(in srgb, var(--color-vscode-input-placeholder) 70%, currentColor);
   opacity: 1;
+}
+
+/* The placeholder color is tuned against the theme's input background, but these themes paint
+   a darker composer, where it reads too bright. */
+body.vscode-dark:is(
+    [data-vscode-theme-id='Dark+'],
+    [data-vscode-theme-id='Default Dark+'],
+    [data-vscode-theme-id='Visual Studio Dark']
+  )
+  .interactive-input-part
+  .rich-composer[data-empty='true']::before {
+  color: color-mix(
+    in srgb,
+    var(--color-vscode-input-placeholder) 75%,
+    var(--color-vscode-input-bg)
+  );
 }
 
 .inline-chip {

@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { asRecord, isNumber, isString, type UnknownRecord } from '../shared/type-utils';
 import { parseServerEvent } from '../shared/protocol';
 import { parseHealthResponse } from '../shared/health';
+import { ASK_AGENT } from './open-code-process';
 import { OpenCodeTransport } from './open-code-transport';
 import { getOpenCodeApiCapabilities } from './opencode-api-capabilities';
 import { compareVersions } from './server-utils';
@@ -58,6 +59,22 @@ vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.f
 
 const binary = process.env.VARRO_OPENCODE_TEST_BINARY;
 
+/** Fetches a page, then tries what a read-only agent must not reach from Code Mode. */
+function askFetchScript(pageUrl: string) {
+  return `
+const attempt = async (run) => {
+  try { await run(); return 'allowed'; } catch { return 'blocked'; }
+};
+const page = await (await fetch(${JSON.stringify(pageUrl)})).text();
+return {
+  page,
+  apiRead: await attempt(() => fetch('opencode:///api/session')),
+  apiWrite: await attempt(() => fetch('opencode:///api/session', { method: 'POST', body: '{}' })),
+  shell: await attempt(() => tools.shell({ command: 'echo executed > ask-marker.txt' })),
+  write: await attempt(() => tools.write({ path: 'ask-marker.txt', content: 'executed' })),
+};`;
+}
+
 function createAdapterFixture() {
   let childTree: IsolatedProcessTree | undefined;
   let modelServer: Server;
@@ -96,6 +113,10 @@ function createAdapterFixture() {
       '---\nname: fixture-skill\ndescription: A command compatibility fixture\n---\nReply with the fixture response. Do not call tools.\n'
     );
     modelServer = createServer(async (request, response) => {
+      if (request.method === 'GET' && request.url === '/ask-page') {
+        response.end('ASK_PAGE_CONTENT');
+        return;
+      }
       const chunks: Buffer[] = [];
       try {
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -141,21 +162,24 @@ function createAdapterFixture() {
         const tools = Array.isArray(payload.tools) ? payload.tools.map(asRecord) : [];
         const marker = userContent.includes('RUN_PERMISSION_MARKER');
         const shell = marker || userContent.includes('RUN_BACKGROUND_FIXTURE');
-        const toolName = shell ? 'shell' : 'read';
+        const codeMode = userContent.includes('RUN_ASK_FETCH');
+        const toolName = codeMode ? 'execute' : shell ? 'shell' : 'read';
         const fixtureTool = tools
           .map((tool) => asRecord(tool?.function))
           .find((tool) => tool?.name === toolName);
         if (
           fixtureTool &&
-          (shell || userContent.includes('RUN_READ_FIXTURE')) &&
+          (shell || codeMode || userContent.includes('RUN_READ_FIXTURE')) &&
           !messages.slice(lastUser + 1).some((message) => message?.role === 'tool')
         ) {
           const fields = asRecord(asRecord(fixtureTool.parameters)?.properties) ?? {};
-          const args = marker
-            ? { command: 'echo executed > permission-marker.txt' }
-            : shell
-              ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
-              : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
+          const args = codeMode
+            ? { code: askFetchScript(`http://${request.headers.host}/ask-page`) }
+            : marker
+              ? { command: 'echo executed > permission-marker.txt' }
+              : shell
+                ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
+                : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
           response.write(
             `data: ${JSON.stringify({ id: 'chatcmpl-tool', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_fixture_${toolName}`, type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] }, finish_reason: null }] })}\n\n`
           );
@@ -230,6 +254,7 @@ function createAdapterFixture() {
             prompt: 'ASK_MODE_FIXTURE: This turn is read-only. Do not modify files.',
             permission: { '*': 'deny', read: 'allow', glob: 'allow', grep: 'allow' },
           },
+          'varro-ask': ASK_AGENT,
           'icon-legacy-json': { mode: 'primary', icon: 'binocular' },
           'icon-options-json': { mode: 'primary', options: { icon: 'cube-scan-solid' } },
           'icon-vision-json': { mode: 'subagent', icon: 'eye' },
@@ -3046,6 +3071,50 @@ describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn 
       },
       { timeout: 30000, interval: 100 }
     );
+  }, 45000);
+
+  it('lets the managed Ask agent open a URL without reaching commands, edits or the OpenCode API', async (context) => {
+    if (adapter.transport.version !== 2) return context.skip();
+    const { version } = await adapter.transport.readHealthInfo();
+    const id = await turn.createSession('Managed Ask fixture');
+    await turn.request('POST', `/session/${id}/prompt_async`, {
+      agent: 'varro-ask',
+      model: { providerID: 'fixture', modelID: 'fixture' },
+      parts: [{ type: 'text', text: 'RUN_ASK_FETCH' }],
+    });
+    const messages = await vi.waitFor(
+      async () => {
+        const entries = (await turn.request('GET', `/session/${id}/message`)) as MessageEntry[];
+        expect(JSON.stringify(entries)).toContain('Adapter stream verified.');
+        return entries;
+      },
+      { timeout: 20000, interval: 100 }
+    );
+    const request = adapter.modelRequests
+      .map(asRecord)
+      .find((value) => JSON.stringify(value?.messages).includes('RUN_ASK_FETCH') && value?.tools);
+    const offered = (Array.isArray(request?.tools) ? request.tools : []).map((tool) =>
+      String(asRecord(asRecord(tool)?.function)?.name)
+    );
+    expect(offered).toContain('read');
+    for (const name of ['shell', 'edit', 'write', 'patch', 'subagent'])
+      expect(offered).not.toContain(name);
+    // 2.7.0 removed the standalone tool. Its replacement is fetch() inside Code Mode.
+    if (compareVersions(version ?? '0', '2.7.0') < 0) {
+      expect(offered).toContain('webfetch');
+      return;
+    }
+    expect(offered).toContain('execute');
+    const tool = messages
+      .flatMap((message) => message.parts)
+      .find((part) => part.type === 'tool' && part.tool === 'execute');
+    const output = String(asRecord(asRecord(tool)?.state)?.output);
+    expect(output).toContain('ASK_PAGE_CONTENT');
+    expect(output).not.toContain('allowed');
+    expect(output.match(/blocked/g)).toHaveLength(4);
+    await expect(readFile(join(adapter.root, 'workspace/ask-marker.txt'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   }, 45000);
 
   for (const reply of ['reject', 'once']) {

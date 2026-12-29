@@ -129,7 +129,7 @@ export function getOpenCodeConfigPaths(
   );
 }
 
-const ASK_AGENT = {
+export const ASK_AGENT = {
   description: 'Answers questions and investigates the codebase without modifying anything',
   mode: 'primary',
   prompt:
@@ -144,6 +144,9 @@ const ASK_AGENT = {
     skill: 'allow',
     webfetch: 'allow',
     websearch: 'allow',
+    // OpenCode 2.7.0 replaced the webfetch tool with fetch() inside Code Mode. Every call a script
+    // makes still needs its own permission, so commands, edits and the OpenCode API stay denied.
+    execute: 'allow',
     question: 'allow',
   },
 } as const;

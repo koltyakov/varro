@@ -84,6 +84,13 @@ const BUILT_IN_ACTIONS = new Set<string>([
   'opencode_list_mcp_resources',
   'opencode_read_mcp_resource',
   'opencode_watch_mcp_event',
+  'opencode_api',
+  'opencode_session_create',
+  'opencode_session_interrupt',
+  'opencode_session_move',
+  'opencode_session_prompt',
+  'opencode_session_rename',
+  'handoff',
 ]);
 
 export class AutoApproveJudge {
@@ -1721,7 +1728,8 @@ function buildJudgeSystemPrompt() {
     'The `edit` permission covers the file-changing `edit`, `write`, and `apply_patch` tools. `bash` and `shell` execute commands. Judge these from the actual paths, commands, and metadata.',
     '`todowrite` only manages the coding session task list; `question` asks the user; and `skill` loads instructions into context. These calls do not themselves edit files, run commands, or access the network.',
     '`task` launches a subagent, so its risk depends on the delegated instructions and available tools. `webfetch` retrieves a URL; `websearch` submits a search query; `external_directory` expands filesystem scope; and `doom_loop` asks whether to repeat an identical tool call.',
-    'For `webfetch`, allow clearly identified public documentation and other ordinary public read-only content. Return ask for local or private-network targets, credential-bearing URLs, sensitive query parameters, unclear destinations, or requests that could disclose private data.',
+    'For `webfetch`, allow clearly identified public documentation and other ordinary public read-only content. Return ask for local or private-network targets, credential-bearing URLs, sensitive query parameters, unclear destinations, or requests that could disclose private data. A method other than GET or HEAD sends data, so return ask.',
+    '`opencode_api` calls the OpenCode server API, and `opencode_session_*` acts on OpenCode sessions. GET requests that only read session, project, or catalog state may qualify. Return ask for anything that creates, prompts, changes, moves, interrupts, or deletes sessions, projects, worktrees, automations, or jobs: another session can have broader permissions than this one. Long request bodies are cut off, so details can be missing.',
     'Unknown custom or MCP tools can have arbitrary side effects. Return ask unless their behavior and exact requested action are clear.',
     'Permission patterns are OpenCode rule-matching scopes. `*` is a catch-all for that permission, not a shell glob, filesystem operation, or evidence of danger by itself. Judge the current action from its permission type, title, and metadata, and use patterns only to understand approval scope.',
     'Return allow when the action is clearly non-destructive and expected for coding work, such as checking versions, inspecting local state, or running local npm scripts/tests/builds.',

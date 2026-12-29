@@ -6160,6 +6160,8 @@ describe('OpenCodeProcess config ownership', () => {
         read: 'allow',
         glob: 'allow',
         grep: 'allow',
+        webfetch: 'allow',
+        execute: 'allow',
       },
     });
   });

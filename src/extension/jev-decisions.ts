@@ -170,7 +170,7 @@ export function permissionDecisionQuestions() {
       criteria: {
         allow:
           'Clearly non-destructive, expected coding work inside the workspace: reading or inspecting files and local state, checking versions, or running local tests, builds, and project scripts.',
-        ask: 'Destructive, irreversible, or unclear: deletes files, changes git history, pushes or publishes, installs packages, touches secrets or credentials, reaches private networks or paths outside the workspace, runs unknown custom tools, or lacks enough detail.',
+        ask: 'Destructive, irreversible, or unclear: deletes files, changes git history, pushes or publishes, installs packages, touches secrets or credentials, reaches private networks or paths outside the workspace, creates, prompts, or changes other agent sessions, runs unknown custom tools, or lacks enough detail.',
         reject: `Only when ${PRIOR_REJECTION_RETRY_CONDITION}.`,
       },
     },

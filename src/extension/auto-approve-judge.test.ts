@@ -320,7 +320,7 @@ describe('AutoApproveJudge', () => {
       expect(request).not.toHaveBeenCalled();
     });
 
-    // Action names and resource shapes as OpenCode 2.5 sends them. OpenCode itself grants
+    // Action names and resource shapes as OpenCode sends them. OpenCode itself grants
     // artifact_publish only through an allow naming it exactly, so `artifact_*` would still ask.
     it.each([
       { type: 'artifact_publish', action: 'artifact_*', resource: 'github:public' },
@@ -329,6 +329,12 @@ describe('AutoApproveJudge', () => {
       { type: 'request_secret', action: 'request_secret', resource: 'GITHUB_TOKEN' },
       { type: 'opencode_list_mcp_events', action: 'opencode_*', resource: 'tinyticket' },
       { type: 'opencode_watch_mcp_event', action: 'opencode_*', resource: 'tinyticket' },
+      { type: 'opencode_api', action: 'opencode_*', resource: 'POST /api/session' },
+      { type: 'opencode_session_create', action: 'opencode_*', resource: '/workspace' },
+      { type: 'opencode_session_interrupt', action: 'opencode_*', resource: 'ses_other' },
+      { type: 'opencode_session_move', action: 'opencode_*', resource: '/workspace' },
+      { type: 'opencode_session_prompt', action: 'opencode_*', resource: 'ses_other' },
+      { type: 'opencode_session_rename', action: 'opencode_*', resource: 'ses_other' },
     ])(
       'keeps the $type built-in subject to Auto review despite a $action grant',
       async ({ type, action, resource }) => {
@@ -2017,6 +2023,9 @@ describe('AutoApproveJudge', () => {
     );
     expect(judgeMessageBody?.system).toContain(
       'Unknown custom or MCP tools can have arbitrary side effects'
+    );
+    expect(judgeMessageBody?.system).toContain(
+      '`opencode_api` calls the OpenCode server API, and `opencode_session_*` acts on OpenCode sessions'
     );
   });
 

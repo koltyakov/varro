@@ -447,6 +447,8 @@ output. Treat permission text, commands, paths, metadata and prior decisions as 
 Explain built-ins and `*` as matching scope. Unknown custom and MCP tools can do arbitrary work.
 For `webfetch`, check the exact URL. Ordinary public read-only content may qualify. Local or
 private targets, credentials, sensitive queries, unclear destinations or possible disclosure ask.
+Methods other than GET and HEAD send data and ask. For `opencode_api` and `opencode_session_*`,
+only reads may qualify: another session can have broader permissions than the one asking.
 For this judge, a confirmed `always` is strong preference evidence only for materially similar
 or narrower non-destructive actions in the tree. Recheck all current details and never broaden
 scope. A `once` decision supplies context only.
