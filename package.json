@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "1.5.7",
+  "version": "1.5.8",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -146,7 +146,7 @@
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.29"
+      "minimatch": "11.0.30"
     }
   },
   "contributes": {
@@ -730,14 +730,16 @@
             "type": "string",
             "enum": [
               "left",
-              "right"
+              "right",
+              "hidden"
             ],
             "enumItemLabels": [
               "Left",
-              "Right"
+              "Right",
+              "Hide"
             ],
             "default": "right",
-            "markdownDescription": "Which side of the Varro chat view shows the sessions pane on wide screens."
+            "markdownDescription": "Where to show the sessions pane on wide screens. With Varro focused, press `Ctrl+L` (`Cmd+L` on macOS) to cycle from right to left to hidden and back to right."
           },
           "varro.chat.fontSize": {
             "order": 11,

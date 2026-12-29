@@ -1,5 +1,3 @@
-/* oxlint-disable anti-slop/no-unsafe-dictionary-type -- Action dispatch carries protocol payload records that each handler validates. */
-/* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Action payloads are parsed by the webview decoder before dispatch. */
 import { access, constants, stat } from 'node:fs/promises';
 import { basename, isAbsolute, resolve } from 'node:path';
 import * as vscode from 'vscode';
@@ -24,11 +22,6 @@ import type { OpenCodeServer } from './server';
 import { assertSessionInCurrentWorkspace } from './session-workspace';
 import type { UsageReportService } from './usage-report-service';
 import { isAllowedExternalUrl } from './webview-host/external-url-policy';
-
-type ConfigPayload = Extract<
-  Parameters<MessageRouterCallbacks['updateConfig']>[0],
-  Record<string, unknown>
->;
 
 type OpenPathPayload = Parameters<MessageRouterCallbacks['openPath']>[0];
 
@@ -572,22 +565,25 @@ export function createSidebarProviderActions(
       ) => Thenable<boolean> = vscode.env.openExternal;
       await openExternal(vscode.Uri.parse(url), { allowContributedOpeners: 'default' });
     },
-    updateConfig: async (payload: ConfigPayload) => {
-      await vscode.workspace
-        .getConfiguration('varro')
-        .update(
-          'chat.sessionsPaneSide',
-          payload.desktopSessionPaneSide as 'left' | 'right',
-          vscode.ConfigurationTarget.Global
-        );
-      await vscode.workspace
-        .getConfiguration('varro')
-        .update(
-          'permissions.defaultMode',
-          payload.defaultPermissionMode,
-          vscode.ConfigurationTarget.Global
-        );
-      deps.postConfigState();
+    updateConfig: async ({ desktopSessionPaneSide, defaultPermissionMode }) => {
+      const config = vscode.workspace.getConfiguration('varro');
+      const target =
+        config.inspect('chat.sessionsPaneSide')?.workspaceValue !== undefined
+          ? vscode.ConfigurationTarget.Workspace
+          : vscode.ConfigurationTarget.Global;
+      try {
+        await config.update('chat.sessionsPaneSide', desktopSessionPaneSide, target);
+        if (defaultPermissionMode !== undefined) {
+          await config.update(
+            'permissions.defaultMode',
+            defaultPermissionMode,
+            vscode.ConfigurationTarget.Global
+          );
+        }
+      } finally {
+        // Reconcile the immediate layout change even if VS Code rejected the write.
+        deps.postConfigState();
+      }
     },
     handleApiRequest: (payload) =>
       deps.restProxy.handleRequest(payload, deps.getWorkspaceDirectory()),

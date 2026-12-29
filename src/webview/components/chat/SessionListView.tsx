@@ -679,10 +679,12 @@ function activateSessionRow(
   if (revealSessionEditor(session, diffSummary)) return;
   if (props.embedded && state.activeSessionId === session.id) {
     props.onActiveSessionReselect?.();
-    return;
+  } else {
+    openSessionWithDisplayedModel(session, diffSummary);
+    if (!props.embedded) setShowSessionPicker(false);
   }
-  openSessionWithDisplayedModel(session, diffSummary);
-  if (!props.embedded) setShowSessionPicker(false);
+  // Mouse activation cancels the browser's default focus change on pointer down.
+  requestComposerFocus();
 }
 
 function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary | null) {

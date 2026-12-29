@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => {
   const config = {
     update: vi.fn(() => Promise.resolve()),
     get: vi.fn(() => true),
-    inspect: vi.fn<() => { globalValue?: string }>(),
+    inspect: vi.fn<() => { globalValue?: string; workspaceValue?: string }>(),
   };
 
   return {
@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => {
       },
       ConfigurationTarget: {
         Global: 'global',
+        Workspace: 'workspace',
       },
     },
   };
@@ -1199,6 +1200,33 @@ describe('createSidebarProviderActions', () => {
     }
   );
 
+  it.each([
+    [undefined, 'global', 'left'],
+    ['left', 'workspace', 'hidden'],
+    ['hidden', 'workspace', 'right'],
+  ] as const)(
+    'updates the sessions pane with workspace override %s without writing permissions',
+    async (workspaceValue, target, side) => {
+      const { actions, deps } = createActionFixture();
+      mocks.config.inspect.mockReturnValueOnce({ workspaceValue });
+
+      await actions.updateConfig({ desktopSessionPaneSide: side });
+
+      expect(mocks.config.update.mock.calls).toEqual([['chat.sessionsPaneSide', side, target]]);
+      expect(deps.postConfigState).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('restores the configured pane side when saving fails', async () => {
+    const { actions, deps } = createActionFixture();
+    mocks.config.update.mockRejectedValueOnce(new Error('Read-only settings'));
+
+    await expect(actions.updateConfig({ desktopSessionPaneSide: 'right' })).rejects.toThrow(
+      'Read-only settings'
+    );
+    expect(deps.postConfigState).toHaveBeenCalledOnce();
+  });
+
   it('persists supported config values and posts the refreshed state', async () => {
     const { actions, deps } = createActionFixture();
 
@@ -1207,8 +1235,7 @@ describe('createSidebarProviderActions', () => {
       defaultPermissionMode: 'full',
     });
 
-    expect(mocks.vscode.workspace.getConfiguration).toHaveBeenCalledTimes(2);
-    expect(mocks.vscode.workspace.getConfiguration).toHaveBeenNthCalledWith(1, 'varro');
+    expect(mocks.vscode.workspace.getConfiguration).toHaveBeenCalledWith('varro');
     expect(mocks.config.update.mock.calls).toEqual([
       ['chat.sessionsPaneSide', 'right', 'global'],
       ['permissions.defaultMode', 'full', 'global'],

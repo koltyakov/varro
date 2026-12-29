@@ -938,15 +938,12 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
     case 'config/update': {
       const payload = asRecord(message?.payload);
       const desktopSessionPaneSide = getDesktopSessionPaneSide(payload?.desktopSessionPaneSide);
-      const defaultPermissionMode = getPermissionMode(payload?.defaultPermissionMode);
-      return desktopSessionPaneSide && defaultPermissionMode
-        ? {
-            type,
-            payload: {
-              desktopSessionPaneSide,
-              defaultPermissionMode,
-            },
-          }
+      if (!desktopSessionPaneSide) return null;
+      if (payload?.defaultPermissionMode === undefined)
+        return { type, payload: { desktopSessionPaneSide } };
+      const defaultPermissionMode = getPermissionMode(payload.defaultPermissionMode);
+      return defaultPermissionMode
+        ? { type, payload: { desktopSessionPaneSide, defaultPermissionMode } }
         : null;
     }
 

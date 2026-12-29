@@ -110,18 +110,18 @@
   line-height: 1.35;
 }
 
-.provider-connect-dialog.permission-unsaved-dialog {
+.provider-connect-dialog:is(.permission-unsaved-dialog, .editor-draft-dialog) {
   width: min(400px, 100%);
   height: auto;
 }
 
-.permission-unsaved-dialog p {
+:is(.permission-unsaved-dialog, .editor-draft-dialog) p {
   margin: 0 0 14px;
   font-size: 12px;
   line-height: 1.5;
 }
 
-.permission-unsaved-dialog .provider-connect-actions {
+:is(.permission-unsaved-dialog, .editor-draft-dialog) .provider-connect-actions {
   flex-wrap: wrap;
 }
 

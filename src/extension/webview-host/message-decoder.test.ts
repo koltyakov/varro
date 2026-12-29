@@ -1268,6 +1268,16 @@ describe('webview message validation', () => {
     ).toBeNull();
   });
 
+  it('accepts a pane side alone but rejects an invalid permission mode when present', () => {
+    const type = 'config/update';
+    const payload = { desktopSessionPaneSide: 'hidden' };
+    expect(parseWebviewMessage({ type, payload })).toStrictEqual({ type, payload });
+    expect(
+      parseWebviewMessage({ type, payload: { ...payload, defaultPermissionMode: 'invalid' } })
+    ).toBeNull();
+    expect(parseWebviewMessage({ type, payload: { desktopSessionPaneSide: 'bottom' } })).toBeNull();
+  });
+
   it('rejects malformed payloads for typed messages', () => {
     expect(parseWebviewMessage({ type: 'webview/focus', payload: { focused: 'yes' } })).toBeNull();
     expect(parseWebviewMessage({ type: 'providers/watch', payload: { active: 'yes' } })).toBeNull();

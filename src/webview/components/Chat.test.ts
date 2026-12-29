@@ -5789,6 +5789,213 @@ describe('header status badges', () => {
     flushSolid();
   });
 
+  function pressChatShortcut(key: string, keys: KeyboardEventInit, target: EventTarget = window) {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...keys,
+    });
+    target.dispatchEvent(event);
+    flushSolid();
+    return event.defaultPrevented;
+  }
+
+  for (const { platform, modifier, other } of [
+    { platform: 'Windows', modifier: { ctrlKey: true }, other: { metaKey: true } },
+    { platform: 'Macintosh', modifier: { metaKey: true }, other: { ctrlKey: true } },
+  ]) {
+    it(`cycles right, left, hidden and right on ${platform} only in a wide view`, () => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(platform);
+      setDesktopSessionPaneSide('right');
+      renderChat();
+      captureBridgeMessages((sent) => {
+        expect(pressChatShortcut('l', modifier)).toBe(false);
+        dispatchDesktopMediaQueryChange(true);
+        flushSolid();
+        const sidebar = container!.querySelector('.chat-session-sidebar')!;
+        const composer = container!.querySelector('.rich-composer')!;
+        expect(pressChatShortcut('l', other)).toBe(false);
+        expect(pressChatShortcut('l', modifier, sidebar)).toBe(true);
+        expect(container!.querySelector('.chat-workspace-pane-right')).toBeNull();
+        expect(container!.querySelector('.chat-session-sidebar')).toBe(sidebar);
+        expect(pressChatShortcut('L', modifier, composer)).toBe(true);
+        expect(container!.querySelector('.chat-session-sidebar')).toBeNull();
+        expect(container!.querySelector('.rich-composer')).toBe(composer);
+        expect(pressChatShortcut('l', modifier, composer)).toBe(true);
+        expect(
+          container!.querySelector('.chat-workspace-pane-right .chat-session-sidebar')
+        ).not.toBeNull();
+        expect(sent.filter((message) => message.type === 'config/update')).toEqual([
+          { type: 'config/update', payload: { desktopSessionPaneSide: 'left' } },
+          { type: 'config/update', payload: { desktopSessionPaneSide: 'hidden' } },
+          { type: 'config/update', payload: { desktopSessionPaneSide: 'right' } },
+        ]);
+      });
+    });
+
+    it(`opens the active chat in the editor on ${platform} and returns to the list`, () => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(platform);
+      const model = { providerID: 'openai', modelID: 'gpt-5', variant: 'high' };
+      applyState(storePath('sessions', [session('first', 500), session('active', 400)]));
+      applyState(storePath('activeSessionId', 'active'));
+      applyState(storePath('sessionSelectedModels', { active: model }));
+      renderChat();
+      captureBridgeMessages((sent) => {
+        const composer = container!.querySelector('.rich-composer')!;
+        expect(pressChatShortcut('e', other, composer)).toBe(false);
+        expect(pressChatShortcut('e', modifier, composer)).toBe(true);
+        expect(showSessionPicker()).toBe(true);
+        expect(pressChatShortcut('e', modifier)).toBe(false);
+        expect(sent.filter((message) => message.type === 'session/open-in-editor')).toEqual([
+          {
+            type: 'session/open-in-editor',
+            payload: { sessionId: 'active', title: 'active', directory: '/repo', model },
+          },
+        ]);
+      });
+    });
+
+    it(`returns the active editor chat to the panel on ${platform} and leaves L alone`, () => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(platform);
+      desktopMediaQueryMatches = true;
+      applyState(storePath('sessions', [session('active', 500)]));
+      applyState(storePath('activeSessionId', 'active'));
+      hostWindow.__initialWebviewState = {
+        webviewContext: {
+          viewId: 'editor-1',
+          surface: 'editor',
+          initialRoute: { type: 'session', sessionId: 'original' },
+        },
+      };
+      renderChat();
+      captureBridgeMessages((sent) => {
+        const composer = container!.querySelector('.rich-composer')!;
+        expect(pressChatShortcut('l', modifier, composer)).toBe(false);
+        expect(pressChatShortcut('e', other, composer)).toBe(false);
+        expect(pressChatShortcut('e', modifier, composer)).toBe(true);
+        expect(sent).toEqual([
+          { type: 'session/open-in-sidebar', payload: { sessionId: 'active', directory: '/repo' } },
+        ]);
+      });
+    });
+  }
+
+  it('hides an open embedded picker without replacing the chat and can restore it from the list', () => {
+    desktopMediaQueryMatches = true;
+    applyState(storePath('sessions', [session('active', 500)]));
+    applyState(storePath('activeSessionId', 'active'));
+    setDesktopSessionPaneSide('left');
+    openSessionPicker();
+    renderChat();
+    const composer = container!.querySelector('.rich-composer')!;
+    const ctrl = { ctrlKey: true };
+    expect(pressChatShortcut('l', ctrl, composer)).toBe(true);
+    expect(showSessionPicker()).toBe(false);
+    expect(container!.querySelector('.rich-composer')).toBe(composer);
+    expect(getEffectiveComposerSessionId()).toBe('active');
+    click(queryButton('.chat-header-chat-desktop [aria-label="Back to sessions"]'));
+    expect(container!.querySelector('.session-list-new-session')).not.toBeNull();
+    expect(getEffectiveComposerSessionId()).toBeNull();
+    expect(pressChatShortcut('l', ctrl)).toBe(true);
+    expect(
+      container!.querySelector('.chat-workspace-pane-right .chat-session-sidebar')
+    ).not.toBeNull();
+    expect(getEffectiveComposerSessionId()).toBe('active');
+  });
+
+  it.each(['l', 'e'])(
+    'ignores other chords, repeats, composition, search and settings for %s',
+    (key) => {
+      desktopMediaQueryMatches = true;
+      applyState(storePath('sessions', [session('session-1', 500)]));
+      applyState(storePath('activeSessionId', 'session-1'));
+      renderChat();
+      captureBridgeMessages((sent) => {
+        const ctrl = { ctrlKey: true };
+        for (const keys of [
+          {},
+          { ...ctrl, metaKey: true },
+          { ...ctrl, shiftKey: true },
+          { ...ctrl, altKey: true },
+          { ...ctrl, repeat: true },
+          { ...ctrl, isComposing: true },
+        ])
+          expect(pressChatShortcut(key, keys)).toBe(false);
+        const search = container!.querySelector('.chat-session-sidebar input')!;
+        expect(pressChatShortcut(key, ctrl, search)).toBe(false);
+        setShowModels(true);
+        flushSolid();
+        expect(pressChatShortcut(key, ctrl)).toBe(false);
+        expect(
+          sent.some(
+            (message) =>
+              message.type === 'config/update' || message.type === 'session/open-in-editor'
+          )
+        ).toBe(false);
+      });
+    }
+  );
+
+  it.each([true, false])(
+    'waits for editor layout and respects current focus: focused=%s',
+    async (focused) => {
+      const html = document.documentElement;
+      const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(focused);
+      html.classList.add('varro-editor-layout-pending');
+      try {
+        renderChat();
+        const composer = container!.querySelector('.rich-composer');
+        setComposerFocusKey(1);
+        flushSolid();
+        await Promise.resolve();
+        expect(document.activeElement).not.toBe(composer);
+        html.classList.remove('varro-editor-layout-pending');
+        await Promise.resolve();
+        expect(document.activeElement === composer).toBe(focused);
+      } finally {
+        html.classList.remove('varro-editor-layout-pending');
+        hasFocus.mockRestore();
+        setComposerFocusKey(0);
+      }
+    }
+  );
+
+  it('leaves an empty editor tab alone until it has an active session', () => {
+    desktopMediaQueryMatches = true;
+    hostWindow.__initialWebviewState = {
+      webviewContext: {
+        viewId: 'editor-1',
+        surface: 'editor',
+        initialRoute: { type: 'new-session' },
+      },
+    };
+    renderChat();
+    captureBridgeMessages(() => {
+      expect(pressChatShortcut('l', { ctrlKey: true })).toBe(false);
+      expect(pressChatShortcut('e', { ctrlKey: true })).toBe(false);
+    });
+  });
+
+  it('keeps Ctrl+E local to an existing chat on a host with editor support', () => {
+    desktopMediaQueryMatches = true;
+    renderChat();
+    captureBridgeMessages(() => {
+      const ctrl = { ctrlKey: true };
+      expect(pressChatShortcut('e', ctrl)).toBe(false);
+      applyState(storePath('sessions', [session('session-1', 500)]));
+      applyState(storePath('activeSessionId', 'session-1'));
+      hostWindow.__initialWebviewState = { hostCapabilities: { editors: false } };
+      expect(pressChatShortcut('e', ctrl)).toBe(false);
+      expect(showSessionPicker()).toBe(false);
+      delete hostWindow.__initialWebviewState;
+      expect(pressChatShortcut('e', ctrl, container!.querySelector('.chat-session-sidebar')!)).toBe(
+        false
+      );
+      expect(pressChatShortcut('e', ctrl)).toBe(true);
+    });
+  });
+
   it('renders the desktop session pane on the right when configured', async () => {
     applyState(storePath('sessions', [session('session-1', 500), session('session-2', 400)]));
     applyState(storePath('activeSessionId', 'session-1'));

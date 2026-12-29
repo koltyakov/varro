@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- This module is the webview I/O decoder and must inspect untrusted message representations. */
-import { isPermissionMode } from '../../shared/protocol';
+import { isDesktopSessionPaneSide, isPermissionMode } from '../../shared/protocol';
 import type { DesktopSessionPaneSide, PermissionMode } from '../../shared/protocol';
 import { MAX_NATIVE_PDF_TOTAL_BYTES } from '../../shared/native-pdf';
 
@@ -63,7 +63,7 @@ export function hasOwn<T extends object>(object: T, key: PropertyKey): key is ke
 }
 
 export function getDesktopSessionPaneSide(value: unknown): DesktopSessionPaneSide | null {
-  return value === 'left' || value === 'right' ? value : null;
+  return isDesktopSessionPaneSide(value) ? value : null;
 }
 
 export function getPermissionMode(value: unknown): PermissionMode | null {

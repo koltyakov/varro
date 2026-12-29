@@ -6,13 +6,13 @@ import {
   isDatabaseTableReference,
 } from './database-context';
 import {
+  isDesktopSessionPaneSide,
   isPermissionMode,
   isSafePersistedSessionId,
   parseServerEvent,
   type ChatModelSelection,
   type ClipboardImageSnapshot,
   type ContextLineRange,
-  type DesktopSessionPaneSide,
   type DroppedFile,
   type EditorContext,
   type InlineProblemAttachment,
@@ -1107,10 +1107,6 @@ function isServerStatus(value: UnknownRecord | null): value is ServerStatus {
     default:
       return false;
   }
-}
-
-function isDesktopSessionPaneSide<T>(value: T): value is T & DesktopSessionPaneSide {
-  return value === 'left' || value === 'right';
 }
 
 function isWebviewThemeKind<T>(value: T): value is T & WebviewThemeKind {

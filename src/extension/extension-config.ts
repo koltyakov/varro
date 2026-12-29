@@ -5,6 +5,7 @@ import {
   DEFAULT_RESET_WARNING_DAYS,
 } from '../shared/provider-limit-config';
 import {
+  isDesktopSessionPaneSide,
   isPermissionMode,
   type BusySendMode,
   type DesktopSessionPaneSide,
@@ -120,7 +121,7 @@ function readPromptCacheWarningTokens(config: vscode.WorkspaceConfiguration): nu
 
 function readDesktopSessionPaneSide(config: vscode.WorkspaceConfiguration): DesktopSessionPaneSide {
   const value = config.get<unknown>('chat.sessionsPaneSide');
-  return value === 'left' || value === 'right' ? value : DEFAULT_DESKTOP_SESSION_PANE_SIDE;
+  return isDesktopSessionPaneSide(value) ? value : DEFAULT_DESKTOP_SESSION_PANE_SIDE;
 }
 
 function readBusySendMode(config: vscode.WorkspaceConfiguration): BusySendMode {

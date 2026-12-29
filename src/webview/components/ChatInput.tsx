@@ -1317,14 +1317,25 @@ export function ChatInput(
   createEffect(composerFocusKey, (focusKey) => {
     if (focusKey === 0) return;
 
-    queueMicrotask(() => {
+    const focus = () => {
       // An open side question covers this composer and answers the request itself.
       if (richEditorRef && !richEditorRef.closest('.chat-main-column-shell[inert]')) {
         richEditorRef.focus();
         setCaretPosition(inputText().length);
         setIsFocused(true);
       }
+    };
+    // A newly opened editor can receive focus-input while its first layout is still hidden.
+    const html = document.documentElement;
+    const pending = () => html.classList.contains('varro-editor-layout-pending');
+    if (!pending()) return queueMicrotask(focus);
+    const observer = new MutationObserver(() => {
+      if (pending()) return;
+      observer.disconnect();
+      if (document.hasFocus() && document.activeElement === document.body) focus();
     });
+    observer.observe(html, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
   });
 
   // Message editing reuses this composer: entering edit mode stashes the

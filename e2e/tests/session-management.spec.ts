@@ -1,6 +1,130 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: These E2E checks inspect controlled session state exposed by the harness browser global. */
 import { expect, test } from '@playwright/test';
+import type { WebviewMessage } from '../../src/shared/protocol';
 import { getE2EState } from './helpers';
+
+test('the sessions pane cycles without interrupting a draft and restores each choice on reload', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1400, height: 846 });
+  // Stand in for VS Code settings: bootstrap only from the value sent by the previous webview.
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      varroInitialStateOverrides: {
+        desktopSessionPaneSide: sessionStorage.getItem('pane') ?? 'right',
+      },
+    });
+  });
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  const pane = page.locator('.chat-session-sidebar');
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  const expectPane = async (side: string) => {
+    await expect(composer).toBeVisible();
+    if (side === 'hidden') {
+      await expect(pane).toBeHidden();
+      await expect
+        .poll(() =>
+          page
+            .locator('.chat-main-shell')
+            .evaluate((el) => el.clientWidth === el.parentElement!.clientWidth)
+        )
+        .toBe(true);
+      await expect(page.getByRole('button', { name: 'Back to sessions' })).toBeVisible();
+    } else {
+      await expect(pane).toBeVisible();
+      await expect
+        .poll(() => pane.evaluate((el) => el.getBoundingClientRect().left < innerWidth / 2))
+        .toBe(side === 'left');
+    }
+  };
+  await expectPane('right');
+  for (const side of ['left', 'hidden', 'right']) {
+    await page.evaluate(() => {
+      const send = window.__sendToExtension;
+      window.__sendToExtension = (message) => {
+        const request = message as WebviewMessage;
+        if (request.type === 'config/update') {
+          sessionStorage.setItem('pane', request.payload.desktopSessionPaneSide);
+        }
+        return send?.(message);
+      };
+    });
+    await composer.fill('Keep this draft');
+    await page.keyboard.press('ControlOrMeta+l');
+    await expectPane(side);
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveText('Keep this draft');
+    expect(await page.evaluate(() => sessionStorage.getItem('pane'))).toBe(side);
+    await page.reload();
+    await expectPane(side);
+  }
+});
+
+for (const width of [480, 1400]) {
+  test(`clicking a session focuses its composer at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 846 });
+    await page.goto('/e2e/harness/index.html?scenario=session-search');
+    const composer = page.getByRole('textbox', { name: 'Message composer' });
+    await composer.fill('Unsent draft');
+    await page.getByRole('textbox', { name: 'Search sessions' }).click();
+    await page.locator('.session-item:visible').filter({ hasText: 'Beta rollout notes' }).click();
+    await expect(
+      page.locator('.chat-header-title-text:visible').filter({ hasText: 'Beta rollout notes' })
+    ).toBeVisible();
+    await expect(composer).toBeFocused();
+    await expect(composer).toHaveText('Unsent draft');
+  });
+}
+
+test('the editor shortcut returns the sidebar to the sessions list', async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 846 });
+  await page.goto('/e2e/harness/index.html?scenario=session-search');
+  const session = page.locator('.session-item').filter({ hasText: 'Beta rollout notes' });
+  await session.click();
+  await expect(session).toBeHidden();
+  await page.getByRole('textbox', { name: 'Message composer' }).press('ControlOrMeta+e');
+  await expect(session).toBeVisible();
+});
+
+test('the editor shortcut asks before discarding a draft and returns only on confirmation', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      varroInitialStateOverrides: {
+        webviewContext: {
+          viewId: 'editor-test',
+          surface: 'editor',
+          initialRoute: { type: 'session', sessionId: 'session-restored' },
+        },
+      },
+    });
+  });
+  await page.goto('/e2e/harness/index.html?scenario=restored-session');
+  const composer = page.getByRole('textbox', { name: 'Message composer' });
+  await composer.fill('Editor draft');
+  await page.evaluate(() => {
+    const send = window.__sendToExtension;
+    window.__sendToExtension = (message) => {
+      const request = message as WebviewMessage;
+      if (request.type === 'session/open-in-sidebar')
+        sessionStorage.setItem('returned', request.payload.sessionId);
+      return send?.(message);
+    };
+  });
+  const dialog = page.getByRole('alertdialog', { name: 'Move chat to sidebar?' });
+  await composer.press('ControlOrMeta+e');
+  await expect(dialog.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText('Editor draft');
+  expect(await page.evaluate(() => sessionStorage.getItem('returned'))).toBeNull();
+
+  await composer.press('ControlOrMeta+e');
+  await dialog.getByRole('button', { name: 'Discard draft and move' }).click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => sessionStorage.getItem('returned'))).toBe('session-restored');
+});
 
 test('typing in an empty session list starts a draft without clicking the composer', async ({
   page,

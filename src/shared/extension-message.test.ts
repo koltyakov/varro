@@ -964,7 +964,7 @@ describe('parseExtensionMessage', () => {
         debugShowQuotaWarning: true,
         autoAttachProblems: false,
         autoAttachActiveFile: false,
-        desktopSessionPaneSide: 'left',
+        desktopSessionPaneSide: 'hidden',
         defaultPermissionMode: 'full',
         chatFontSize: 13,
         chatEditorFontSize: 12,

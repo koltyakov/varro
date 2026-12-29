@@ -632,7 +632,9 @@ Opening a session fetches the newest 200 messages. Scrolling to the top automati
 
 If you were reading earlier messages when you left a conversation, opening it again returns to the same place. When replies arrived in the meantime, the jump button above the composer reads **New replies**. A conversation you left at its end opens at the latest message, as does one opened from a notification or with a permission or question waiting. Reading positions stay in memory for up to 8 hours, for the 20 most recently left conversations, and a window reload clears them.
 
-On large layouts, Varro can keep a persistent session pane beside the chat. Use `varro.chat.sessionsPaneSide` to choose whether that pane appears on the left or right.
+With the sidebar chat focused, press `Ctrl+E` or `Cmd+E` on macOS to open the current session in an editor tab. Press the same shortcut in that tab to move the chat back to the sidebar and close the tab. The tab and sidebar keep separate drafts. If the tab has an unsent draft or attachments, Varro asks before discarding them.
+
+With Varro focused in the wide layout, press `Ctrl+L` or `Cmd+L` on macOS to cycle the sessions list through **Right → Left → Hidden → Right**. Varro saves your choice in `varro.chat.sessionsPaneSide`. When the pane is hidden, use **Back to sessions** to browse the list without changing your preference.
 
 If the sidebar is hidden, Varro can show VS Code notifications when a plan is ready, a top-level session fails, or the agent is blocked on a permission or question. The Varro view icon shows a badge with the number of permissions and questions waiting outside the visible chat. It also exposes a status bar item that summarizes waiting or completed top-level sessions, including ordinary completed sessions that do not produce a notification, and alerts in sibling workspaces. Clicking that item opens pending-attention sessions first, otherwise it focuses Varro.
 
@@ -1358,7 +1360,7 @@ Chat:
 - `varro.chat.groupActiveEdits` - treat file edits in the running turn like other tool calls: a running edit or patch shows in the active tool row, then joins `Explored` when it finishes, instead of keeping its own row until you reopen the chat. Several edits from one step, whether parallel calls or one patch that changes many files, share one active tool row, the same height as any other, that says how many files are being edited and, once edits finish, the lines added and removed. Turning it on mid-turn groups finished edits immediately. Defaults to `false`
 - `varro.chat.remoteImages` - `off`, `ask`, or `on` for HTTPS Markdown image previews; user settings only; defaults to `ask`
 - `varro.chat.showChangedFiles` - show the [changed-files panel](#changed-files-panel) above the chat input; defaults to `false`
-- `varro.chat.sessionsPaneSide` - on large screens, show the sessions pane on the `left` or `right`; defaults to `right`
+- `varro.chat.sessionsPaneSide` - on large screens, use `left`, `right` (default), or `hidden` (**Hide**)
 - `varro.chat.fontSize` - chat text size from `6` through `100`; defaults to `null`, which uses VS Code's `chat.fontSize`. Tool and diff editor content follows `chat.editor.fontSize`
 
 The chat input shows elapsed time during active turns. When three or more panels are visible above the input, Varro groups them into tabs.

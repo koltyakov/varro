@@ -3441,6 +3441,10 @@ describe('SidebarProvider editor panels', () => {
     editor.panel.webview.postMessage.mockClear();
     await provider.openSessionInEditor('session-1');
     expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(highlight);
+    const focus = { type: 'command/focus-input' };
+    expect(editor.panel.webview.postMessage).toHaveBeenCalledWith(focus);
+    expect(otherEditor.panel.webview.postMessage).not.toHaveBeenCalledWith(focus);
+    expect(posted).not.toContainEqual(focus);
     expect(editor.panel.webview.postMessage).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: 'command/open-session' })
     );
@@ -3457,6 +3461,9 @@ describe('SidebarProvider editor panels', () => {
     await provider.openSessionInEditor('root-session', 'Root', undefined, 'root-session');
     await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
     editor.receive({ type: 'ready' });
+    await waitFor(() =>
+      expect(editor.panel.webview.postMessage).toHaveBeenCalledWith({ type: 'command/focus-input' })
+    );
     editor.receive({
       type: 'commands/state',
       payload: { canAbort: false, canSwitchSessions: true, model: null },

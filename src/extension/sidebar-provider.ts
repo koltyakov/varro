@@ -2305,6 +2305,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       } else {
         existing.webviewSession.queueCommand({ type: 'command/highlight-session' });
       }
+      existing.webviewSession.requestInputFocus();
       if (inWindow) await this.moveEditorToCompactWindow(existing.panel);
       return;
     }
@@ -2387,7 +2388,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
       { enableScripts: true, retainContextWhenHidden: true }
     );
-    await this.attachEditorPanel(panel, route, `editor-${Date.now()}-${++this.nextEditorId}`);
+    const endpoint = await this.attachEditorPanel(
+      panel,
+      route,
+      `editor-${Date.now()}-${++this.nextEditorId}`
+    );
+    if (route.type === 'session') endpoint?.webviewSession.requestInputFocus();
     return panel;
   }
 
@@ -2483,6 +2489,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     editorEndpoint.panelDisposables.push(viewStateDisposable, disposeDisposable);
     await endpoint.webviewSession.resolve(panel);
     if (!retainsContext && !panel.visible) endpoint.webviewSession.suspend();
+    return editorEndpoint;
   }
 
   private editorRouteChanged(viewId: string, route: WebviewRoute) {

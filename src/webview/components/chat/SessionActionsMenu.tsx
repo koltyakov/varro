@@ -89,6 +89,36 @@ export function createSessionActionsState(
   };
 }
 
+export function openSessionInSidebar(session: Session): boolean {
+  return postMessage({
+    type: 'session/open-in-sidebar',
+    payload: { sessionId: session.id, directory: session.directory },
+  });
+}
+
+export function openSessionAsEditor(session: Session, inWindow = false): boolean {
+  if (!supportsEditors()) return false;
+  const model =
+    getSelectedModelForSession(session.id) ??
+    (session.model
+      ? {
+          providerID: session.model.providerID,
+          modelID: session.model.id,
+          variant: session.model.variant,
+        }
+      : undefined);
+  return postMessage({
+    type: 'session/open-in-editor',
+    payload: {
+      sessionId: session.id,
+      directory: session.directory,
+      title: session.title,
+      model,
+      inWindow: inWindow || undefined,
+    },
+  });
+}
+
 export function SessionActionsMenu(props: {
   session: Session;
   state: SessionActionsState;
@@ -111,36 +141,9 @@ export function SessionActionsMenu(props: {
   const isReadOnlyTransfer = () => props.session.transfer?.available === false;
 
   const openAsEditor = (inWindow = false) => {
-    const sessionId = props.session.id;
-    const directory = props.session.directory;
-    const title = props.session.title;
-    const selectedModel = getSelectedModelForSession(sessionId);
-    const sessionModel = props.session.model;
-    const model = selectedModel
-      ? {
-          providerID: selectedModel.providerID,
-          modelID: selectedModel.modelID,
-          variant: selectedModel.variant,
-        }
-      : sessionModel
-        ? {
-            providerID: sessionModel.providerID,
-            modelID: sessionModel.id,
-            variant: sessionModel.variant,
-          }
-        : undefined;
+    const session = props.session;
     props.state.close();
-    const posted = postMessage({
-      type: 'session/open-in-editor',
-      payload: {
-        sessionId,
-        directory,
-        title,
-        model,
-        inWindow: inWindow || undefined,
-      },
-    });
-    if (posted) props.onOpenAsEditor?.(sessionId);
+    if (openSessionAsEditor(session, inWindow)) props.onOpenAsEditor?.(session.id);
   };
 
   const beginRename = () => {
@@ -247,13 +250,9 @@ export function SessionActionsMenu(props: {
                   type="button"
                   role="menuitem"
                   onClick={() => {
-                    const sessionId = props.session.id;
-                    const directory = props.session.directory;
+                    const session = props.session;
                     props.state.close();
-                    postMessage({
-                      type: 'session/open-in-sidebar',
-                      payload: { sessionId, directory },
-                    });
+                    openSessionInSidebar(session);
                   }}
                 >
                   Open

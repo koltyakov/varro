@@ -606,12 +606,8 @@ export function ChatWorkspace(props: {
         <div
           class={`chat-workspace ${props.isDesktopSessionPaneRight ? 'chat-workspace-pane-right' : ''}`}
         >
-          <Show when={props.showDesktopSessionPane} fallback={mainShell()}>
-            <>
-              {mainShell()}
-              {sessionSidebar()}
-            </>
-          </Show>
+          {mainShell()}
+          <Show when={props.showDesktopSessionPane}>{sessionSidebar()}</Show>
         </div>
       </Show>
     </div>

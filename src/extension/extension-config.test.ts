@@ -426,8 +426,10 @@ describe('readExtensionConfigState', () => {
 
   it('reads the sessions pane side and defaults to the contributed side', () => {
     expect(readExtensionConfigState().desktopSessionPaneSide).toBe('right');
-    mocks.values.set('varro.chat.sessionsPaneSide', 'left');
-    expect(readExtensionConfigState().desktopSessionPaneSide).toBe('left');
+    for (const side of ['left', 'hidden', 'right']) {
+      mocks.values.set('varro.chat.sessionsPaneSide', side);
+      expect(readExtensionConfigState().desktopSessionPaneSide).toBe(side);
+    }
     mocks.values.set('varro.chat.sessionsPaneSide', 'bottom');
     expect(readExtensionConfigState().desktopSessionPaneSide).toBe('right');
   });

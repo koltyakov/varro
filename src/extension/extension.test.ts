@@ -1835,6 +1835,18 @@ describe('extension manifest', () => {
     });
   });
 
+  it('offers Hide without taking over native editor shortcuts', () => {
+    expect(configurationProperties()['varro.chat.sessionsPaneSide']).toMatchObject({
+      enum: ['left', 'right', 'hidden'],
+      enumItemLabels: ['Left', 'Right', 'Hide'],
+      default: 'right',
+    });
+    for (const { key, mac } of packageJson.contributes.keybindings) {
+      expect(key).not.toMatch(/^ctrl\+[le]$/i);
+      expect(mac).not.toMatch(/^(cmd|ctrl)\+[le]$/i);
+    }
+  });
+
   it('groups settings into uniquely titled categories with an explicit order', () => {
     const groups = packageJson.contributes.configuration;
 

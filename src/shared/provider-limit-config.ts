@@ -58,11 +58,14 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'autoAttachProblems'
   | 'autoAttachActiveFile'
   | 'desktopSessionPaneSide'
-  | 'defaultPermissionMode'
->;
+> & { defaultPermissionMode?: PermissionMode };
 
 export type ExtensionConfigSnapshot = WebviewConfigUpdatePayload &
   Pick<
     ExtensionConfigState,
-    'chatFontSize' | 'chatEditorFontSize' | 'chatFontFamily' | 'remoteImages'
+    | 'defaultPermissionMode'
+    | 'chatFontSize'
+    | 'chatEditorFontSize'
+    | 'chatFontFamily'
+    | 'remoteImages'
   >;

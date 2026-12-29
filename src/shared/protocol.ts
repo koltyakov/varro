@@ -1021,7 +1021,12 @@ export type WindowChatTheme = {
   counterpart: { name: string; kind: WebviewThemeKind; colors: Record<string, string> } | null;
 };
 
-export type DesktopSessionPaneSide = 'left' | 'right';
+export type DesktopSessionPaneSide = 'left' | 'right' | 'hidden';
+
+export function isDesktopSessionPaneSide<T>(value: T): value is T & DesktopSessionPaneSide {
+  return value === 'left' || value === 'right' || value === 'hidden';
+}
+
 /** How plain Enter delivers a message while the session is busy; Cmd/Ctrl+Enter uses the other. */
 export type BusySendMode = 'queue' | 'steer';
 export type DraftScope = 'shared' | 'perSession';
