@@ -106,6 +106,26 @@ function mount(remote = false) {
 }
 
 describe('DictationButton', () => {
+  it('starts and finishes Wispr Flow but leaves cancelling to its app', () => {
+    mount();
+    reply(true, true, undefined, 'idle', 'wispr');
+    expect(button().getAttribute('aria-label')).toBe('Start Wispr Flow dictation');
+    button().click();
+    flushSolid();
+    reply(true, true, undefined, 'recording', 'wispr');
+    expect(button().getAttribute('aria-pressed')).toBe('true');
+    const sent = mocks.post.mock.calls.length;
+    button().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    expect(mocks.post).toHaveBeenCalledTimes(sent);
+    button().click();
+    flushSolid();
+    expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({
+      payload: { action: 'stop', provider: 'wispr' },
+    });
+    reply(true, true, undefined, 'processing', 'wispr');
+    expect(button().getAttribute('aria-pressed')).toBe('false');
+  });
   it('labels Hex, preserves focus, and routes start, finish, and cancel to Hex', () => {
     mount();
     flushSolid();

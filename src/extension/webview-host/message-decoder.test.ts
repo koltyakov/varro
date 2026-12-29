@@ -84,7 +84,7 @@ describe('webview message validation', () => {
       expect(parseWebviewMessage(scoped)).toEqual(
         action === 'stop' || action === 'cancel' ? scoped : null
       );
-      for (const provider of ['handy', 'hex']) {
+      for (const provider of ['handy', 'hex', 'wispr']) {
         const withProvider = { ...message, payload: { ...message.payload, provider } };
         expect(parseWebviewMessage(withProvider)).toEqual(withProvider);
       }

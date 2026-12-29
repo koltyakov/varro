@@ -111,7 +111,10 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
           (!recordingId ||
             recordingId.length > 128 ||
             (action !== 'cancel' && action !== 'stop'))) ||
-        (provider !== undefined && provider !== 'handy' && provider !== 'hex') ||
+        (provider !== undefined &&
+          provider !== 'handy' &&
+          provider !== 'hex' &&
+          provider !== 'wispr') ||
         (action !== 'status' && action !== 'start' && action !== 'stop' && action !== 'cancel')
       )
         return null;

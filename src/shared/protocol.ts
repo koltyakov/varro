@@ -1240,7 +1240,7 @@ export type RalphStatePayload = {
   activeIds: string[];
 };
 
-export type DictationProvider = 'handy' | 'hex';
+export type DictationProvider = 'handy' | 'hex' | 'wispr';
 export type DictationAction = 'status' | 'start' | 'stop' | 'cancel';
 export type DictationRecordingState = 'idle' | 'recording' | 'processing' | 'unknown';
 export type DictationStatus = {

@@ -143,7 +143,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         (payload.disabledReason !== undefined && !isString(payload.disabledReason)) ||
         (payload.provider !== undefined &&
           payload.provider !== 'handy' &&
-          payload.provider !== 'hex') ||
+          payload.provider !== 'hex' &&
+          payload.provider !== 'wispr') ||
         (payload.state !== 'idle' &&
           payload.state !== 'recording' &&
           payload.state !== 'processing' &&
@@ -164,7 +165,11 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       if (payload.error !== undefined) result.error = payload.error;
       if (payload.recordingId !== undefined) result.recordingId = payload.recordingId;
       if (payload.disabledReason !== undefined) result.disabledReason = payload.disabledReason;
-      if (payload.provider === 'handy' || payload.provider === 'hex')
+      if (
+        payload.provider === 'handy' ||
+        payload.provider === 'hex' ||
+        payload.provider === 'wispr'
+      )
         result.provider = payload.provider;
       if (isNumber(payload.revision)) result.revision = payload.revision;
       return { type, payload: result };

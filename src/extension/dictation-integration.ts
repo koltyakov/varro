@@ -4,17 +4,27 @@ import { HandyIntegration } from './handy-integration';
 import { HexIntegration } from './hex-integration';
 import { HexRecording } from './hex-recording';
 import type { DictationTarget } from './hex-recording';
+import { WisprIntegration } from './wispr-integration';
+
+const PROVIDER_NAMES: Record<DictationProvider, string> = {
+  handy: 'Handy',
+  hex: 'Hex',
+  wispr: 'Wispr Flow',
+};
 
 type DictationRequestTarget = DictationTarget & { recordingId?: string };
 
 export class DictationIntegration {
   private readonly handy = new HandyIntegration();
   private readonly hex = new HexIntegration();
+  private readonly wispr = new WisprIntegration();
   private recording?: HexRecording;
   private queuedStart?: DictationTarget;
   private pending: Promise<DictationStatus> | undefined;
   private pendingAction: DictationAction | undefined;
   private owner: DictationProvider | undefined;
+  /** View that started the current Handy or Wispr Flow recording. Hex tracks its own. */
+  private ownerViewId: string | undefined;
   private selected: DictationProvider | undefined;
   private readonly observations = new Map<
     DictationProvider,
@@ -50,16 +60,8 @@ export class DictationIntegration {
       // A late cleanup must never reach the CLI or stop a newer recording.
       return Promise.resolve(this.idle());
     }
-    const recordingViewId = current?.target.viewId ?? this.hex.recordingViewId;
-    if (recordingViewId !== undefined && target?.viewId !== recordingViewId) {
-      return Promise.resolve({
-        available: true,
-        running: false,
-        provider: 'hex',
-        state: 'idle',
-        disabledReason: 'Hex is recording in another Varro view.',
-      });
-    }
+    const elsewhere = this.recordingElsewhere(target?.viewId);
+    if (elsewhere) return Promise.resolve(elsewhere);
     if (current && action === 'cancel' && target?.recordingId) {
       this.release(target.viewId);
       return Promise.resolve(this.idle());
@@ -81,6 +83,9 @@ export class DictationIntegration {
         return this.pending.then(() => this.request(action, onState, provider, target));
       }
       return this.pending.then((status) => {
+        // The pending command may have just started recording for another view.
+        const startedElsewhere = this.recordingElsewhere(target?.viewId);
+        if (startedElsewhere) return startedElsewhere;
         const result = { ...status };
         if (action !== 'status') result.error = 'Another dictation command is still pending.';
         return result;
@@ -106,15 +111,34 @@ export class DictationIntegration {
     this.recording = undefined;
     this.handy.dispose();
     this.hex.dispose();
+    this.wispr.dispose();
   }
 
   release(viewId: string): void {
     if (this.queuedStart?.viewId === viewId) this.queuedStart = undefined;
+    // Handy may never report the end of a recording, so let another view stop it.
+    // Flow's end is always observed, and a hidden chat still owns its recording.
+    if (this.ownerViewId === viewId && this.owner === 'handy') this.ownerViewId = undefined;
     if (this.recording?.target.viewId !== viewId) return;
     this.recording.cancel();
     this.recording = undefined;
     this.owner = undefined;
     this.observations.delete('hex');
+  }
+
+  /** What a view sees while a different view is recording. */
+  private recordingElsewhere(viewId: string | undefined): DictationStatus | undefined {
+    const hexViewId = this.recording?.target.viewId ?? this.hex.recordingViewId;
+    const provider = hexViewId === undefined ? this.owner : 'hex';
+    const recordingViewId = hexViewId ?? this.ownerViewId;
+    if (!provider || recordingViewId === undefined || recordingViewId === viewId) return undefined;
+    return {
+      available: true,
+      running: false,
+      provider,
+      state: 'idle',
+      disabledReason: `${PROVIDER_NAMES[provider]} is recording in another Varro view.`,
+    };
   }
 
   private idle(error?: string): DictationStatus {
@@ -171,12 +195,18 @@ export class DictationIntegration {
     let provider = this.owner ?? (action === 'start' ? undefined : requestedProvider);
     let observed: DictationStatus | undefined;
     if (!provider) {
-      const [handy, hex] = await Promise.all([
+      const [handy, hex, wispr] = await Promise.all([
         this.handy.request('status'),
         this.hex.request('status'),
+        this.wispr.request('status'),
       ]);
-      provider = hex.running ? 'hex' : handy.running ? 'handy' : hex.available ? 'hex' : 'handy';
-      observed = provider === 'handy' ? handy : hex;
+      const statuses = { hex, handy, wispr };
+      const preference = ['hex', 'handy', 'wispr'] as const;
+      provider =
+        preference.find((name) => statuses[name].running) ??
+        preference.find((name) => statuses[name].available) ??
+        'handy';
+      observed = statuses[provider];
     }
     if (this.disposed) return { available: false, running: false, state: 'idle' };
     if (recording !== this.recording) return this.idle();
@@ -193,6 +223,8 @@ export class DictationIntegration {
       // another app starts running meanwhile.
       if (status.state === 'recording' || status.state === 'processing') this.owner = provider;
       else if (!status.error && status.state === 'idle') this.owner = undefined;
+      if (status.state !== 'recording') this.ownerViewId = undefined;
+      else if (action === 'start' && provider !== 'hex') this.ownerViewId = target?.viewId;
       const result = { ...status, provider, revision: ++this.revision };
       this.observations.set(provider, { rawRevision: status.revision ?? -1, status: result });
       return result;
@@ -205,9 +237,11 @@ export class DictationIntegration {
         ? observed
         : provider === 'handy'
           ? await this.handy.request(action, observe)
-          : recording
-            ? await this.hex.request(action, observe, recording)
-            : await this.hex.request(action, observe);
+          : provider === 'wispr'
+            ? await this.wispr.request(action, observe)
+            : recording
+              ? await this.hex.request(action, observe, recording)
+              : await this.hex.request(action, observe);
     if (provider === 'hex' && recording) {
       if (this.recording !== recording) return this.idle();
       if (!recording.active) this.recording = undefined;

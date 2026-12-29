@@ -31,7 +31,7 @@ describe('parseExtensionMessage', () => {
     };
     expectAccepted(message);
     expectAccepted({ ...message, payload: { ...message.payload, recordingId: 'start' } });
-    for (const provider of ['handy', 'hex']) {
+    for (const provider of ['handy', 'hex', 'wispr']) {
       const withProvider = { ...message, payload: { ...message.payload, provider } };
       expectAccepted(withProvider);
     }

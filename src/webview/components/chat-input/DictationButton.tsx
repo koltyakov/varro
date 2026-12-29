@@ -8,6 +8,11 @@ import { UiIcon } from '../UiIcon';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
 
 const REQUEST_TIMEOUT_MS = 25_000;
+const PROVIDER_NAMES: Record<DictationProvider, string> = {
+  handy: 'Handy',
+  hex: 'Hex',
+  wispr: 'Wispr Flow',
+};
 
 export type DictationDraft = {
   current(): boolean;
@@ -31,7 +36,7 @@ export function DictationButton(props: {
   const [running, setRunning] = createSignal(false);
   const [disabledReason, setDisabledReason] = createSignal<string>();
   const [provider, setProvider] = createSignal<DictationProvider>();
-  const providerName = () => (provider() === 'hex' ? 'Hex' : 'Handy');
+  const providerName = () => PROVIDER_NAMES[provider() ?? 'handy'];
   // Prefer observed app state; Handy can fall back to the requested state
   // when its optional lifecycle logs are unavailable.
   const [activationRequested, setActivationRequested] = createSignal(false);
@@ -52,7 +57,9 @@ export function DictationButton(props: {
       : activationRequested()
         ? draft
           ? 'Pause to insert text. Click to finish or right-click to discard.'
-          : 'Click to finish dictation'
+          : provider() === 'wispr'
+            ? 'Click to finish dictation. To discard it, cancel in Wispr Flow.'
+            : 'Click to finish dictation'
         : 'Click to dictate. Click again when done.';
 
   const visible = () => {
@@ -263,6 +270,8 @@ export function DictationButton(props: {
           onClick={() => request(activationRequested() ? 'stop' : 'start')}
           onContextMenu={(event) => {
             event.preventDefault();
+            // Wispr Flow has no link for cancelling a dictation.
+            if (provider() === 'wispr') return;
             if (running() && !busy() && (provider() !== 'hex' || activationRequested()))
               request('cancel');
           }}

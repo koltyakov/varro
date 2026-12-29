@@ -17,9 +17,11 @@ vi.mock('vscode', () => ({
 import { DictationIntegration } from './dictation-integration';
 import { HandyIntegration } from './handy-integration';
 import { HexIntegration } from './hex-integration';
+import { WisprIntegration } from './wispr-integration';
 
 const handy = vi.spyOn(HandyIntegration.prototype, 'request');
 const hex = vi.spyOn(HexIntegration.prototype, 'request');
+const wispr = vi.spyOn(WisprIntegration.prototype, 'request');
 const disposeHandy = vi.spyOn(HandyIntegration.prototype, 'dispose').mockImplementation(() => {});
 const disposeHex = vi.spyOn(HexIntegration.prototype, 'dispose').mockImplementation(() => {});
 
@@ -40,10 +42,12 @@ beforeEach(() => {
   mocks.env.remoteName = undefined;
   handy.mockImplementation(respond);
   hex.mockImplementation(respond);
+  wispr.mockResolvedValue(status(false, false));
 });
 afterEach(() => {
   handy.mockReset();
   hex.mockReset();
+  wispr.mockReset();
 });
 
 describe('DictationIntegration', () => {
@@ -65,6 +69,102 @@ describe('DictationIntegration', () => {
       expect(hex).toHaveBeenCalledExactlyOnceWith('status');
     }
   );
+
+  it.each([
+    [false, true, 'wispr'],
+    [true, true, 'handy'],
+    [false, false, 'handy'],
+  ] as const)(
+    'with Handy running %s and Wispr Flow running %s selects %s',
+    async (handyRunning, wisprRunning, provider) => {
+      handy.mockResolvedValue(status(handyRunning));
+      hex.mockResolvedValue(status(false, false));
+      wispr.mockResolvedValue(status(wisprRunning));
+      expect(await new DictationIntegration().request('status')).toMatchObject({ provider });
+    }
+  );
+
+  it('keeps a Wispr Flow recording on Wispr Flow and forwards when it ends', async () => {
+    handy.mockResolvedValue(status(false, false));
+    hex.mockResolvedValue(status(false, false));
+    wispr.mockImplementation(respond);
+    const integration = new DictationIntegration();
+    const notify = vi.fn();
+    const target = { viewId: 'sidebar', requestId: 'start', onPhrase: vi.fn() };
+    const started = await integration.request('start', notify, undefined, target);
+    expect(started).toMatchObject({ provider: 'wispr', state: 'recording' });
+    expect(started.recordingId).toBeUndefined();
+    hex.mockImplementation(respond);
+    wispr.mock.calls.at(-1)?.[1]?.({ ...status(true), revision: 5 });
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ provider: 'wispr', state: 'idle' })
+    );
+    await integration.request('stop', undefined, 'wispr', { ...target, requestId: 'stop' });
+    expect(wispr.mock.calls.map(([action]) => action)).toEqual(['status', 'start', 'stop']);
+    expect(hex.mock.calls.map(([action]) => action)).toEqual(['status']);
+  });
+
+  it.each(['handy', 'wispr'] as const)(
+    'shows a %s recording only in the view that started it',
+    async (provider) => {
+      let state: DictationStatus['state'] = 'idle';
+      const respondShared = async (action: DictationAction) => {
+        if (action === 'start') state = 'recording';
+        if (action === 'stop') state = 'idle';
+        return { ...status(true), state };
+      };
+      hex.mockResolvedValue(status(false, false));
+      handy.mockResolvedValue(status(false, false));
+      const app = provider === 'handy' ? handy : wispr;
+      app.mockImplementation(respondShared);
+      const integration = new DictationIntegration();
+      const view = (viewId: string) => ({ viewId, requestId: viewId, onPhrase: vi.fn() });
+      const elsewhere = {
+        state: 'idle',
+        running: false,
+        disabledReason: expect.stringContaining('another Varro view'),
+      };
+
+      const start = integration.request('start', undefined, undefined, view('editor'));
+      // The sidebar can ask for status before the editor's start completes.
+      const during = integration.request('status', undefined, undefined, view('sidebar'));
+      expect(await start).toMatchObject({ provider, state: 'recording' });
+      expect(await during).toMatchObject(elsewhere);
+      for (const action of ['status', 'start', 'stop', 'cancel'] as const)
+        expect(
+          await integration.request(action, undefined, provider, view('sidebar'))
+        ).toMatchObject(elsewhere);
+      expect(app.mock.calls.map(([action]) => action)).toEqual(['status', 'start']);
+      expect(
+        await integration.request('status', undefined, undefined, view('editor'))
+      ).toMatchObject({ state: 'recording' });
+
+      await integration.request('stop', undefined, provider, view('editor'));
+      expect(
+        await integration.request('status', undefined, undefined, view('sidebar'))
+      ).toMatchObject({ provider, running: true, state: 'idle' });
+    }
+  );
+
+  it('frees other views when Wispr Flow ends a recording by itself', async () => {
+    hex.mockResolvedValue(status(false, false));
+    handy.mockResolvedValue(status(false, false));
+    wispr.mockImplementation(respond);
+    const integration = new DictationIntegration();
+    const editor = { viewId: 'editor', requestId: 'start', onPhrase: vi.fn() };
+    const sidebar = { ...editor, viewId: 'sidebar' };
+    await integration.request('start', vi.fn(), undefined, editor);
+    // Hiding the chat does not end the recording or hand it to another view.
+    integration.release('editor');
+    expect(await integration.request('status', undefined, undefined, sidebar)).toMatchObject({
+      running: false,
+    });
+    wispr.mock.calls.at(-1)?.[1]?.({ ...status(true), revision: 9 });
+    expect(await integration.request('status', undefined, undefined, sidebar)).toMatchObject({
+      running: true,
+      state: 'idle',
+    });
+  });
 
   it('automatically starts Hex when both apps are running', async () => {
     const integration = new DictationIntegration();
