@@ -210,11 +210,7 @@
   flex-shrink: 0;
 }
 
-.inline-chip .inline-chip-icon {
-  color: var(--color-vscode-fg-muted);
-  flex-shrink: 0;
-}
-
+.inline-chip .inline-chip-icon,
 .inline-chip .chip-icon {
   flex-shrink: 0;
 }

@@ -157,7 +157,7 @@ export function AttachmentChip(props: {
         <MaterialChipIcon kind="image" class="chip-icon" />
       </Show>
       <Show when={props.icon === 'folder'}>
-        <FolderIcon class="chip-icon" width="12" height="12" />
+        <FolderIcon class="chip-icon" data-chip-icon="folder" width="12" height="12" />
       </Show>
       <Show when={props.icon === 'terminal'}>
         <MaterialChipIcon kind="terminal" class="chip-icon" />
@@ -166,10 +166,22 @@ export function AttachmentChip(props: {
         <MaterialChipIcon kind="table" class="chip-icon" />
       </Show>
       <Show when={props.icon === 'message-text'}>
-        <UiIcon source={messageTextIcon} class="chip-icon" width={12} height={12} />
+        <UiIcon
+          source={messageTextIcon}
+          class="chip-icon"
+          data-chip-icon="message-text"
+          width={12}
+          height={12}
+        />
       </Show>
       <Show when={props.icon === 'followup'}>
-        <UiIcon source={playIcon} class="chip-icon" width={12} height={12} />
+        <UiIcon
+          source={playIcon}
+          class="chip-icon"
+          data-chip-icon="followup"
+          width={12}
+          height={12}
+        />
       </Show>
       <Show when={props.icon === 'warning'}>
         <ProblemsIcon severity={props.severity} />

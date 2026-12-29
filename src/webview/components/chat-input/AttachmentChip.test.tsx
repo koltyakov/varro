@@ -45,6 +45,7 @@ describe('AttachmentChip', () => {
     );
     flushSolid();
     const icon = container.querySelector<HTMLElement>('.chip-icon.ui-icon');
+    expect(icon?.dataset.chipIcon).toBe('message-text');
     expect(icon?.style.getPropertyValue('--ui-icon-mask')).toBe(toCssUrl(messageTextIcon));
     expect(container.querySelector('.file-type-icon')).toBeNull();
   });

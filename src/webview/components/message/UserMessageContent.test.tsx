@@ -539,6 +539,7 @@ describe('UserMessageContent', () => {
     const chip = container!.querySelector<HTMLElement>('.inline-chip');
     expect(chip?.textContent).toBe('Fix parse()');
     expect(chip?.getAttribute('title')).toBe(action.prompt);
+    expect(chip?.querySelector('[data-chip-icon="followup"]')).not.toBeNull();
   });
 
   it.each([false, true])(
@@ -575,7 +576,9 @@ describe('UserMessageContent', () => {
         expect(chip.textContent).toBe('Please check this assumption');
         expect(chip.hasAttribute('title')).toBe(false);
         expect(
-          chip.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
+          chip
+            .querySelector<HTMLElement>('[data-chip-icon="message-text"]')
+            ?.style.getPropertyValue('--ui-icon-mask')
         ).toBe(toCssUrl(messageTextIcon));
         chip.dispatchEvent(new MouseEvent('mouseenter'));
         flushSolid();
@@ -1491,6 +1494,7 @@ describe('UserMessageContent', () => {
     );
     expect(folderChip?.textContent).toContain('assets');
     expect(folderChip?.querySelector('.file-type-icon')).toBeNull();
+    expect(folderChip?.querySelector('[data-chip-icon="folder"]')).not.toBeNull();
     folderChip?.click();
     flushSolid();
     expect(send).toHaveBeenCalledWith({

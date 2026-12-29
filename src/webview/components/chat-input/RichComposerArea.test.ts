@@ -2359,7 +2359,7 @@ describe('RichComposerArea', () => {
     flushSolid();
 
     const chipElement = container?.querySelector<HTMLElement>('.inline-chip');
-    expectChipUiIcon(chipElement?.querySelector('.inline-chip-icon'), folderIcon);
+    expectChipUiIcon(chipElement?.querySelector('[data-chip-icon="folder"]'), folderIcon);
     expect(chipElement?.dataset.chipMarker).toBe('@src/');
     expect(chipElement?.querySelector('.inline-chip-icon-wrap')?.children).toHaveLength(1);
   });

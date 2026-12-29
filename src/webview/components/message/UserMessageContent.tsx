@@ -1825,7 +1825,7 @@ function InlineMessageAttachmentChip(props: { attachment: MessageAttachment; mar
           </Show>
         }
       >
-        <FolderIcon class="inline-chip-icon" width="11" height="11" />
+        <FolderIcon class="inline-chip-icon" data-chip-icon="folder" width="11" height="11" />
       </Show>
       <span class="inline-chip-label">{getAttachmentLabel(attachment())}</span>
       <Show when={showAttachmentDetails() && database()}>
@@ -2017,7 +2017,7 @@ function MessageAttachmentChip(props: { attachment: MessageAttachment }) {
       return <MaterialChipIcon kind="table" class="chip-icon" />;
     if (attachment().type === 'skill') return <MaterialChipIcon kind="skill" class="chip-icon" />;
     if (isFolder()) {
-      return <FolderIcon class="chip-icon" width="12" height="12" />;
+      return <FolderIcon class="chip-icon" data-chip-icon="folder" width="12" height="12" />;
     }
     if (isTerminal()) {
       return <MaterialChipIcon kind="terminal" class="chip-icon" />;
@@ -2433,6 +2433,7 @@ function MessageFileAttachment(props: { part: FilePart; inline?: boolean; marker
       >
         <UiIcon
           source={annotation() ? messageTextIcon : playIcon}
+          data-chip-icon={annotation() ? 'message-text' : 'followup'}
           class="chip-icon"
           width={12}
           height={12}

@@ -1588,7 +1588,7 @@ export function extractText(el: HTMLElement): string {
 }
 
 function getChipIcon(icon?: string): HTMLSpanElement {
-  return createUiIconElement(
+  const element = createUiIconElement(
     icon === 'message-text'
       ? messageTextIcon
       : icon === 'followup'
@@ -1604,6 +1604,8 @@ function getChipIcon(icon?: string): HTMLSpanElement {
       height: 11,
     }
   );
+  if (icon) element.dataset.chipIcon = icon;
+  return element;
 }
 
 function getMaterialIconKind(icon?: string): MaterialChipIconKind | null {

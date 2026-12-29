@@ -3779,9 +3779,39 @@
   width: 12px;
   height: 12px;
   font-size: 12px;
-  color: var(--color-vscode-fg-muted);
   flex-shrink: 0;
   object-fit: contain;
+}
+
+/* Keep file, material and diagnostic hues recognizable on tinted chips. Narrow the
+   brightness range first so deep blues lift on dark themes and yellows darken on light. */
+body:is(.vscode-light, .vscode-high-contrast-light) {
+  --chip-icon-filter: contrast(0.5) brightness(0.65) saturate(2);
+  --chip-icon-note: #24313b;
+  --chip-icon-folder: #885400;
+  --chip-icon-table: #00684f;
+  --chip-icon-action: #005fa4;
+}
+
+:is(.chat-attachment-chip, .inline-chip):not(.disabled)
+  :is(.file-type-icon, .material-chip-icon, .problems-icon) {
+  filter: var(--chip-icon-filter, contrast(0.45) brightness(1.5));
+}
+
+:is(.chat-attachment-chip, .inline-chip):not(.disabled) [data-chip-icon='message-text'] {
+  color: var(--chip-icon-note, #f8fafc);
+}
+
+:is(.chat-attachment-chip, .inline-chip):not(.disabled) [data-chip-icon='folder'] {
+  color: var(--chip-icon-folder, #ffd070);
+}
+
+:is(.chat-attachment-chip, .inline-chip):not(.disabled) [data-chip-icon='table'] {
+  color: var(--chip-icon-table, #67e6b6);
+}
+
+:is(.chat-attachment-chip, .inline-chip):not(.disabled) [data-chip-icon='followup'] {
+  color: var(--chip-icon-action, #82ceff);
 }
 
 :is(.chat-attachment-chip, .inline-chip) .chip-label {
