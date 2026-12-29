@@ -115,10 +115,14 @@ import { isResolvedTodoStatus, TodoList } from './TodoList';
 import { ChangedFilesList, type ChangedFilesSummary } from './ChangedFilesList';
 import { ImagePreviewOverlay } from './ImagePreview';
 import { UiIcon } from './UiIcon';
-import { showSessionActionFeedback } from './chat/SessionActionFeedback';
 import { AttachmentStrip } from './chat-input/AttachmentStrip';
 import type { DictationControls } from './chat-input/DictationButton';
 import { DictationRow } from './chat-input/DictationRow';
+import {
+  ComposerNotice,
+  dismissOtherDraftNotice,
+  showComposerNotice,
+} from './chat-input/ComposerNotice';
 import { ImageCompressionMenu } from './chat-input/ImageCompressionMenu';
 import { ChatInputMainToolbar, ChatInputMetaToolbar } from './chat-input/ChatInputToolbar';
 import type { ToolbarSharedProps } from './chat-input/ChatInputToolbar';
@@ -435,9 +439,8 @@ export function ChatInput(
       }
     }
     if (rejected) {
-      showSessionActionFeedback(
-        'PDFs need a PDF header, filenames of 512 characters or less, and a total size of 20 MiB or less',
-        'warning'
+      showComposerNotice(
+        "Couldn't attach the PDF. Check that it opens, its name has 512 characters or fewer, and all PDFs total 20 MiB or less."
       );
     }
   }
@@ -565,6 +568,7 @@ export function ChatInput(
       composerEditingMessage()?.messageId,
     ]);
   const compressionOwner = createMemo(draftOwner);
+  createEffect(compressionOwner, dismissOtherDraftNotice);
 
   function updateDictation(controls: DictationControls | undefined) {
     // The recording row can be shorter than the attachments it replaces. Hold the
@@ -990,12 +994,6 @@ export function ChatInput(
   });
 
   const clipboard = createComposerPaste({
-    get containerRef() {
-      return containerRef;
-    },
-    get inputFrameRef() {
-      return inputFrameRef;
-    },
     get composerDisposed() {
       return composerDisposed;
     },
@@ -1030,7 +1028,7 @@ export function ChatInput(
         if ((msg.draftKey ?? null) !== attachmentDraftKey(currentDraftKey())) return;
         const rejected = msg.payload.filter((pdf) => !addNativePdf(pdf));
         if (rejected.length > 0) {
-          showSessionActionFeedback('PDFs must total 20 MiB or less', 'warning');
+          showComposerNotice("Couldn't attach the PDF. All PDFs in a prompt can total 20 MiB.");
         }
         return;
       }
@@ -1078,7 +1076,7 @@ export function ChatInput(
         )
           return;
         if ('file' in msg.payload) addContextFile(msg.payload.file);
-        else showSessionActionFeedback(msg.payload.error, 'warning');
+        else showComposerNotice(msg.payload.error);
         return;
       }
       if (msg.type !== 'files/search-results') return;
@@ -2264,6 +2262,9 @@ export function ChatInput(
       >
         {renderUsageLimit()}
       </Show>
+
+      {/* The quota warning below joins the composer, so it has to stay next to it. */}
+      <ComposerNotice focusComposer={() => richEditorRef?.focus({ preventScroll: true })} />
 
       <Show
         when={

@@ -479,7 +479,7 @@ test('pastes an image, sends it as a file part, and clears the chip', async ({ p
   await expect(page.locator('.chat-attachment-chip').filter({ hasText: 'Image' })).toHaveCount(0);
 });
 
-test('shows the duplicate-image warning above the input and list fade', async ({ page }) => {
+test('shows the duplicate-image warning above the input without moving it', async ({ page }) => {
   await page.setViewportSize({ width: 520, height: 1040 });
   await page.goto('/e2e/harness/index.html?scenario=blank');
   const composer = page.locator('.rich-composer').first();
@@ -506,8 +506,8 @@ test('shows the duplicate-image warning above the input and list fade', async ({
   if (!initialBounds) throw new Error('Expected input bounds');
 
   await pasteImage();
-  const warning = shell.locator('.session-action-feedback');
-  await expect(warning).toContainText('This image is already attached');
+  const warning = page.locator('.composer-notice');
+  await expect(warning).toHaveText('This image is already attached');
   await expect(images).toHaveCount(1);
   await expect
     .poll(async () => {
@@ -516,23 +516,12 @@ test('shows the duplicate-image warning above the input and list fade', async ({
       if (!inputBounds || !warningBounds) throw new Error('Expected input and warning bounds');
       return {
         gap: Math.round(inputBounds.y - warningBounds.y - warningBounds.height),
-        centerOffset: Math.round(
-          warningBounds.x + warningBounds.width / 2 - inputBounds.x - inputBounds.width / 2
-        ),
+        left: Math.round(warningBounds.x - inputBounds.x),
+        width: Math.round(warningBounds.width - inputBounds.width),
         inputShift: Math.round(inputBounds.y - initialBounds.y),
       };
     })
-    .toEqual({ gap: 24, centerOffset: 0, inputShift: 0 });
-
-  const layers = await shell.evaluate((element) => {
-    const fade = document.querySelector('.interactive-list-bottom-fade-wrap');
-    if (!fade) throw new Error('Expected list fade');
-    return {
-      shell: Number(getComputedStyle(element).zIndex),
-      fade: Number(getComputedStyle(fade).zIndex),
-    };
-  });
-  expect(layers.shell).toBeGreaterThan(layers.fade);
+    .toEqual({ gap: 10, left: 0, width: 0, inputShift: 0 });
 });
 
 test('keeps a line-start pasted image from creating a trailing line', async ({ page }) => {

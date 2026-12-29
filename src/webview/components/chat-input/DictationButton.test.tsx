@@ -31,7 +31,10 @@ vi.mock('../../lib/bridge', () => ({
     return mocks.unsubscribe;
   },
 }));
-vi.mock('../chat/SessionActionFeedback', () => ({ showSessionActionFeedback: mocks.feedback }));
+vi.mock('./ComposerNotice', () => ({
+  showComposerNotice: mocks.feedback,
+  dismissComposerNotice: vi.fn(),
+}));
 import { DictationButton } from './DictationButton';
 import type { DictationControls } from './DictationButton';
 
@@ -442,17 +445,39 @@ describe('DictationButton', () => {
     });
     expect(button().disabled).toBe(true);
     reply(true, true, 'CLI failed');
-    expect(mocks.feedback).toHaveBeenCalledWith('CLI failed', 'warning');
+    expect(mocks.feedback).toHaveBeenCalledWith('CLI failed');
     expect(button().getAttribute('aria-pressed')).toBe('false');
     button().click();
     flushSolid();
     vi.advanceTimersByTime(25_000);
     flushSolid();
     expect(mocks.feedback).toHaveBeenLastCalledWith(
-      expect.stringContaining('Check its recording state'),
-      'warning'
+      "Handy didn't respond. It may still be recording. Check Handy before you try again."
     );
     expect(mocks.post).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [
+      'Hex start failed: Unsupported Hex microphone sample rate.',
+      "Varro can't record from this microphone. Choose another one in Hex.",
+    ],
+    ['Handy start failed: spawn EACCES', "Handy couldn't start recording. spawn EACCES"],
+    [
+      'Hex dictation failed: Hex stopped sending microphone audio.',
+      'Recording stopped. Hex stopped sending microphone audio. Any text so far is in the prompt.',
+    ],
+    [
+      'Wispr Flow stop failed: open exited with 1',
+      "Wispr Flow couldn't finish the recording. open exited with 1",
+    ],
+  ])('explains "%s"', (error, message) => {
+    mount();
+    reply();
+    button().click();
+    flushSolid();
+    reply(true, true, error, 'idle');
+    expect(mocks.feedback).toHaveBeenLastCalledWith(message);
   });
 
   it('refreshes availability and stops all work on unmount', () => {

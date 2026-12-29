@@ -25,7 +25,7 @@ import {
   findUnconfirmedSend,
   restoreUnconfirmedSend,
 } from '../../lib/unconfirmed-send';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { showComposerNotice } from './ComposerNotice';
 import { queuedMessageEdit } from './composer-context';
 
 /** Without an answer by then, a prompt can return. Sending it again checks once more. */
@@ -174,9 +174,8 @@ function returnToComposer(drafts: SendingDraft[]) {
   }
   const { held } = describeDraft(text, snapshotComposerAttachments());
   if (drafts.some(({ content }) => content.held && content.held !== held)) {
-    showSessionActionFeedback(
-      'Your unsent prompt is back, but not all of its attachments. Add them again.',
-      'warning'
+    showComposerNotice(
+      'Your unsent prompt is back, but not all of its attachments. Add them again.'
     );
   }
 }

@@ -5,7 +5,7 @@ import { onMessage, postMessage } from '../../lib/bridge';
 import { microphoneIcon, microphoneSpeakingSolidIcon } from '../../lib/ui-icons';
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { dismissComposerNotice, showComposerNotice } from './ComposerNotice';
 
 const REQUEST_TIMEOUT_MS = 25_000;
 /** Longer than the gap between key repeats plus the trip through the extension host. */
@@ -15,6 +15,18 @@ const PROVIDER_NAMES: Record<DictationProvider, string> = {
   hex: 'Hex',
   wispr: 'Wispr Flow',
 };
+
+/** Rewrites "Hex start failed: cause" as what happened and what to do about it. */
+function describeError(error: string) {
+  const [, app, step, cause] =
+    /^(.+?) (start|stop|cancel|dictation) failed: (.+)$/s.exec(error) ?? [];
+  if (!cause) return error;
+  if (cause === 'Unsupported Hex microphone sample rate.')
+    return "Varro can't record from this microphone. Choose another one in Hex.";
+  if (step === 'start') return `${app} couldn't start recording. ${cause}`;
+  if (step === 'dictation') return `Recording stopped. ${cause} Any text so far is in the prompt.`;
+  return `${app} couldn't ${step === 'stop' ? 'finish' : 'cancel'} the recording. ${cause}`;
+}
 
 export type DictationDraft = {
   current(): boolean;
@@ -155,7 +167,10 @@ export function DictationButton(props: {
       }
       return;
     }
-    if (action !== 'status') props.focusComposer();
+    if (action !== 'status') {
+      dismissComposerNotice();
+      props.focusComposer();
+    }
     const id = crypto.randomUUID();
     if (action === 'start' && props.beginDictation)
       draft = { id, target: queuedDraft ?? props.beginDictation() };
@@ -167,9 +182,8 @@ export function DictationButton(props: {
       if (action !== 'status') {
         detach();
         updateStatus(available(), running(), false);
-        showSessionActionFeedback(
-          `${providerName()} did not respond. Check its recording state before trying again.`,
-          'warning'
+        showComposerNotice(
+          `${providerName()} didn't respond. It may still be recording. Check ${providerName()} before you try again.`
         );
       } else {
         dispatchQueuedAction();
@@ -196,7 +210,7 @@ export function DictationButton(props: {
       detach();
       updateStatus(available(), running(), false);
       if (action !== 'status')
-        showSessionActionFeedback(`${providerName()} integration is unavailable.`, 'warning');
+        showComposerNotice(`Couldn't reach ${providerName()}. Try again in a moment.`);
     }
   }
 
@@ -207,7 +221,7 @@ export function DictationButton(props: {
     if (activationRequested()) return request('stop');
     if (props.canStart?.() === false) return;
     if (props.remote) {
-      showSessionActionFeedback('Dictation needs a local VS Code window.', 'warning');
+      showComposerNotice('Dictation needs a local VS Code window.');
     } else if (available() && running()) {
       request('start');
     } else if (pending) {
@@ -218,12 +232,7 @@ export function DictationButton(props: {
           toggle();
         };
     } else {
-      showSessionActionFeedback(
-        available() ? stoppedReason() : 'No supported dictation app was found.',
-        'warning',
-        undefined,
-        true
-      );
+      showComposerNotice(available() ? stoppedReason() : 'No supported dictation app was found.');
     }
   }
 
@@ -284,9 +293,8 @@ export function DictationButton(props: {
     );
     if (message.payload.state === 'idle' || message.payload.state === 'unknown')
       watchedRequestId = undefined;
-    if (message.payload.error) {
-      if (command?.action !== 'status') showSessionActionFeedback(message.payload.error, 'warning');
-    }
+    if (message.payload.error && command?.action !== 'status')
+      showComposerNotice(describeError(message.payload.error));
     if (command) dispatchQueuedAction();
   });
   const refresh = () => {

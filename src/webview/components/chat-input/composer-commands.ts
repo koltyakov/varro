@@ -32,6 +32,7 @@ import { recordSessionPause } from '../../lib/session-pauses';
 import { setError } from '../../lib/app-state';
 import { beginFirstSend } from '../../lib/new-chat-draft';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { showComposerNotice } from './ComposerNotice';
 import { SKILLS_COMMAND_NAME, PROBLEMS_COMMAND_NAME, getLeadingSlashCommand } from './completion';
 import { forkActiveSession, getSlashCommands, SESSION_COMMANDS } from './slash-commands';
 import { openSideQuestion, sideQuestionUnavailableReason } from '../chat/side-question';
@@ -47,7 +48,7 @@ import type { PasteTransaction } from './composer-paste';
 
 function attachCurrentDiagnostics() {
   if (!state.autoAttachProblems) {
-    showSessionActionFeedback('Problems context is disabled in settings');
+    showComposerNotice('Problems context is off. Turn it on in settings to attach problems.');
     return;
   }
   if (state.editorContext.diagnostics.length === 0) {
@@ -212,16 +213,16 @@ export function createComposerCommands(deps: CommandsOptions) {
 
   function requestSideQuestion(question: string, draft = inputText()) {
     if (!composerSessionId() || props.newSession) {
-      showSessionActionFeedback('Open a conversation', 'warning');
+      showComposerNotice('Open a conversation first');
       return;
     }
     if (composerEditingMessage() || queuedMessageEdit()) {
-      showSessionActionFeedback('Finish editing first', 'warning');
+      showComposerNotice('Finish editing the message first');
       return;
     }
     const reason = sideQuestionSendUnavailableReason(draft);
     if (reason) {
-      showSessionActionFeedback(reason, 'warning');
+      showComposerNotice(reason);
       return;
     }
     if (!openSideQuestion(question, draft)) return;
@@ -252,7 +253,7 @@ export function createComposerCommands(deps: CommandsOptions) {
 
     const { name, args } = parsed;
     if (needsConversation(name)) {
-      showSessionActionFeedback('Open a conversation', 'warning');
+      showComposerNotice('Open a conversation first');
       return true;
     }
     if (isPauseSlashCommand(raw)) {
@@ -326,10 +327,7 @@ export function createComposerCommands(deps: CommandsOptions) {
     const registeredName =
       !projectPrompt && builtInCommand === null ? resolveCommandName(parsed.spelling) : undefined;
     if (registeredName === null) {
-      showSessionActionFeedback(
-        'Multiple commands match. Use the exact capitalization.',
-        'warning'
-      );
+      showComposerNotice('Multiple commands match. Use the exact capitalization.');
       return true;
     }
     const fallbackCommand = registeredName

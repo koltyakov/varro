@@ -1414,16 +1414,6 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
   white-space: nowrap;
 }
 
-.session-action-feedback.is-wrapped {
-  width: max-content;
-  border-radius: var(--radius-card);
-}
-
-.session-action-feedback.is-wrapped .session-action-feedback-message {
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
 /* Error details open into a card under the summary row. Keep the same anchor, and give
    wide views a readable line length while narrow sidebars use their full width. */
 .session-action-feedback.is-expanded {

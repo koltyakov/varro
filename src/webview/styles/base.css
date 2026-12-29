@@ -617,6 +617,7 @@ body.vscode-light
     .assistant-turn-content,
     .todo-block,
     .chat-queue-container,
+    .composer-notice,
     .chat-tool-invocation-part,
     .chat-thinking-box
   ):not(:where(.assistant-activity-details *)) {
@@ -624,7 +625,7 @@ body.vscode-light
 }
 
 body.vscode-light
-  :is(.assistant-turn-content, .todo-block, .chat-queue-container):not(
+  :is(.assistant-turn-content, .todo-block, .chat-queue-container, .composer-notice):not(
     :where(.assistant-activity-details *)
   ) {
   border-color: color-mix(in srgb, var(--color-vscode-fg) 10%, var(--color-vscode-sidebar));

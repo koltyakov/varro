@@ -56,6 +56,7 @@ import { setError } from '../../lib/app-state';
 import { beginFirstSend, firstSendPending } from '../../lib/new-chat-draft';
 import { collapseExpandedDiffOverlays } from '../../lib/diff-overlay-state';
 import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { dismissComposerNotice, showComposerNotice } from './ComposerNotice';
 import { getLeadingSlashCommand } from './completion';
 import { getSideQuestionText } from '../../../shared/side-question';
 import { logError } from '../../lib/log';
@@ -286,6 +287,7 @@ export function createComposerSend(options: SendOptions) {
 
   async function handleSend(mode?: 'queue' | 'queue-paused' | 'steer' | 'after-stop') {
     if (editReconciliationPending()) return;
+    dismissComposerNotice();
     const sendDraftKey = currentDraftKey();
     const owner = defaultAppState.currentDraftOwner();
     const savePaused = mode === 'queue-paused';
@@ -296,7 +298,7 @@ export function createComposerSend(options: SendOptions) {
         return;
       }
       if (composerEditingMessage()) {
-        showSessionActionFeedback('Finish editing first', 'warning');
+        showComposerNotice('Finish editing the message first');
         return;
       }
     }
@@ -326,7 +328,7 @@ export function createComposerSend(options: SendOptions) {
       return;
     }
     if (pendingTableCount() > 0) {
-      showSessionActionFeedback('Preparing table attachments', 'warning');
+      showComposerNotice('Still attaching tables. Try again in a moment.');
       return;
     }
     const sendSessionId = composerSessionId();

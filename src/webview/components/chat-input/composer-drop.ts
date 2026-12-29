@@ -2,7 +2,7 @@ import type { Setter } from 'solid-js';
 import type { InitialWebviewState } from '../../../shared/protocol';
 import { postMessage } from '../../lib/bridge';
 import { currentDraftKey } from '../../lib/app-state';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { showComposerNotice } from './ComposerNotice';
 import { QUEUED_MESSAGE_DRAG_TYPE } from './QueuedMessages';
 import {
   MAX_DROPPED_CONTENT_FILES,
@@ -155,9 +155,8 @@ export function createComposerDrop(options: DropOptions) {
         if (owner !== currentDraftKey()) return;
         postMessage({ type: 'files/drop-content', payload });
       } catch (err) {
-        showSessionActionFeedback(
-          err instanceof Error ? err.message : 'The dropped folder could not be read.',
-          'warning'
+        showComposerNotice(
+          err instanceof Error ? err.message : 'The dropped folder could not be read.'
         );
       }
     }

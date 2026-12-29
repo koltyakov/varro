@@ -19,7 +19,7 @@ import {
   modelSupportsVision,
 } from '../../lib/model-capabilities';
 import { canDelegateVision } from '../../lib/vision-delegation';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { showComposerNotice } from './ComposerNotice';
 import { getPdfInputError } from '../../../shared/native-pdf';
 import { getSideQuestionText } from '../../../shared/side-question';
 import type { createComposerActivity } from './composer-activity';
@@ -258,16 +258,16 @@ export function createSendAvailability(options: AvailabilityOptions) {
     const pdfError = pdfSendError();
     if (pdfError) return pdfError;
     if (hasPendingDelegatedImages()) {
-      return 'Preparing attachments: storing images for vision delegation';
+      return 'Still preparing your images. Try again in a moment.';
     }
-    if (pendingTableCount() > 0) return 'Preparing attachments: loading database tables';
-    if (pendingProblems()) return 'Preparing attachments: loading problems';
+    if (pendingTableCount() > 0) return 'Still attaching tables. Try again in a moment.';
+    if (pendingProblems()) return 'Still loading problems. Try again in a moment.';
     return null;
   };
   const reportBlockedSend = (savePaused = false) => {
     const blockedReason = getSendBlockedReason(savePaused);
     if (!blockedReason) return;
-    showSessionActionFeedback(blockedReason, 'warning');
+    showComposerNotice(blockedReason);
     postMessage({
       type: 'log',
       payload: {

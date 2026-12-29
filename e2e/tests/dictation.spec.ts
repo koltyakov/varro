@@ -236,9 +236,13 @@ async function expectEvenRowInsets(page: Page) {
   if (insets.send !== undefined) expect(insets.right).toBeCloseTo(insets.send, 1);
 }
 
-async function openDictationComposer(page: Page, dictation: Omit<DictationStatus, 'available'>) {
+async function openDictationComposer(
+  page: Page,
+  dictation: Omit<DictationStatus, 'available'>,
+  theme = 'dark'
+) {
   await page.setViewportSize({ width: 440, height: 800 });
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await page.goto(`/e2e/harness/index.html?scenario=blank&theme=${theme}`);
   await waitForHarnessStartup(page);
   await page.evaluate((result) => {
     // SAFETY: The isolated E2E harness installs the typed bridge.
@@ -288,6 +292,89 @@ test('a disabled Hex mic explains the missing permission', async ({ page }) => {
   await expect(tooltip).toBeInViewport({ ratio: 1 });
   await expect(mic).toHaveAccessibleDescription(reason);
 });
+
+for (const theme of ['dark', 'light'] as const) {
+  for (const width of [300, 460, 900]) {
+    test(`a failed start explains itself above a ${width}px ${theme} composer`, async ({
+      page,
+    }, testInfo) => {
+      await openDictationComposer(page, { provider: 'hex', running: true, state: 'idle' }, theme);
+      await page.setViewportSize({ width, height: 640 });
+      await page.evaluate(() => {
+        // SAFETY: The isolated harness owns the message bridge. No real microphone is opened.
+        const harness = window as DictationHarnessWindow;
+        const send = harness.__sendToExtension;
+        harness.dictationActions = [];
+        harness.__sendToExtension = (message) => {
+          // SAFETY: The composer sends typed messages through this harness bridge.
+          const request = message as WebviewMessage;
+          if (request.type !== 'dictation/request') return send?.(message);
+          const { action, requestId } = request.payload;
+          harness.dictationActions?.push(action);
+          const payload: DictationStatus & { requestId: string } = {
+            requestId,
+            available: true,
+            running: true,
+            provider: 'hex',
+            state: 'idle',
+          };
+          if (action === 'start')
+            payload.error = 'Hex start failed: Unsupported Hex microphone sample rate.';
+          window.dispatchEvent(
+            new MessageEvent('message', { data: { type: 'dictation/result', payload } })
+          );
+        };
+      });
+      const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
+      const frame = page.locator('.chat-input-container').first();
+      const mic = page.locator('.toolbar-dictation-button');
+      const notice = page.locator('.composer-notice');
+      await composer.fill('Existing draft');
+      const idle = await frame.boundingBox();
+
+      await mic.click();
+      await expect(notice.getByRole('status')).toHaveText(
+        "Varro can't record from this microphone. Choose another one in Hex."
+      );
+      await expect(page.locator('.session-action-feedback')).toHaveCount(0);
+      expect(await frame.boundingBox()).toEqual(idle);
+      const layout = await notice.evaluate((element) => {
+        const text = element.querySelector('.composer-notice-text')!;
+        const row = element.querySelector('.composer-notice-row')!;
+        return {
+          clipped: text.scrollHeight > text.clientHeight || text.scrollWidth > text.clientWidth,
+          overflows: row.scrollWidth > row.clientWidth,
+          detailBelowTitle:
+            element.querySelector('.composer-notice-detail')!.getBoundingClientRect().top >=
+            element.querySelector('.composer-notice-title')!.getBoundingClientRect().bottom - 1,
+        };
+      });
+      expect(layout.clipped).toBe(false);
+      expect(layout.overflows).toBe(false);
+      expect(layout.detailBelowTitle).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath('notice.png') });
+
+      await expect(notice.getByRole('button')).toHaveCount(1);
+      await notice.getByRole('button', { name: 'Dismiss message' }).click();
+      await expect(notice).toHaveCount(0);
+      await expect(composer).toBeFocused();
+      await mic.click();
+      await expect(notice).toBeVisible();
+      await page.keyboard.type('!');
+      await expect(notice).toHaveCount(0);
+      await expect(composer).toContainText('!');
+      const starts = await page.evaluate(() => {
+        // SAFETY: This ledger belongs to the isolated test page.
+        const harness = window as DictationHarnessWindow;
+        return harness.dictationActions?.filter((action) => action === 'start').length;
+      });
+      expect(starts).toBe(2);
+      await mic.click();
+      await expect(notice).toBeVisible();
+      await expect(notice).toHaveCount(0, { timeout: 7_000 });
+    });
+  }
+}
 
 test('focusing a second window does not show its recording row or interrupt the first', async ({
   page,
@@ -608,7 +695,9 @@ test('narrowing keeps a recording mic so it can be stopped', async ({ page }) =>
   expect(layouts.at(-1)?.attach).toBe(false);
 });
 
-test('the keyboard shortcut waits until settings no longer cover the composer', async ({ page }) => {
+test('the keyboard shortcut waits until settings no longer cover the composer', async ({
+  page,
+}) => {
   await openDictationComposer(page, { running: true, state: 'recording' });
   await page.evaluate(() => {
     // SAFETY: The isolated harness bridge is replaced only on this test page.

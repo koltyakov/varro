@@ -34,7 +34,7 @@ import {
   type ComposerHistoryAction,
   type ComposerSnapshot,
 } from '../../lib/composer-history';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { showComposerNotice } from './ComposerNotice';
 import { type RichComposerPasteInsertion } from './RichComposerArea';
 import { getInlineInsertionSuffix, shouldPadInlineInsertion } from './completion';
 import { composerFiles } from './composer-context';
@@ -93,10 +93,7 @@ export function createDraftHistory(options: HistoryOptions) {
         composerFiles().reduce((sum, file) => sum + pastedTextBytes(file.pastedText ?? ''), 0) >
         MAX_PASTED_TEXT_TOTAL_BYTES
     ) {
-      showSessionActionFeedback(
-        'The plan is too large to attach. The linked session still holds it.',
-        'warning'
-      );
+      showComposerNotice('The plan is too large to attach. The linked session still holds it.');
       return null;
     }
     const file = { ...createPastedText(text), relativePath: name };
@@ -113,9 +110,8 @@ export function createDraftHistory(options: HistoryOptions) {
         composerFiles().reduce((sum, file) => sum + pastedTextBytes(file.pastedText ?? ''), 0) >
         MAX_PASTED_TEXT_TOTAL_BYTES
     ) {
-      showSessionActionFeedback(
-        'This paste remains inline. Text attachments support 64 KB per paste and 256 KB per draft.',
-        'warning'
+      showComposerNotice(
+        'This paste is too large to attach, so it stays in the prompt. The limit is 64 KB per paste and 256 KB per draft.'
       );
       return;
     }
@@ -201,7 +197,7 @@ export function createDraftHistory(options: HistoryOptions) {
   function attachFollowup(action: FollowupAttachment, inline: boolean) {
     const file = createFollowupAttachment(action);
     if (composerFiles().some((item) => item.pastedText === file.pastedText)) {
-      showSessionActionFeedback('This follow-up is already in the prompt', 'warning');
+      showComposerNotice('This follow-up is already in the prompt');
       return;
     }
     const totalBytes = composerFiles().reduce(
@@ -209,9 +205,8 @@ export function createDraftHistory(options: HistoryOptions) {
       pastedTextBytes(file.pastedText ?? '')
     );
     if (totalBytes > MAX_PASTED_TEXT_TOTAL_BYTES) {
-      showSessionActionFeedback(
-        'Follow-ups and pasted text are limited to 256 KB per draft.',
-        'warning'
+      showComposerNotice(
+        "This follow-up doesn't fit. Follow-ups and pasted text can total 256 KB per draft."
       );
       return;
     }

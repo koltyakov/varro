@@ -107,6 +107,7 @@ import { toCssUrl } from './UiIcon';
 import { getMaterialChipIcon } from './MaterialChipIcon';
 import { getVisibleThreadMessages } from './message-list/thread-visibility';
 import { discardSideQuestions, sideQuestionView } from './chat/side-question';
+import { dismissComposerNotice } from './chat-input/ComposerNotice';
 import { upsertMessageInfo } from '../lib/state-messages';
 import * as imageCompression from '../lib/image-compression';
 import * as imageLoading from '../lib/image-loading';
@@ -118,6 +119,8 @@ import {
 import { pastedTextDataUrl } from '../../shared/pasted-text';
 import { resetSessionStatusSnapshotTracking, sessionStore } from '../lib/stores/session-store';
 import { suppressExpectedHugeFanIn } from '../../test/expected-solid-diagnostics';
+
+const composerNotice = () => container?.querySelector('.composer-notice-text')?.textContent;
 
 describe('composer dictation integration', () => {
   it.each(['switch chats', 'edit', 'clear'] as const)(
@@ -601,6 +604,7 @@ afterEach(() => {
   forkSessionMock.mockResolvedValue('forked-session');
   redoSessionMock.mockReset();
   showSessionActionFeedbackMock.mockReset();
+  dismissComposerNotice();
   vi.mocked(client.varro.matchCopiedSelection).mockClear();
   undoSessionMock.mockReset();
   vi.mocked(client.varro.session.diffSummary).mockReset();
@@ -2147,7 +2151,7 @@ describe('ChatInput', () => {
           }),
         })
       );
-      expect(showSessionActionFeedbackMock).not.toHaveBeenCalled();
+      expect(composerNotice()).toBeUndefined();
       rejectLoad?.(new Error('Timed out decoding the image'));
       await settle();
       expect(container!.querySelector<HTMLElement>('.inline-chip')!.title).toBe(
@@ -2503,11 +2507,10 @@ describe('ChatInput', () => {
       expect(sendMessageMock).not.toHaveBeenCalled();
       expect(inputText()).toBe('Keep my draft');
       expect(state.nativePdfs).toEqual([pdf]);
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
+      expect(composerNotice()).toEqual(
         expect.stringContaining(
           input ? 'does not support PDF input' : 'PDF input support is unknown'
-        ),
-        'warning'
+        )
       );
     }
   );
@@ -5205,8 +5208,7 @@ describe('ChatInput', () => {
       expect(state.droppedFiles.map((attachment) => attachment.path)).toEqual(
         outcome === 'success' ? [file.path] : []
       );
-      if (outcome === 'error')
-        expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Table removed', 'warning');
+      if (outcome === 'error') expect(composerNotice()).toBe('Table removed');
     }
   );
 
@@ -5452,10 +5454,7 @@ describe('ChatInput', () => {
     expect(inputText()).toBe(draft);
     expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
     expect(sendMessageMock).not.toHaveBeenCalled();
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-      expect.stringContaining('capitalization'),
-      'warning'
-    );
+    expect(composerNotice()).toEqual(expect.stringContaining('capitalization'));
   });
 
   it('allows a unique case-insensitive command when submitting arguments', async () => {
@@ -5789,11 +5788,13 @@ describe('ChatInput', () => {
     expect(container?.querySelector('.completion-slash')).toBeNull();
     pressKey(editor, { key: 'Enter' });
     await settle();
+    expect(composerNotice()).toBe('Open a conversation first');
+    clickSelectorAndFlush('.composer-notice-dismiss');
+    expect(composerNotice()).toBeUndefined();
     clickSelectorAndFlush('[aria-label="Send (Enter)"]');
     await settle();
 
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledTimes(2);
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Open a conversation', 'warning');
+    expect(composerNotice()).toBe('Open a conversation first');
     expect(inputText()).toBe(`/${name}`);
     expect(undoSessionMock).not.toHaveBeenCalled();
     expect(redoSessionMock).not.toHaveBeenCalled();
@@ -5862,13 +5863,35 @@ describe('ChatInput', () => {
     expect(inputText()).toBe('');
   });
 
+  it.each([
+    ['clears', 'typing', 'shared'],
+    ['keeps', 'moving the caret', 'shared'],
+    ['clears', 'switching chats', 'perSession'],
+    // The prompt it is about comes along to the other chat.
+    ['keeps', 'switching chats', 'shared'],
+  ] as const)('%s a notice when %s with %s drafts', async (outcome, change, draftScope) => {
+    setStateAndFlush('draftScope', draftScope);
+    setStateAndFlush('activeSessionId', 'first');
+    setStateAndFlush('messagesLoading', true);
+    setInputTextAndFlush('Hello');
+    renderChatInput();
+    pressComposerEnter();
+    await settle();
+    expect(composerNotice()).toBe('Messages are still loading');
+    expect(container!.querySelector('.composer-notice + .chat-input-shell')).not.toBeNull();
+    if (change === 'switching chats') setStateAndFlush('activeSessionId', 'second');
+    else pressKey(composerEditor(), { key: change === 'typing' ? 'a' : 'ArrowLeft' });
+    flushSolid();
+    expect(composerNotice()).toBe(outcome === 'keeps' ? 'Messages are still loading' : undefined);
+  });
+
   it('warns for /btw in the list even when no previous session is active', async () => {
     setStateAndFlush('serverStatus', runningV2Server());
     setInputTextAndFlush('/btw Why?');
     renderChatInput({ newSession: true });
     pressComposerEnter();
     await settle();
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Open a conversation', 'warning');
+    expect(composerNotice()).toBe('Open a conversation first');
     expect(inputText()).toBe('/btw Why?');
     expect(sendMessageMock).not.toHaveBeenCalled();
   });
@@ -6942,7 +6965,7 @@ describe('ChatInput', () => {
         expect(inputText()).toBe(draft);
         expect(state.queuedMessages).toEqual([]);
         expect(sendMessageMock).not.toHaveBeenCalled();
-        expect(showSessionActionFeedbackMock).not.toHaveBeenCalled();
+        expect(composerNotice()).toBeUndefined();
       }
     );
 
@@ -6957,10 +6980,7 @@ describe('ChatInput', () => {
       expect(inputText()).toBe('Wait for the session');
       expect(state.queuedMessages).toEqual([]);
       expect(sendMessageMock).not.toHaveBeenCalled();
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-        'Messages are still loading',
-        'warning'
-      );
+      expect(composerNotice()).toBe('Messages are still loading');
     });
 
     it('does not submit an inline message edit', () => {
@@ -11173,7 +11193,7 @@ describe('ChatInput', () => {
     expect(inputText()).toBe('/pause');
     expect(state.queuedMessages[0]?.paused).toBe(true);
     expect(sendMessageMock).not.toHaveBeenCalled();
-    expect(showSessionActionFeedbackMock).not.toHaveBeenCalled();
+    expect(composerNotice()).toBeUndefined();
   });
 
   it('runs /stop with attachments while a permission blocks normal sends', async () => {
@@ -11217,7 +11237,7 @@ describe('ChatInput', () => {
     await settle();
 
     expect(abortSessionMock).not.toHaveBeenCalled();
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith('Open a conversation', 'warning');
+    expect(composerNotice()).toBe('Open a conversation first');
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(inputText()).toBe('/abort');
     expect(state.droppedFiles).toEqual([expect.objectContaining({ path: '/repo-a/workspace.ts' })]);
@@ -12088,7 +12108,7 @@ describe('ChatInput', () => {
     pressComposerEnter();
     await settle();
 
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledExactlyOnceWith(reason, 'warning');
+    expect(composerNotice()).toBe(reason);
     expect(inputText()).toBe(`/btw ${question}`);
     expect(sideQuestionView()).toBeNull();
     expect(sendMessageMock).not.toHaveBeenCalled();
@@ -12382,7 +12402,7 @@ describe('ChatInput', () => {
       expect(sendMessageMock).not.toHaveBeenCalled();
       expect(abortSessionMock).not.toHaveBeenCalled();
       expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
-      expect(showSessionActionFeedbackMock).not.toHaveBeenCalled();
+      expect(composerNotice()).toBeUndefined();
     }
   );
 
@@ -13038,10 +13058,7 @@ describe('ChatInput', () => {
       await settle();
       expect(inputText()).toBe(text);
       expect(state.droppedFiles).toHaveLength(0);
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-        expect.stringContaining('64 KB'),
-        'warning'
-      );
+      expect(composerNotice()).toEqual(expect.stringContaining('64 KB'));
       expect(client.varro.matchCopiedSelection).not.toHaveBeenCalled();
     }
   );
@@ -13872,10 +13889,8 @@ describe('ChatInput', () => {
       dispatchImagePaste(editor, [new File(['image'], 'unsupported.png', { type: 'image/png' })]);
       flushSolid();
 
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-        'Image attached; use a vision-capable model or vision subagent to send it',
-        'warning',
-        container?.querySelector('.chat-input-container')
+      expect(composerNotice()).toBe(
+        "This model can't read images. To send this one, choose a model or add a subagent with vision."
       );
 
       fileReader.resolve('unsupported.png');
@@ -14318,10 +14333,8 @@ describe('ChatInput', () => {
         payload: expect.objectContaining({ name: 'Image 1' }),
       })
     );
-    expect(showSessionActionFeedbackMock).not.toHaveBeenCalledWith(
-      'Image attached; use a vision-capable model or vision subagent to send it',
-      'warning',
-      expect.anything()
+    expect(composerNotice()).not.toBe(
+      "This model can't read images. To send this one, choose a model or add a subagent with vision."
     );
 
     setInputText('Inspect [Image 1]');
@@ -14332,10 +14345,7 @@ describe('ChatInput', () => {
     expect(sendButton?.disabled).toBe(true);
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await settle();
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-      'Preparing attachments: storing images for vision delegation',
-      'warning'
-    );
+    expect(composerNotice()).toBe('Still preparing your images. Try again in a moment.');
 
     window.dispatchEvent(
       new MessageEvent('message', {
@@ -14732,10 +14742,7 @@ describe('ChatInput', () => {
 
     expect(inputText()).toBe('Text from an oversized image paste');
     expect(state.clipboardImages).toEqual([]);
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-      'Images must be 5 MB or smaller',
-      'warning'
-    );
+    expect(composerNotice()).toBe('Images must be 5 MB or smaller');
   });
 
   it('keeps mixed-paste text when the clipboard image cannot be read', async () => {
@@ -14756,9 +14763,8 @@ describe('ChatInput', () => {
 
       expect(inputText()).toBe('Text from an unreadable image paste');
       expect(state.clipboardImages).toEqual([]);
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-        'Could not read the pasted image',
-        'warning'
+      expect(composerNotice()).toBe(
+        "Couldn't read the pasted image. Copy it again, or attach it as a file."
       );
     });
   });
@@ -14790,11 +14796,7 @@ describe('ChatInput', () => {
 
       expect(inputText()).toBe('Text from a rejected image paste');
       expect(state.clipboardImages.map((image) => image.id)).toEqual(['existing-image']);
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-        'This image is already attached',
-        'warning',
-        container?.querySelector('.chat-input-shell')
-      );
+      expect(composerNotice()).toBe('This image is already attached');
     });
   });
 
@@ -14827,10 +14829,7 @@ describe('ChatInput', () => {
 
       expect(inputText()).toBe('Text at image capacity');
       expect(state.clipboardImages).toHaveLength(MAX_CLIPBOARD_IMAGES);
-      expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-        `You can attach up to ${MAX_CLIPBOARD_IMAGES} images`,
-        'warning'
-      );
+      expect(composerNotice()).toBe(`You can attach up to ${MAX_CLIPBOARD_IMAGES} images`);
     });
   });
 
@@ -14856,10 +14855,7 @@ describe('ChatInput', () => {
 
     expect(readSpy).not.toHaveBeenCalled();
     expect(state.clipboardImages).toEqual([]);
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-      'Images must be 5 MB or smaller',
-      'warning'
-    );
+    expect(composerNotice()).toBe('Images must be 5 MB or smaller');
   });
 
   it('combines multiple image paste rejection reasons into one notification', async () => {
@@ -14874,10 +14870,8 @@ describe('ChatInput', () => {
     dispatchImagePaste(editor, [oversized, null]);
     await settle();
 
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledOnce();
-    expect(showSessionActionFeedbackMock).toHaveBeenCalledWith(
-      'Some images were not pasted: larger than 5 MB, could not be read',
-      'warning'
+    expect(composerNotice()).toBe(
+      'Some images were not pasted: larger than 5 MB, could not be read'
     );
   });
 

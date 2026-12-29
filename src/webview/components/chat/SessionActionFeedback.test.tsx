@@ -26,8 +26,6 @@ describe('SessionActionFeedback compact copy', () => {
   it.each([
     ['Permission automation ownership changed', 'Approval handler moved'],
     ['Failed to respond to permission', 'Permission reply failed'],
-    ['PDFs must be valid and total 20 MiB or less', 'Valid PDFs, max 20 MiB'],
-    ['Table attachment timed out. Try selecting it again.', 'Table timed out. Reselect'],
     ['Session renamed', 'Session renamed'],
     ['Side questions support text only', 'Text-only side questions'],
     ['Unexpected server error: keep this detail', 'Unexpected server error: keep this detail'],
@@ -42,18 +40,6 @@ describe('SessionActionFeedback compact copy', () => {
     expect(document.body.querySelector('.session-action-feedback')?.getAttribute('role')).toBe(
       'alert'
     );
-  });
-
-  it('wraps only messages that ask for it', () => {
-    cleanup = render(() => <SessionActionFeedback />, document.body);
-    const wrapped = () =>
-      document.body.querySelector('.session-action-feedback')?.classList.contains('is-wrapped');
-    showSessionActionFeedback('Long instructions', 'warning', undefined, true);
-    flushSolid();
-    expect(wrapped()).toBe(true);
-    showSessionActionFeedback('Session renamed');
-    flushSolid();
-    expect(wrapped()).toBe(false);
   });
 
   it('discloses a clipped error, copies it, and resets for the next error', async () => {
@@ -189,18 +175,18 @@ describe('SessionActionFeedback compact copy', () => {
   it('compacts warning feedback too', () => {
     cleanup = render(() => <SessionActionFeedback />, document.body);
     flushSolid();
-    showSessionActionFeedback('Wait for pending image pastes to finish', 'warning');
+    showSessionActionFeedback('Side questions support text only', 'warning');
     flushSolid();
 
     const feedback = document.body.querySelector('.session-action-feedback');
     expect(feedback?.classList).toContain('is-warning');
     expect(feedback?.getAttribute('role')).toBe('status');
     expect(feedback?.querySelector('.session-action-feedback-message')?.textContent).toBe(
-      'Wait for image pastes'
+      'Text-only side questions'
     );
   });
 
-  it('shows the vision warning anchored to the composer with the full detail preserved', () => {
+  it('shows a warning anchored to the composer with the full detail preserved', () => {
     cleanup = render(
       () => (
         <>
@@ -212,7 +198,7 @@ describe('SessionActionFeedback compact copy', () => {
     );
     flushSolid();
     const composer = document.body.querySelector<HTMLDivElement>('.chat-input-container')!;
-    const detail = 'Image attached; use a vision-capable model or vision subagent to send it';
+    const detail = 'Side questions support text only';
     showSessionActionFeedback(detail, 'warning', composer);
     flushSolid();
 
@@ -220,7 +206,7 @@ describe('SessionActionFeedback compact copy', () => {
     expect(feedback?.classList).toContain('is-input-anchored');
     expect(feedback?.classList).toContain('is-warning');
     const text = feedback?.querySelector('.session-action-feedback-message');
-    expect(text?.textContent).toBe('Use vision model');
+    expect(text?.textContent).toBe('Text-only side questions');
     expect(text?.getAttribute('title')).toBe(detail);
     expect(text?.getAttribute('aria-label')).toBe(detail);
   });

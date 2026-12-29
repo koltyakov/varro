@@ -3,6 +3,7 @@ import { state, inputText, readLatestDraftText, setInputText } from '../../lib/s
 import { type MessageEditRequest } from '../../lib/message-edit-state';
 import { getComposerHistoryAction, type ComposerHistoryAction } from '../../lib/composer-history';
 import { isAgentPickerSearchable } from './agent-picker-groups';
+import { dismissComposerNotice } from './ComposerNotice';
 import type { createComposerCompletions } from './composer-completions';
 import type { createComposerSend } from './composer-send';
 import type { createPromptHistory } from './prompt-history';
@@ -41,6 +42,12 @@ interface KeyboardOptions {
   cancelMessageEdit: () => void;
   selectComposerAgent: (agentName: string) => void;
 }
+/** Typing or deleting text, as opposed to a shortcut or moving the caret. */
+function editsText(event: KeyboardEvent) {
+  if (event.isComposing || event.key === 'Backspace' || event.key === 'Delete') return true;
+  return event.key.length === 1 && !event.ctrlKey && !event.metaKey;
+}
+
 export function createComposerKeyboard(options: KeyboardOptions) {
   const {
     showAgentPicker,
@@ -72,6 +79,7 @@ export function createComposerKeyboard(options: KeyboardOptions) {
   const { canSend, reportBlockedSend } = options.availability;
 
   function handleKeydown(e: KeyboardEvent) {
+    if (editsText(e)) dismissComposerNotice();
     if (e.key.toLowerCase() === 's' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();

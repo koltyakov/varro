@@ -76,8 +76,8 @@ async function launch(
       import('../ChatInput'),
       import('../../hooks/session/session-send'),
     ]);
-  const feedback = await import('../chat/SessionActionFeedback');
-  const notify = vi.spyOn(feedback, 'showSessionActionFeedback');
+  const notice = await import('./ComposerNotice');
+  const notify = vi.spyOn(notice, 'showComposerNotice');
   const { stopPrompts } = await import('../../lib/prompt-admission');
   const edits = await import('../../lib/message-edit-state');
 
@@ -747,8 +747,7 @@ describe('closing the app during a send', () => {
     await second.returned('Describe this');
     expect(second.files()).toEqual([FILE.path]);
     expect(second.notify).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining('not all of its attachments'),
-      'warning'
+      expect.stringContaining('not all of its attachments')
     );
     second.send();
     await second.done();

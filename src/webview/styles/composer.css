@@ -2406,8 +2406,56 @@
 }
 
 .interactive-input-part.mention-completion-open
-  > :is(.chat-queue-container, .todo-block, .composer-block-group) {
+  > :is(.chat-queue-container, .todo-block, .composer-block-group, .composer-notice) {
   visibility: hidden;
+}
+
+/* Says why something in the composer did not work. Looks like the panels above it. */
+.composer-notice {
+  margin: 0 0 4px;
+  border: 1px solid var(--color-vscode-border-soft);
+  border-radius: var(--radius-card);
+  background: var(--color-vscode-surface-soft);
+}
+
+.composer-notice-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 3px 5px 3px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-vscode-fg);
+}
+
+.composer-notice-icon {
+  flex-shrink: 0;
+  /* Centers the icon on the first line, which is as tall as the button. */
+  margin: 5px 6px 0 0;
+  color: var(--color-vscode-warning);
+}
+
+.composer-notice-text {
+  flex: 1;
+  min-width: 0;
+  /* Errors from other apps can be long. */
+  max-height: 136px;
+  overflow-y: auto;
+  padding: 4px 6px 4px 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.composer-notice-title {
+  font-weight: 600;
+}
+
+.composer-notice-detail {
+  display: block;
+  color: color-mix(in srgb, var(--color-vscode-fg) 74%, transparent);
 }
 
 /* Grouping of the blocks above the composer. One or two blocks render as they would ungrouped. */

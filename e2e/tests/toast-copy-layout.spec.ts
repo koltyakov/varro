@@ -12,7 +12,7 @@ async function openBlankChat(page: Page, width: number) {
 }
 
 for (const width of [280, 320]) {
-  test(`vision warning stays above the composer at ${width}px`, async ({ page }) => {
+  test(`anchored warning stays above the composer at ${width}px`, async ({ page }) => {
     await openBlankChat(page, width);
     const composer = page.locator('.chat-input-container');
     await expect(composer).toBeVisible();
@@ -24,17 +24,13 @@ for (const width of [280, 320]) {
       };
       const anchor = document.querySelector<HTMLElement>('.chat-input-container');
       if (!anchor) throw new Error('Expected composer frame');
-      showSessionActionFeedback(
-        'Image attached; use a vision-capable model or vision subagent to send it',
-        'warning',
-        anchor
-      );
+      showSessionActionFeedback('Side questions support text only', 'warning', anchor);
     });
 
     const feedback = composer.locator('.session-action-feedback.is-input-anchored');
     await expect(feedback).toBeVisible();
     await expect(feedback.locator('.session-action-feedback-message')).toHaveText(
-      'Use vision model'
+      'Text-only side questions'
     );
     await expect(feedback).toHaveCSS('position', 'absolute');
     // Measure the final gap, not the toast's translated entrance position.
@@ -62,14 +58,7 @@ for (const width of [280, 320]) {
         'Select a model before compacting the session',
         'This conversation is unavailable on the connected OpenCode server.',
         'Init is only available for blank sessions',
-        'Problems context is disabled in settings',
         'Problems already added to context',
-        'PDFs must be valid and total 20 MiB or less',
-        'PDFs must total 20 MiB or less',
-        'Table attachment timed out. Try selecting it again.',
-        'Wait for pending image pastes to finish',
-        'Image attached; use a vision-capable model or vision subagent to send it',
-        'This paste remains inline. Text attachments support 64 KB per paste and 256 KB per draft.',
       ];
       for (const message of messages) {
         await page.evaluate(

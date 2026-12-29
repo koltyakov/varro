@@ -401,12 +401,11 @@ for (const width of [390, 1100]) {
     const composer = page.locator('.rich-composer').first();
     await composer.fill('/btw Why?');
     await composer.press('Enter');
-    const message = page.locator('.session-action-feedback.is-wrapped');
+    const message = page.locator('.composer-notice');
     await expect(message).toContainText('unsaved text from src/big.ts');
     await expect(message).toContainText('Save the file, or click its chip');
-    const layout = await message.evaluate(async (element) => {
-      await Promise.all(element.getAnimations().map((animation) => animation.finished));
-      const text = element.querySelector('.session-action-feedback-message')!;
+    const layout = await message.evaluate((element) => {
+      const text = element.querySelector('.composer-notice-text')!;
       const box = element.getBoundingClientRect();
       return {
         clipped: text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight,

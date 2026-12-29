@@ -5,7 +5,7 @@ import type { Agent, Session } from '../../types/index';
 import type { ClipboardImage, NativePdfAttachment } from '../../lib/app-state-types';
 import { fixture } from '../../test-fixtures';
 import * as bridge from '../../lib/bridge';
-import * as feedback from './SessionActionFeedback';
+import * as notice from '../chat-input/ComposerNotice';
 import {
   MAX_SIDE_QUESTION_CONTEXT_LENGTH,
   MAX_SIDE_QUESTION_LENGTH,
@@ -47,7 +47,7 @@ beforeEach(() => {
     storePath('allAgents', [fixture<Agent>({ name: 'explore' }), fixture<Agent>({ name: 'build' })])
   );
   flushSolid();
-  vi.spyOn(feedback, 'showSessionActionFeedback').mockImplementation(() => {});
+  vi.spyOn(notice, 'showComposerNotice').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -314,7 +314,7 @@ describe('side-question prompt compatibility and context', () => {
       flushSolid();
       expect(sideQuestionView()?.question).toBe('Why?');
       expect(sideQuestionView()?.context).toContain('x'.repeat(length));
-      expect(feedback.showSessionActionFeedback).not.toHaveBeenCalled();
+      expect(notice.showComposerNotice).not.toHaveBeenCalled();
     }
   );
 
@@ -327,11 +327,8 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('q'.repeat(MAX_SIDE_QUESTION_LENGTH + 1))).toBe(false);
     flushSolid();
     expect(sideQuestionView()).toBeNull();
-    expect(feedback.showSessionActionFeedback).toHaveBeenCalledExactlyOnceWith(
-      'The question is 8,001 characters; the limit is 8,000. Shorten it.',
-      'warning',
-      undefined,
-      true
+    expect(notice.showComposerNotice).toHaveBeenCalledExactlyOnceWith(
+      'The question is 8,001 characters; the limit is 8,000. Shorten it.'
     );
   });
 
@@ -355,7 +352,7 @@ describe('side-question prompt compatibility and context', () => {
     flushSolid();
     expect(sideQuestionView()).toBeNull();
     expect(inputText()).toBe('/btw Why?');
-    const message = vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0];
+    const message = vi.mocked(notice.showComposerNotice).mock.calls[0]![0];
     expect(message).toContain('128,001 characters; the limit is 128,000');
     expect(message).toContain('unsaved text from big.ts');
     expect(message).toContain('Save the file, or click its chip');
@@ -374,7 +371,7 @@ describe('side-question prompt compatibility and context', () => {
     expect(openSideQuestion('Explain')).toBe(false);
     flushSolid();
     expect(state.droppedFiles).toHaveLength(3);
-    const message = vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0];
+    const message = vi.mocked(notice.showComposerNotice).mock.calls[0]![0];
     expect(message).toContain('The largest item is pasted-1.txt (60,');
     expect(message).toContain('Remove the attachment from the composer.');
   });
@@ -388,7 +385,7 @@ describe('side-question prompt compatibility and context', () => {
     );
     flushSolid();
     expect(openSideQuestion('Explain')).toBe(false);
-    expect(vi.mocked(feedback.showSessionActionFeedback).mock.calls[0]![0]).toContain(
+    expect(vi.mocked(notice.showComposerNotice).mock.calls[0]![0]).toContain(
       'the Tests terminal selection'
     );
   });
@@ -629,11 +626,8 @@ describe('minimizing, closing, and continuing a side question', () => {
     flushSolid();
     expect(thread.question()).toBe(draft);
     expect(requests).toHaveLength(1);
-    expect(feedback.showSessionActionFeedback).toHaveBeenCalledWith(
-      expect.stringContaining('exceed 8,000 characters'),
-      'warning',
-      undefined,
-      true
+    expect(notice.showComposerNotice).toHaveBeenCalledWith(
+      expect.stringContaining('exceed 8,000 characters')
     );
   });
 
@@ -654,11 +648,8 @@ describe('minimizing, closing, and continuing a side question', () => {
     expect(requests).toHaveLength(MAX_SIDE_QUESTION_TURNS);
     expect(thread.question()).toBe('');
     expect(thread.minimized()).toBe(true);
-    expect(feedback.showSessionActionFeedback).toHaveBeenCalledWith(
-      expect.stringContaining('This side conversation is full'),
-      'warning',
-      undefined,
-      true
+    expect(notice.showComposerNotice).toHaveBeenCalledWith(
+      expect.stringContaining('This side conversation is full')
     );
   });
 

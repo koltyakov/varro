@@ -38,18 +38,8 @@ const COMPACT_MESSAGES = new Map<string, string>([
     'Conversation unavailable',
   ],
   ['Init is only available for blank sessions', 'Init needs a blank chat'],
-  ['Problems context is disabled in settings', 'Problems context disabled'],
   ['Problems already added to context', 'Problems already added'],
-  ['PDFs must be valid and total 20 MiB or less', 'Valid PDFs, max 20 MiB'],
-  ['PDFs must total 20 MiB or less', 'PDF limit is 20 MiB'],
-  ['Table attachment timed out. Try selecting it again.', 'Table timed out. Reselect'],
-  ['Wait for pending image pastes to finish', 'Wait for image pastes'],
   ['Side questions support text only', 'Text-only side questions'],
-  ['Image attached; use a vision-capable model or vision subagent to send it', 'Use vision model'],
-  [
-    'This paste remains inline. Text attachments support 64 KB per paste and 256 KB per draft.',
-    'Large paste kept inline',
-  ],
 ]);
 
 // The feedback component resets this shared state from cleanup when it unmounts.
@@ -58,7 +48,6 @@ const [kind, setKind] = createSignal<'success' | 'warning'>('success', { ownedWr
 const [anchor, setAnchor] = createSignal<HTMLElement | undefined>(undefined, {
   ownedWrite: true,
 });
-const [wrapped, setWrapped] = createSignal(false);
 const [leaving, setLeaving] = createSignal(false, { ownedWrite: true });
 let leaveTimeout: ReturnType<typeof setTimeout> | undefined;
 let clearTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -72,15 +61,12 @@ function reset() {
 export function showSessionActionFeedback(
   nextMessage: string,
   nextKind: 'success' | 'warning' = 'success',
-  nextAnchor?: HTMLElement,
-  /** Shows multi-sentence instructions in full instead of cutting them to one line. */
-  wrap = false
+  nextAnchor?: HTMLElement
 ) {
   reset();
   (() => {
     setKind(nextKind);
     setAnchor(nextAnchor);
-    setWrapped(wrap);
     setMessage(nextMessage);
   })();
   const visibleMs = nextKind === 'warning' ? WARNING_VISIBLE_MS : SUCCESS_VISIBLE_MS;
@@ -169,7 +155,7 @@ export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
       {(visibleMessage) => (
         <Portal mount={currentAnchor()}>
           <div
-            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${!currentError() && message() !== null && wrapped() ? 'is-wrapped' : ''} ${isExpanded() ? 'is-expanded' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
+            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${isExpanded() ? 'is-expanded' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
             role={currentError() ? 'alert' : 'status'}
             aria-live={currentError() ? 'assertive' : 'polite'}
             onKeyDown={(event) => {

@@ -20,7 +20,7 @@ import { getSkillReferences } from '../../../shared/skill-reference';
 import { EXTENSION_CONTEXT_MARKER } from '../../../shared/extension-context';
 import { buildSessionSendBody } from '../../hooks/session/session-send';
 import type { SessionSendBody } from '../../hooks/session/session-send';
-import { showSessionActionFeedback } from './SessionActionFeedback';
+import { showComposerNotice } from '../chat-input/ComposerNotice';
 import { getCurrentDocumentEnabled, inputText, requestComposerFocus, state } from '../../lib/state';
 import { PROBLEMS_REFERENCE, problemReferenceMarker } from '../../lib/editor-problems';
 import { stripClipboardImagePlaceholders } from '../../lib/clipboard-images';
@@ -606,17 +606,17 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
       captured.largestContext
     );
     if (limitError) {
-      showSessionActionFeedback(limitError, 'warning', undefined, true);
+      showComposerNotice(limitError);
       return false;
     }
   } catch (cause) {
-    showSessionActionFeedback(cause instanceof Error ? cause.message : String(cause), 'warning');
+    showComposerNotice(cause instanceof Error ? cause.message : String(cause));
     return false;
   }
   const current = untrack(sideQuestionView);
   if (current && untrack(current.thread.undoSeconds) === null) {
     const refusal = untrack(() => current.thread.continueWith(prompt, captured));
-    if (refusal) showSessionActionFeedback(refusal, 'warning', undefined, true);
+    if (refusal) showComposerNotice(refusal);
     return !refusal;
   }
   const source: SideQuestionSource = {

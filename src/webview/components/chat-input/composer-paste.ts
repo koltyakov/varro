@@ -27,7 +27,7 @@ import {
 } from '../../../shared/context-files';
 import { type ComposerSnapshot } from '../../lib/composer-history';
 import { preloadInlineImageDimensions } from '../InlineMessageImage';
-import { showSessionActionFeedback } from '../chat/SessionActionFeedback';
+import { showComposerNotice } from './ComposerNotice';
 import { type RichComposerPasteInsertion } from './RichComposerArea';
 import { getInlineInsertionSuffix, shouldPadInlineInsertion } from './completion';
 import { readFileAsDataUrl } from './drop-paths';
@@ -81,10 +81,7 @@ export type PasteTransaction = {
   mentions: Awaited<ReturnType<typeof resolvePastedMentionContextFiles>> | undefined;
 };
 
-function notifyPastedImageRejections(
-  rejections: Set<PastedImageRejection>,
-  anchor: HTMLElement | undefined
-) {
+function notifyPastedImageRejections(rejections: Set<PastedImageRejection>) {
   if (rejections.size === 0) return;
 
   let message: string;
@@ -104,11 +101,10 @@ function notifyPastedImageRejections(
   } else if (rejections.has('oversized')) {
     message = `Images must be ${MAX_CLIPBOARD_IMAGE_SIZE / (1024 * 1024)} MB or smaller`;
   } else {
-    message = 'Could not read the pasted image';
+    message = "Couldn't read the pasted image. Copy it again, or attach it as a file.";
   }
 
-  if (rejections.has('duplicate')) showSessionActionFeedback(message, 'warning', anchor);
-  else showSessionActionFeedback(message, 'warning');
+  showComposerNotice(message);
 }
 
 function mergeTransactionFiles(files: DroppedFile[], committedFiles: DroppedFile[]) {
@@ -172,8 +168,6 @@ function applyPasteTransactionText(
   return { ...snapshot, text: nextText, caret: nextCaret };
 }
 interface ClipboardOptions {
-  readonly containerRef: HTMLDivElement | undefined;
-  readonly inputFrameRef: HTMLDivElement | undefined;
   readonly composerDisposed: boolean;
   composerSessionId: () => string | null;
   attachNativePdfFiles: (files: File[], sequences?: ReadonlyMap<File, number>) => Promise<void>;
@@ -331,7 +325,7 @@ export function createComposerPaste(options: ClipboardOptions) {
       } finally {
         options.history.applyingComposerHistory = false;
       }
-      notifyPastedImageRejections(transaction.imageRejections, options.containerRef);
+      notifyPastedImageRejections(transaction.imageRejections);
 
       const textDelta = committedText.length - previousValue.length;
       if (textDelta !== 0) {
@@ -474,17 +468,15 @@ export function createComposerPaste(options: ClipboardOptions) {
     }
 
     if (!currentPromptCanHandleImages()) {
-      showSessionActionFeedback(
-        'Image attached; use a vision-capable model or vision subagent to send it',
-        'warning',
-        options.inputFrameRef
+      showComposerNotice(
+        "This model can't read images. To send this one, choose a model or add a subagent with vision."
       );
     }
 
     if (pendingPasteTransactions.length >= MAX_PENDING_PASTE_TRANSACTIONS) {
       if (pastedText.trim().length === 0 || pasteHandledAsContextOnly) e.preventDefault();
       for (const file of pastedContextFiles) addContextFile(file);
-      showSessionActionFeedback('Wait for pending image pastes to finish', 'warning');
+      showComposerNotice('Earlier images are still pasting. Paste again when they finish.');
       return;
     }
 
