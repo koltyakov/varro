@@ -208,7 +208,8 @@ regenerate histories. Reject production-backed manifests.
 ### Live host and observation
 
 1. Follow [fixture setup](#repository-fixture-safety). Record PID, profile, workspace and debug
-   endpoint at each launch. Verify `../opencode` in metadata. The visible host may take focus.
+   endpoint at each launch. Verify `../opencode` in metadata. The host
+   [stays in the background](ai-test-workflow.md#keep-test-windows-in-the-background) on macOS.
    A manual development host needs the same clean fixture, isolation, identity checks and reliable
    control. Never reuse a production window.
 2. Reuse the live host and reload it after rebuilds. Use separate hosts for replay and required

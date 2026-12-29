@@ -13,6 +13,7 @@ import {
   reserveLoopbackPort,
   writeVscodeLaunchMetadata,
 } from '../vscode-launch-process.mjs';
+import { prepareTestWindow } from '../vscode-test-window.mjs';
 
 const project = resolve(import.meta.dirname, '../..');
 const binary = process.env.VARRO_OPENCODE_TEST_BINARY;
@@ -163,9 +164,11 @@ const env = {
 };
 const testStateRoot = await isolateVarroTestState(env, profile);
 const ownershipLeasePath = join(testStateRoot, 'servers', `varro-opencode-server-${port}.json`);
+const testWindow = await prepareTestWindow();
 const code = spawn(
   executable,
   [
+    ...testWindow.args,
     '--no-sandbox',
     '--disable-gpu-sandbox',
     '--password-store=basic',
@@ -254,6 +257,7 @@ try {
     workspace,
     remoteDebuggingPort: debugPort,
   });
+  await testWindow.start();
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${debugPort}`);

@@ -64,6 +64,9 @@ precondition. Reproduce rendering with retained playback and record additional i
   an explicit request for that change. Tests never authorize migration or repair. Read history
   read-only and test copies. Live tests require a verified separate database under
   `artifacts/ai-test-data/`. Never bypass isolation or use the normal server or editor for live tests.
+- [Test windows](docs/ai-test-workflow.md#keep-test-windows-in-the-background) run real VS Code in the
+  background on macOS. When asked to use the secondary screen, set `VARRO_TEST_DISPLAY=secondary`.
+  Every new or one-off VS Code launcher must use `prepareTestWindow()`. Never take focus by default.
 - "Run AI tests" and "Run fuzzy tests" (case-insensitive): [fuzzy guide](docs/ai-fuzzy-verification.md).
   Unless narrowed, run preflight, real-editor scenarios, diff checks and the
   [action matrix](docs/ai-action-matrix.md). Follow the guide's OpenAI subscription and model rules.

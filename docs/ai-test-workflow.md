@@ -55,6 +55,30 @@ AI launch metadata records `varroTestStateRoot`. Custom hosts require an absolut
 Still verify the endpoint and [database isolation](ai-fuzzy-verification.md#database-isolation).
 See [mixed-version limits](server-ownership.md#editor-distributions-and-test-isolation).
 
+## Keep test windows in the background
+
+On macOS the test launchers keep VS Code behind other apps and never activate it, so it cannot take
+keyboard focus. It is still the real editor: covered windows keep painting, and pages report focus,
+so controllers can click, type, reload and take screenshots over CDP as usual.
+
+| Request | Environment |
+| --- | --- |
+| Default | None. The window opens behind other apps and needs no virtual display. |
+| "Use the secondary screen" | `VARRO_TEST_DISPLAY=secondary`, or part of a display name such as `DeskPad`. The window is visible there and still takes no focus. The launch fails if the display is not connected. |
+| Physical keyboard input or macOS activation is under test | `VARRO_TEST_FOREGROUND=1`. Tell the user before launching, because this takes focus. |
+
+Background windows have no Dock icon and cannot become the active app, even when clicked. Displays can
+differ in scale and refresh rate, so compare rendering and timing only between runs on the same display.
+
+`scripts/vscode-test-window.mjs` implements this for `launch-ai-vscode.mjs`, the VS Code sandbox and the
+compatibility UI check. One-off launchers must use it too:
+
+```js
+const testWindow = await prepareTestWindow();
+const child = spawn(executable, [...testWindow.args, ...vscodeArgs], options);
+await testWindow.start(); // VS Code stays paused until this call.
+```
+
 ## Run long work through the supervisor
 
 On every machine put each step that can exceed two minutes through `scripts/ai-run.mjs`,

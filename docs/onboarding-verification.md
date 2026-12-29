@@ -28,6 +28,9 @@ be the GUI test executable (`Code`, `Code.exe`, or the Linux `code` binary), not
 management shim on macOS. Set `VARRO_KEEP_VSCODE_SANDBOX=1` to retain generated profiles for
 inspection.
 
+On macOS the windows open behind other apps without taking focus. See
+[test windows](ai-test-workflow.md#keep-test-windows-in-the-background) to show them instead.
+
 The Extension Host matrix covers:
 
 | Scenario | Simulated condition | Expected outcome |

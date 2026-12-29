@@ -16,6 +16,7 @@ import {
   waitForVscodeProcess,
   writeVscodeLaunchMetadata,
 } from './vscode-launch-process.mjs';
+import { prepareTestWindow } from './vscode-test-window.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -109,7 +110,9 @@ environment.OPENCODE_DB = isolation?.sourceDatabase ?? path.join(profileRoot, 'o
 environment.OPENCODE_PID = '';
 await isolateVarroTestState(environment, profileRoot);
 
+const testWindow = await prepareTestWindow();
 const vscodeArgs = [
+  ...testWindow.args,
   '--no-sandbox',
   '--disable-gpu-sandbox',
   '--disable-background-timer-throttling',
@@ -134,6 +137,7 @@ const launchArgs =
   process.platform === 'darwin'
     ? [
         '-n',
+        ...(testWindow.background ? ['-g'] : []),
         '-a',
         path.resolve(executable, '../../..'),
         ...[
@@ -225,6 +229,7 @@ metadata.varroTestStateRoot = environment.VARRO_TEST_STATE_ROOT;
 metadata.isolation = isolation ?? { kind: 'read-only-replay' };
 if (managedServer) metadata.managedServerRoot = managedServer.root;
 await writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
+await testWindow.start();
 // On a fresh Linux desktop, portal startup can consume 25 seconds before the
 // workbench registers commands. Replay has a separate 90-second setup budget.
 const focusDeadline = Date.now() + (replayUrl && process.platform === 'linux' ? 60_000 : 30_000);

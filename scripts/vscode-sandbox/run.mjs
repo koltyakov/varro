@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 
 import { resolveVscodeExecutable, writeVscodeLaunchMetadata } from '../vscode-launch-process.mjs';
 import { isolateVarroTestState } from '../varro-test-state.mjs';
+import { prepareTestWindow } from '../vscode-test-window.mjs';
 
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(scriptDirectory, '../..');
@@ -179,13 +180,14 @@ function getScenarioEnvironment(scenario, root) {
   return { VARRO_SANDBOX_FAKE_MODE: 'healthy', VARRO_SANDBOX_FAKE_VERSION: '1.18.15' };
 }
 
-function runCode(executable, args, env, launchDetails) {
-  return new Promise((resolve, reject) => {
+async function runCode(executable, args, env, launchDetails) {
+  const testWindow = await prepareTestWindow();
+  await new Promise((resolve, reject) => {
     const launchEnvironment = { ...env };
     // Integrated terminals can inherit this from VS Code itself. Leaving it
     // set makes the Electron application binary run as plain Node.
     delete launchEnvironment.ELECTRON_RUN_AS_NODE;
-    const child = spawn(executable, args, {
+    const child = spawn(executable, [...testWindow.args, ...args], {
       cwd: projectRoot,
       env: launchEnvironment,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -205,10 +207,12 @@ function runCode(executable, args, env, launchDetails) {
       userDataDir: launchDetails.userDataDir,
       extensionsDir: launchDetails.extensionsDir,
       workspace: launchDetails.workspace,
-    }).catch((error) => {
-      child.kill();
-      reject(error);
-    });
+    })
+      .then(() => testWindow.start())
+      .catch((error) => {
+        child.kill();
+        reject(error);
+      });
     child.once('exit', (code, signal) => {
       if (code === 0) {
         resolve();
