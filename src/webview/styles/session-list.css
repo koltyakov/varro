@@ -1852,9 +1852,8 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
   animation: pulse-soft 1.5s ease-in-out infinite;
 }
 
-.session-list-view[data-editor-tabs] .session-item-stamp {
+.session-item-stamp {
   display: grid;
-  grid-template-rows: 16px 14px;
   justify-items: end;
   gap: 2px;
 }
@@ -1873,7 +1872,6 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
 }
 
 .session-item-age {
-  grid-row: 2;
   display: flex;
   align-items: center;
   justify-content: flex-end;

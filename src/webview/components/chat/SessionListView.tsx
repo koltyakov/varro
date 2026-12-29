@@ -3359,7 +3359,6 @@ export function SessionListView(props: {
         containerRef = el;
       }}
       class={`session-list-view ${showAllModelDetails() ? 'show-all-model-details' : ''} ${hasSecondaryGroupedSection() || hasScrollableContent() ? 'has-bottom-separator' : ''} ${props.class || ''}`.trim()}
-      data-editor-tabs={editorTabs().size > 0 ? 'true' : undefined}
       tabindex="-1"
       onPointerDown={() => {
         hasPointerInteraction = true;

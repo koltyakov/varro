@@ -112,6 +112,12 @@ for (const theme of themes) {
         await expect(icon(running)).not.toHaveCSS('color', theme.accent);
         await expect(row(running).locator('.session-item-indicator.is-running')).toBeVisible();
         await expect(icon('session-attention')).toHaveCount(0);
+        const timeOffset = await row('session-attention').evaluate((item) => {
+          const rowBox = item.getBoundingClientRect();
+          const age = item.querySelector('.session-item-age')!.getBoundingClientRect();
+          return Math.abs(age.top + age.height / 2 - (rowBox.top + rowBox.height / 2));
+        });
+        expect(timeOffset).toBeLessThan(1);
         await expect(frame.locator('.session-item-editor-tab')).toHaveCount(3);
         for (const id of [running, other, background]) {
           await expect(icon(id).locator('path').last()).toHaveAttribute(
