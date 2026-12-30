@@ -16,7 +16,8 @@ async function listeners(port) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Get-NetTCPConnection -State Listen -LocalPort ${String(port)} | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`,
+      // Query TCP listeners (State 2) directly. Loading NetTCPIP can exhaust the diagnostic timeout.
+      `Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter 'LocalPort=${String(port)} AND State=2' | ForEach-Object { Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`,
     ]);
     return [JSON.parse(text)].flat().map((row) => [row.ProcessId, row.CommandLine]);
   }

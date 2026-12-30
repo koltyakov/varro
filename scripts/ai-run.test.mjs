@@ -240,7 +240,8 @@ test('an interrupted run still cleans up, and a second interrupt ends cleanup', 
         steps: [
           { id: 'work', command: script(HANG) },
           { id: 'later', command: script('') },
-          { id: 'cleanup', command: script('setTimeout(() => {}, 500)'), always: true },
+          // On Windows the first process snapshot can outlast a short cleanup command.
+          { id: 'cleanup', command: script(twice ? HANG : ''), always: true },
         ],
       },
       { signal: interrupted.signal, abort: aborted.signal, print }
@@ -249,6 +250,8 @@ test('an interrupted run still cleans up, and a second interrupt ends cleanup', 
     assert.equal(step('work').state, 'skipped');
     assert.equal(step('later').reason, 'runner interrupted');
     assert.equal(step('cleanup').state, twice ? 'skipped' : 'passed');
+    if (twice) assert.equal(step('cleanup').reason, 'runner interrupted');
+    assert.equal(step('cleanup').cleanupError, undefined);
   }
 });
 
