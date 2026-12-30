@@ -707,8 +707,294 @@ body.vscode-light .question-custom-input {
   color: var(--color-vscode-fg);
 }
 
-.server-status-close {
-  position: absolute;
+.restart-panel {
+  --restart-title: #f3f5f8;
+  --restart-muted: #a2aab6;
+  --restart-line: #383c43;
+  --restart-list: #24272c;
+  --restart-button: #30343b;
+  --restart-border: #474d56;
+  --restart-accent: #82baff;
+  --restart-running: #68d8ad;
+  --restart-danger: #ff938e;
+  background: #1d1f23;
+  color: #c1c6ce;
+  container-type: inline-size;
+  padding: 24px min(26px, 5.6%);
+  text-align: left;
+}
+
+body.vscode-light .restart-panel {
+  --restart-title: #1e242b;
+  --restart-muted: #5a6572;
+  --restart-line: #dce0e5;
+  --restart-list: #fff;
+  --restart-button: #edf0f3;
+  --restart-border: #c6cdd4;
+  --restart-accent: #145eb2;
+  --restart-running: #147958;
+  --restart-danger: #ba3436;
+  background: #fafbfc;
+  color: #414954;
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) .restart-panel {
+  --restart-title: var(--color-vscode-fg);
+  --restart-muted: var(--color-vscode-fg);
+  --restart-line: var(--color-vscode-contrast-border);
+  --restart-list: var(--color-vscode-sidebar);
+  --restart-button: var(--color-vscode-sidebar);
+  --restart-border: var(--color-vscode-contrast-border);
+  --restart-accent: var(--color-vscode-accent);
+  --restart-running: var(--color-vscode-success);
+  --restart-danger: var(--color-vscode-error);
+  background: var(--color-vscode-sidebar);
+  color: var(--color-vscode-fg);
+}
+
+.restart-content {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 18px;
+  width: min(100%, 410px);
+  max-height: 100%;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+.restart-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 11px;
+}
+
+.restart-heading h2 {
+  color: var(--restart-title);
+  font-size: 18px;
+  line-height: 23px;
+  font-weight: 620;
+  letter-spacing: -0.42px;
+  text-wrap: balance;
+}
+
+.restart-heading + p {
+  text-wrap: pretty;
+}
+
+.restart-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--restart-accent);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.restart-symbol[data-warning='true'],
+.restart-force {
+  color: var(--restart-danger);
+}
+
+.restart-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin: 0 -5px 0 auto;
+  border-radius: var(--radius-control);
+  color: var(--restart-muted);
+}
+
+.restart-close:hover {
+  background: var(--restart-button);
+  color: var(--restart-title);
+}
+
+.restart-projects {
+  /* Leave room for at least one row while keeping the warning and actions visible. */
+  min-height: 64px;
+  overflow-y: auto;
+  padding: 0 13px;
+  border: 1px solid var(--restart-line);
+  border-radius: var(--radius-card);
+  background: var(--restart-list);
+}
+
+.restart-projects li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 11px;
+  padding: 12px 1px;
+  line-height: 18px;
+}
+
+.restart-projects li + li {
+  border-top: 1px solid var(--restart-line);
+}
+
+.restart-projects strong {
+  font-weight: 550;
+  color: var(--restart-title);
+}
+
+.restart-projects .ui-icon,
+.restart-path {
+  color: var(--restart-muted);
+}
+
+.restart-path {
+  grid-area: 2 / 2 / 3 / -1;
+  margin-top: 3px;
+  font: 11.5px/16px var(--font-mono);
+}
+
+.restart-count {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.restart-count::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--restart-running);
+}
+
+/* At smaller widths the path can use the space below the session count. */
+@container (width > 363px) {
+  .restart-projects li:has(.restart-path) :is(.ui-icon, .restart-count) {
+    grid-row: 1 / 3;
+  }
+
+  .restart-path {
+    grid-column-end: 3;
+  }
+}
+
+.restart-activity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: -5px 0 3px;
+  color: var(--restart-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.restart-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--restart-accent) 22%, transparent);
+  border-top-color: var(--restart-accent);
+  border-right-color: var(--restart-accent);
+}
+
+.restart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+
+.restart-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 8px 14px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 17px;
+}
+
+.restart-cancel {
+  background: var(--restart-button);
+  color: var(--restart-title);
+  box-shadow: inset 0 0 0 1px var(--restart-border);
+}
+
+.restart-activity + .restart-actions .restart-cancel {
+  padding-inline: 17px;
+}
+
+.restart-cancel:hover {
+  background: color-mix(in srgb, var(--restart-title) 8%, var(--restart-button));
+}
+
+.restart-actions .restart-force {
+  margin-inline-end: -5px;
+  padding-inline: 5px;
+  font-weight: 480;
+}
+
+.restart-force:hover {
+  text-decoration: underline;
+}
+
+.restart-confirm {
+  background: #b33235;
+  color: white;
+}
+
+.restart-confirm:hover {
+  background: #99282b;
+}
+
+.restart-panel button:focus-visible {
+  box-shadow: 0 0 0 2px var(--restart-accent);
+}
+
+@container (width <= 302px) {
+  .restart-heading {
+    gap: 9px;
+  }
+
+  .restart-heading h2 {
+    font-size: 16px;
+    line-height: 21px;
+  }
+
+  .restart-symbol {
+    width: 30px;
+    height: 30px;
+  }
+
+  .restart-projects {
+    padding-inline: 10px;
+  }
+
+  .restart-projects li {
+    column-gap: 8px;
+  }
+
+  .restart-path {
+    font-size: 11px;
+  }
+
+  .restart-actions {
+    gap: 8px 10px;
+  }
+
+  .restart-content .restart-actions :is(.restart-cancel, .restart-confirm) {
+    padding-inline: 10px;
+  }
 }
 
 .server-status-detecting-logo {
