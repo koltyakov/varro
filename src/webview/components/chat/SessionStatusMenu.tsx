@@ -24,7 +24,7 @@ export type SessionStatusMenuTarget = {
 export function SessionStatusMenu(props: {
   target: SessionStatusMenuTarget;
   entries: readonly StatusSession[];
-  onOpenSession: (session: Session) => void;
+  onOpenSession: (session: Session, openInEditor: boolean) => void;
   onClose: () => void;
 }) {
   let menuRef: HTMLDivElement | undefined;
@@ -147,10 +147,10 @@ export function SessionStatusMenu(props: {
                 if (document.activeElement !== event.currentTarget)
                   event.currentTarget.focus({ preventScroll: true });
               }}
-              onClick={() => {
+              onClick={(event) => {
                 const { session } = entry();
                 props.onClose();
-                props.onOpenSession(session);
+                props.onOpenSession(session, event.altKey);
               }}
             >
               <StatusIndicator session={entry().session} status={entry().status} />

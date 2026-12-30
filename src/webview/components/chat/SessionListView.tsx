@@ -676,8 +676,13 @@ function openSessionWithDisplayedModel(session: Session, diffSummary: SessionDif
 export function activateSessionRow(
   session: Session,
   diffSummary: SessionDiffSummary | null,
-  props: { embedded?: boolean; onActiveSessionReselect?: () => void }
+  props: { embedded?: boolean; onActiveSessionReselect?: () => void },
+  openInEditor = false
 ) {
+  if (openInEditor && supportsEditors()) {
+    openSessionInEditor(session, diffSummary);
+    return;
+  }
   if (revealSessionEditor(session, diffSummary)) return;
   if (props.embedded && state.activeSessionId === session.id) {
     props.onActiveSessionReselect?.();
@@ -4265,13 +4270,8 @@ function SessionListItem(props: {
       actionsMenuRef?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
     );
   };
-  const openSession = (openInEditor = false) => {
-    if (openInEditor && supportsEditors()) {
-      openSessionInEditor(props.session, props.diffSummary);
-      return;
-    }
-    activateSessionRow(props.session, props.diffSummary, props);
-  };
+  const openSession = (openInEditor = false) =>
+    activateSessionRow(props.session, props.diffSummary, props, openInEditor);
   const handleRowClick = (event: MouseEvent) => {
     if (openedPointerId !== null) {
       openedPointerId = null;

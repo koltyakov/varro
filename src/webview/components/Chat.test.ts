@@ -1843,6 +1843,32 @@ describe('header status badges', () => {
     ]);
   });
 
+  it.each([
+    ['chat', 'active'],
+    ['session list', null],
+  ])('opens an Alt-clicked badge menu row in an editor tab from the %s header', (_, activeId) => {
+    applyState(storePath('sessions', [session('running-1', 500), session('active', 200)]));
+    applyState(storePath('activeSessionId', activeId));
+    applyState(storePath('sessionStatus', { 'running-1': { type: 'busy' } }));
+    captureBridgeMessages((sent) => {
+      renderChat();
+      container
+        ?.querySelector('.chat-header-running-badge')
+        ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      flushSolid();
+      document
+        .querySelector('.session-status-menu [role="menuitem"]')
+        ?.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }));
+      flushSolid();
+
+      expect(sent.filter((message) => message.type === 'session/open-in-editor')).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ sessionId: 'running-1' }) }),
+      ]);
+    });
+    expect(state.activeSessionId).toBe(activeId);
+    expect(document.querySelector('.session-status-menu')).toBeNull();
+  });
+
   it('switches the running badge to unread completion without a settle-window gap', () => {
     applyState(storePath('sessions', [session('finishing', 500)]));
     applyState(storePath('sessionStatus', { finishing: { type: 'busy' } }));

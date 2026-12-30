@@ -6,7 +6,7 @@
 - Polish dictated text when you finish recording. A helper model removes filler words and fixes misheard ones, and undo brings back your own words. [Dictation](docs/usage.md#dictation-with-handy-or-hex) also works in side questions.
 - On OpenCode v2, background commands and commands that run for more than 3 seconds show a short description while they are active. A helper model writes it. Turn off `varro.shellTitles.enabled` to always see the command.
 - The conversation is now 880px wide by default. Set `varro.chat.maxWidth` to `wide` for the previous layout, or use `varro.chat.inputMaxWidth` to make only the input narrower.
-- Right-click a status badge in the header to list the chats that are running, finished or waiting for you, then open one.
+- Right-click a status badge in the header to list the chats that are running, finished or waiting for you, then open one. `Option`/`Alt`-click opens it in an editor tab.
 - Saving a paused prompt marks the chat as ToDo. Deleting the last paused prompt clears the mark.
 - Connection warnings and other notices share one style. You can dismiss them and copy the details of a slow request.
 - On Windows, servers started by Varro keep running when VS Code reloads its extensions.

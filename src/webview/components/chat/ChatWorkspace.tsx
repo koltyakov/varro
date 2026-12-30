@@ -311,11 +311,13 @@ export function ChatWorkspace(props: {
         useSidebarCounts ? props.sessionSidebarPendingCount : props.pendingSessionsCount
       }
       statusSessions={useSidebarCounts ? props.sessionSidebarStatusSessions : props.statusSessions}
-      onOpenStatusSession={(session) =>
-        activateSessionRow(session, null, {
-          embedded: useSidebarCounts,
-          onActiveSessionReselect: showActiveSessionCue,
-        })
+      onOpenStatusSession={(session, openInEditor) =>
+        activateSessionRow(
+          session,
+          null,
+          { embedded: useSidebarCounts, onActiveSessionReselect: showActiveSessionCue },
+          openInEditor
+        )
       }
       showNewChatButton
       onMarkAllRead={markAllReadAction()}
@@ -349,7 +351,9 @@ export function ChatWorkspace(props: {
       runningCount={props.runningSessionsCount}
       pendingCount={props.pendingSessionsCount}
       statusSessions={props.statusSessions}
-      onOpenStatusSession={(session) => activateSessionRow(session, null, {})}
+      onOpenStatusSession={(session, openInEditor) =>
+        activateSessionRow(session, null, {}, openInEditor)
+      }
       activePending={props.activePending}
       onBack={props.onOpenAllSessions}
       onOpenSubagents={props.onOpenSubagentSessions}

@@ -451,7 +451,7 @@ export function SessionPickerHeader(props: {
   pendingCount?: number;
   /** Sessions behind the status badges, in menu order. */
   statusSessions: readonly StatusSession[];
-  onOpenStatusSession: (session: Session) => void;
+  onOpenStatusSession: (session: Session, openInEditor: boolean) => void;
   showNewChatButton?: boolean;
   /** Sub-agent list shown under this header; offers the tree/flat toggle when nested. */
   subagentParentId?: string | null;
@@ -570,7 +570,7 @@ export function ActiveChatHeader(props: {
   pendingCount?: number;
   /** Sessions behind the status badges, in menu order. */
   statusSessions: readonly StatusSession[];
-  onOpenStatusSession: (session: Session) => void;
+  onOpenStatusSession: (session: Session, openInEditor: boolean) => void;
   activePending?: boolean;
   onBack: () => void;
   onOpenSubagents: (rootSessionId: string) => void;

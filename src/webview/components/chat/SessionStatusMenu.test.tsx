@@ -156,6 +156,7 @@ describe('session status menu', () => {
     await settle();
     expect(onOpenSession).toHaveBeenCalledOnce();
     expect(onOpenSession.mock.calls[0]?.[0].id).toBe('running');
+    expect(onOpenSession.mock.calls[0]?.[1]).toBe(false);
     expect(onOpenFilter).not.toHaveBeenCalled();
     expect(menu()).toBeNull();
   });
