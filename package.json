@@ -303,6 +303,10 @@
         "title": "Varro: Restart Server"
       },
       {
+        "command": "varro.server.forgetTrustedServers",
+        "title": "Varro: Forget Trusted Servers"
+      },
+      {
         "command": "varro.schedules.open",
         "title": "Varro: Show OpenCode Schedules",
         "shortTitle": "OpenCode Schedules"

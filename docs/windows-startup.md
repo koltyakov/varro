@@ -87,7 +87,7 @@ Pending or failed checks never authorize traffic. Keep private-file, PID, birth,
 | Evidence | Admission and limits |
 | --- | --- |
 | Unknown account, fresh private Varro lease or surviving private marker | Require exact sole listener, executable and birth verification. Recheck discovered registration before consent when no lease loaded. Admit a verified match quietly but keep the account unknown and recheck strictly. |
-| Unregistered unknown listener or confirmed different user | Require consent. Never treat missing evidence as same-user. |
+| Unregistered unknown listener or confirmed different user | Require consent. Never treat missing evidence as same-user. A workspace-trusted exact endpoint URL skips only the consent modal after fresh inspection and listener revalidation; timeouts, managed verification and lifecycle limits still apply. |
 | Changed PID or birth, exact saved port and private lease credentials | Read-only attach-only admission requires rejected anonymous and wrong-password probes, authenticated OpenCode health, then rechecking saved port and credentials. Share a three-second deadline and startup cancellation. Never rewrite old records or transfer lifecycle rights. |
 | Authenticated fresh launch without confirmed ancestry | Health polling and early-exit recovery must allow attachment. Save credentials in a private `.credentials` companion without PID identity, detach the unowned handle and disable stop, restart and maintenance. |
 | Discovery follows a replacement to another port | Require exact credentials matching a private Varro record and enforced authentication. Revalidate the selected port and credentials in place. Never briefly switch to the retired endpoint or grant lifecycle rights. |

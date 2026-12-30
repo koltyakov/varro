@@ -464,7 +464,8 @@ describe('extension activation', () => {
       false,
       undefined,
       secrets,
-      false
+      false,
+      {}
     );
     expect(scratchMock.prepare).toHaveBeenCalledOnce();
     expect(getMock).not.toHaveBeenCalledWith('chat.autoCompact', expect.anything());
