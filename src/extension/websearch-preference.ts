@@ -48,10 +48,11 @@ if (!present) {
   try {
     const table = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get();
     // Older databases may not have the preference table. Never migrate them here.
-    const present = table && database.prepare('SELECT 1 FROM kv WHERE key = ?').get('websearch:provider');
-    parentPort.postMessage(Boolean(present));
+    present = Boolean(table && database.prepare('SELECT 1 FROM kv WHERE key = ?').get('websearch:provider'));
   } finally {
     database.close();
   }
+  // Answer only once the file is released. Windows cannot replace or delete an open database.
+  parentPort.postMessage(present);
 }
 `;

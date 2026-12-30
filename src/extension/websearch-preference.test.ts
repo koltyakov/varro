@@ -17,7 +17,8 @@ describe('hasStoredWebSearchPreference', () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
-    await rm(root, { recursive: true, force: true });
+    // Windows can briefly refuse to delete a database that another thread just closed.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it.each([false, 'exa', 'random', null])(
