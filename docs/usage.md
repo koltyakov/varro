@@ -494,7 +494,7 @@ Queued messages belong to the session where they were created and dispatch from 
 
 - Drag the handle, or focus it and press `ArrowUp` or `ArrowDown`, to reorder messages within the same session.
 - Pause or resume an individual message. `Option`/`Alt`-click applies the same action to every queued message for that session.
-- Press `Cmd+S` / `Ctrl+S` in the composer to save a paused message without losing your place in the chat. Switching chats while editing it saves your changes and keeps the message paused in the same queue position. Choose **Edit** to continue or **Cancel** to discard the current edit.
+- Press `Cmd+S` / `Ctrl+S` in the composer to save a paused message without losing your place in the chat. Saving also marks the session as ToDo, so you can find it in the session list. Sending any prompt in that session, or deleting its last paused message, clears the mark. Switching chats while editing it saves your changes and keeps the message paused in the same queue position. Choose **Edit** to continue or **Cancel** to discard the current edit.
 - Send a queued message immediately as a steering message, retry a failed send, edit it when the composer is clear, or remove it.
 - Text, selected agent, files, diagnostics, terminal selections, pasted images, and native PDFs are persisted in VS Code workspace state across window and webview reloads. Binary attachment data stays in extension-host persistence instead of synchronous webview storage.
 - Successfully dispatched and explicitly removed messages leave the queue. Failed messages remain available for retry.

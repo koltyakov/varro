@@ -391,6 +391,7 @@ vi.mock('../lib/client', () => ({
         reference: vi.fn<typeof client.varro.session.reference>(async () => {
           throw new Error('Session not found');
         }),
+        setTodo: vi.fn<typeof client.varro.session.setTodo>(async (sessionId) => [sessionId]),
         diffSummary: vi.fn(async () => ({
           files: 0,
           additions: 0,
@@ -611,6 +612,9 @@ afterEach(() => {
   dismissComposerNotice();
   vi.mocked(client.varro.matchCopiedSelection).mockClear();
   undoSessionMock.mockReset();
+  vi.mocked(client.varro.session.setTodo).mockReset();
+  vi.mocked(client.varro.session.setTodo).mockImplementation(async (sessionId) => [sessionId]);
+  setStateAndFlush('todoSessionIds', []);
   vi.mocked(client.varro.session.diffSummary).mockReset();
   vi.mocked(client.varro.session.diffSummary).mockResolvedValue({
     files: 0,
@@ -6686,6 +6690,131 @@ describe('ChatInput', () => {
       expect(state.queuedMessages[0]?.paused).toBe(true);
     });
 
+    it('marks the session as ToDo again on each save and never toggles the mark off', async () => {
+      setStateAndFlush('sessions', [session('session-1', 1, { directory: '/repo/packages/app' })]);
+      setStateAndFlush('activeSessionId', 'session-1');
+      renderChatInput();
+      for (const text of ['First draft', 'Second draft']) {
+        setInputTextAndFlush(text);
+        pressSave();
+        await settle();
+        expect(state.todoSessionIds).toEqual(['session-1']);
+      }
+
+      expect(state.queuedMessages.map((item) => item.text)).toEqual([
+        'First draft',
+        'Second draft',
+      ]);
+      const mark = ['session-1', true, { directory: '/repo/packages/app' }];
+      expect(vi.mocked(client.varro.session.setTodo).mock.calls).toEqual([mark, mark]);
+    });
+
+    const deleteFirstQueued = async () => {
+      clickSelectorAndFlush('[aria-label="Remove from queue"]');
+      await settle();
+    };
+
+    it('removes the ToDo mark only when the last saved prompt of the session is deleted', async () => {
+      const setTodo = vi.mocked(client.varro.session.setTodo);
+      setTodo.mockResolvedValue([]);
+      setStateAndFlush('activeSessionId', 'session-1');
+      setStateAndFlush('todoSessionIds', ['session-1']);
+      setStateAndFlush('queuedMessages', [
+        { id: 'q1', sessionId: 'session-1', text: 'First draft', paused: true },
+        { id: 'q2', sessionId: 'session-1', text: 'Second draft', paused: true },
+        { id: 'q3', sessionId: 'session-2', text: 'Another chat', paused: true },
+      ]);
+      renderChatInput();
+
+      await deleteFirstQueued();
+      expect(state.queuedMessages.map((item) => item.id)).toEqual(['q2', 'q3']);
+      expect(state.todoSessionIds).toEqual(['session-1']);
+      expect(setTodo).not.toHaveBeenCalled();
+
+      await deleteFirstQueued();
+      expect(state.queuedMessages.map((item) => item.id)).toEqual(['q3']);
+      expect(state.todoSessionIds).toEqual([]);
+      expect(setTodo).toHaveBeenCalledExactlyOnceWith('session-1', false, {
+        directory: undefined,
+      });
+    });
+
+    it.each([
+      ['an ordinary queued message is deleted', { paused: undefined }, []],
+      [
+        'another view still holds a saved prompt',
+        { paused: true },
+        [
+          {
+            id: 'other',
+            sessionId: 'session-1',
+            text: 'Elsewhere',
+            paused: true,
+            ownerViewId: 'editor-a',
+          },
+        ],
+      ],
+    ])('keeps the ToDo mark when %s', async (_case, { paused }, others) => {
+      showLoadingSession1();
+      setStateAndFlush('todoSessionIds', ['session-1']);
+      setStateAndFlush('queuedMessages', [
+        { id: 'q1', sessionId: 'session-1', text: 'Delete me', paused },
+        ...others,
+      ]);
+      renderChatInput();
+      await deleteFirstQueued();
+
+      expect(state.queuedMessages.map((item) => item.id)).toEqual(others.map((item) => item.id));
+      expect(state.todoSessionIds).toEqual(['session-1']);
+      expect(client.varro.session.setTodo).not.toHaveBeenCalled();
+    });
+
+    it('deletes the saved prompt and reports the error when unmarking fails', async () => {
+      vi.mocked(client.varro.session.setTodo).mockRejectedValueOnce(new Error('Disk full'));
+      setStateAndFlush('activeSessionId', 'session-1');
+      setStateAndFlush('todoSessionIds', ['session-1']);
+      setStateAndFlush('queuedMessages', [
+        { id: 'q1', sessionId: 'session-1', text: 'Draft', paused: true },
+      ]);
+      renderChatInput();
+      await deleteFirstQueued();
+
+      expect(state.queuedMessages).toEqual([]);
+      expect(state.todoSessionIds).toEqual(['session-1']);
+      expect(sendError()).toBe('Prompt deleted, but the ToDo mark could not be removed: Disk full');
+    });
+
+    it('keeps the saved prompt and reports the error when marking fails', async () => {
+      vi.mocked(client.varro.session.setTodo).mockRejectedValueOnce(new Error('Disk full'));
+      setStateAndFlush('activeSessionId', 'session-1');
+      setInputTextAndFlush('Draft for later');
+      renderChatInput();
+      pressSave();
+      await settle();
+
+      expect(inputText()).toBe('');
+      expect(state.queuedMessages).toHaveLength(1);
+      expect(state.queuedMessages[0]).toMatchObject({ text: 'Draft for later', paused: true });
+      expect(state.todoSessionIds).toEqual([]);
+      expect(sendError()).toBe(
+        'Prompt saved, but the session could not be marked as ToDo: Disk full'
+      );
+    });
+
+    it('does not mark the session when a message is queued normally', async () => {
+      showLoadingSession1();
+      setInputTextAndFlush('Ordinary follow-up');
+      renderChatInput();
+      container!
+        .querySelector<HTMLDivElement>('.rich-composer')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await settle();
+
+      expect(state.queuedMessages).toHaveLength(1);
+      expect(state.queuedMessages[0]?.paused).toBeUndefined();
+      expect(client.varro.session.setTodo).not.toHaveBeenCalled();
+    });
+
     it('keeps a saved draft paused through edits and session switches until explicitly played', async () => {
       vi.useFakeTimers();
       setStateAndFlush('activeSessionId', 'session-1');
@@ -6929,6 +7058,7 @@ describe('ChatInput', () => {
       expect(inputText()).toBe('Unfinished draft');
       expect(state.queuedMessages).toEqual([]);
       expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(client.varro.session.setTodo).not.toHaveBeenCalled();
     });
 
     it('does not save an empty draft or handle the shortcut outside the input', () => {
@@ -6950,6 +7080,7 @@ describe('ChatInput', () => {
       flushSolid();
       expect(event.defaultPrevented).toBe(false);
       expect(inputText()).toBe('Keep typing');
+      expect(client.varro.session.setTodo).not.toHaveBeenCalled();
       expect(state.queuedMessages).toEqual([]);
     });
 
@@ -6971,6 +7102,7 @@ describe('ChatInput', () => {
         expect(inputText()).toBe(draft);
         expect(state.queuedMessages).toEqual([]);
         expect(sendMessageMock).not.toHaveBeenCalled();
+        expect(client.varro.session.setTodo).not.toHaveBeenCalled();
         expect(composerNotice()).toBeUndefined();
       }
     );
@@ -6986,6 +7118,7 @@ describe('ChatInput', () => {
       expect(inputText()).toBe('Wait for the session');
       expect(state.queuedMessages).toEqual([]);
       expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(client.varro.session.setTodo).not.toHaveBeenCalled();
       expect(composerNotice()).toBe('Messages are still loading');
     });
 
@@ -7005,6 +7138,7 @@ describe('ChatInput', () => {
       expect(state.queuedMessages).toEqual([]);
       expect(editMessageMock).not.toHaveBeenCalled();
       expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(client.varro.session.setTodo).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('[STRICT_READ_UNTRACKED]'));
     });
   });

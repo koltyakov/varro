@@ -3783,6 +3783,41 @@ describe('SessionListView pins', () => {
     expect(row?.querySelector('.session-item-indicator.is-todo')).toBeNull();
   });
 
+  it('shows the todo mark of a running session once its completion has been seen', async () => {
+    vi.useFakeTimers();
+    try {
+      applyState(storePath('sessions', [session('saved-prompt', 500), session('session-2', 400)]));
+      applyState(storePath('sessionSelectedAgents', { 'saved-prompt': 'build' }));
+      applyState(storePath('activeSessionId', 'session-2'));
+      applyState(storePath('todoSessionIds', ['saved-prompt']));
+      renderSessionList();
+      const indicators = () =>
+        Array.from(
+          container.querySelectorAll('[data-session-id="saved-prompt"] .session-item-indicator'),
+          (item) => [...item.classList].find((name) => name.startsWith('is-'))
+        );
+      expect(indicators()).toEqual(['is-todo']);
+
+      sessionStore.setSessionStatusEntry('saved-prompt', { type: 'busy' });
+      flushSolid();
+      expect(indicators()).toEqual(['is-running']);
+
+      sessionStore.setSessionStatusEntry('saved-prompt', { type: 'idle' }, 9_000);
+      markSessionResponseCompleted('saved-prompt', 9_000);
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(1_200);
+      flushSolid();
+      expect(indicators()).toEqual(['is-completed']);
+
+      // Opening the session acknowledges the completion.
+      markSessionSeen('saved-prompt');
+      flushSolid();
+      expect(indicators()).toEqual(['is-todo']);
+    } finally {
+      restoreRealTimers();
+    }
+  });
+
   it('shows active and resolved goals beside the session counters', async () => {
     const goal = (status: 'active' | 'paused' | 'complete') => ({
       id: 'goal-1',

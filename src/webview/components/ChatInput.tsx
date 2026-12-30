@@ -76,6 +76,8 @@ import {
   getReviewerModelNames,
   getMessageLookup,
 } from '../lib/state';
+import { setError } from '../lib/app-state';
+import { setSessionTodo } from '../lib/session-todo';
 import { onMessage, postMessage } from '../lib/bridge';
 import { readWebviewInstanceContext } from '../lib/state-stored-values';
 import { client } from '../lib/client';
@@ -1999,6 +2001,26 @@ export function ChatInput(
       </div>
     </Show>
   );
+  /** Deleting a session's last saved prompt also removes the ToDo mark that saving it set. */
+  async function deleteQueuedMessage(id: string) {
+    const message = state.queuedMessages.find((item) => item.id === id);
+    if (!message || !ownsQueuedMessage(message)) return;
+    const { sessionId, paused } = message;
+    // Other views can hold saved prompts for the same session.
+    const wasLastSaved =
+      paused &&
+      !state.queuedMessages.some(
+        (item) => item.id !== id && item.sessionId === sessionId && item.paused
+      );
+    removeQueuedMessage(id);
+    if (!wasLastSaved) return;
+    try {
+      await setSessionTodo(sessionId, false);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      setError(`Prompt deleted, but the ToDo mark could not be removed: ${reason}`);
+    }
+  }
   const queuedMessagesBlock = () => (
     <Show when={queueCount()}>
       <QueuedMessages
@@ -2019,7 +2041,7 @@ export function ChatInput(
         onReorder={reorderQueuedMessage}
         onEdit={editQueuedMessage}
         onCancelEdit={cancelQueuedMessageEdit}
-        onRemove={removeQueuedMessage}
+        onRemove={(id) => void deleteQueuedMessage(id)}
       />
     </Show>
   );

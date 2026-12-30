@@ -2208,7 +2208,7 @@
 
 .inline-dictation-cancel {
   /* The hover area around the icon makes the space before it look too wide. */
-  margin-left: -4px;
+  margin-left: -3px;
 }
 
 .composer-dictation-row > button {

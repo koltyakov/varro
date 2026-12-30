@@ -7322,6 +7322,11 @@ async function handleApiRequest(
     return structuredClone(session);
   }
 
+  const todoMarkMatch = path.match(/^\/varro\/session\/([^/]+)\/todo$/);
+  if (todoMarkMatch && method === 'POST') {
+    return asRecord(body).todo ? [decodeURIComponent(todoMarkMatch[1]!)] : [];
+  }
+
   if (/(\/abort|\/revert|\/summarize)$/.test(path) && method === 'POST') {
     return true;
   }

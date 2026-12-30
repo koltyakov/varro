@@ -63,6 +63,7 @@ import { logError } from '../../lib/log';
 import { promptWasAdmitted, resendMessageId } from '../../lib/admitted-prompt';
 import { readInputDraft } from '../../lib/input-draft-persistence';
 import { keepSendingDraft } from '../../lib/sending-drafts';
+import { setSessionTodo } from '../../lib/session-todo';
 import {
   describeDraft,
   detachUnconfirmedSend,
@@ -283,6 +284,17 @@ export function createComposerSend(options: SendOptions) {
       !hasPendingApproval() &&
       !composerEditingMessage()
     );
+  }
+
+  /** The prompt is already saved, so a failure here only reports the missing mark. */
+  async function markSavedSessionTodo(sessionId: string) {
+    try {
+      // Marking again renews the time, so a prompt sent just before this save cannot clear it.
+      await setSessionTodo(sessionId, true);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      setError(`Prompt saved, but the session could not be marked as ToDo: ${reason}`);
+    }
   }
 
   async function handleSend(mode?: 'queue' | 'queue-paused' | 'steer' | 'after-stop') {
@@ -642,6 +654,7 @@ export function createComposerSend(options: SendOptions) {
         queuedEdit?.sessionId === sessionId && replaceQueuedMessage(queuedEdit.id, message);
       holdComposerHeightUntilMessageAppend(sessionId);
       if (!replaced) enqueueMessage(message);
+      if (savePaused) void markSavedSessionTodo(sessionId);
       forgetUnconfirmedSend(sendDraftKey);
       traceQueue('send.queued', sessionId, { itemId: message.id });
       if (currentDraftKey() !== sendDraftKey) {
