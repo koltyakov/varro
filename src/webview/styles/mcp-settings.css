@@ -290,22 +290,23 @@
 
 .mcp-settings-segmented {
   flex: none;
-  align-self: flex-start;
+  background: var(--service-button);
 }
 
 .mcp-add-dialog .mcp-settings-segmented button {
-  flex: none;
-  padding: 2px 8px;
+  font-size: 12.5px;
+  padding: 5px 8px;
 }
 
 .mcp-add-dialog .mcp-settings-segmented button[aria-pressed='true'] {
-  color: var(--color-vscode-fg);
-  background: color-mix(in srgb, var(--color-vscode-fg) 12%, transparent);
+  color: var(--service-title);
+  background: var(--service-list);
+  box-shadow: var(--shadow-sm);
   font-weight: 600;
 }
 
 .provider-connect-dialog.mcp-add-dialog {
-  width: min(480px, 100%);
+  width: min(420px, 100%);
   height: auto;
 }
 
@@ -329,8 +330,43 @@
 
 /* One default height for every add field, so switching Describe and Paste JSON does not resize
    the dialog. It fits the six-line JSON example; the fields can still be resized vertically. */
-.mcp-add-dialog textarea {
+.mcp-add-dialog .mcp-settings-import textarea {
   height: 110px;
+  color: var(--service-title);
+  background: var(--service-list);
+  border-color: var(--service-border);
+  border-radius: var(--radius-control);
+  font-weight: 400;
+}
+
+.mcp-add-dialog .mcp-settings-import label {
+  font-size: 13px;
+  color: var(--service-title);
+  font-weight: 550;
+}
+
+.mcp-add-dialog .mcp-settings-note {
+  font-size: 12.5px;
+}
+
+.mcp-setup-guide {
+  display: flex;
+  gap: 8px;
+}
+
+.mcp-setup-guide .ui-icon {
+  color: var(--service-accent);
+  margin-top: 1px;
+}
+
+.mcp-setup-guide strong {
+  color: var(--service-title);
+  font-weight: 550;
+}
+
+/* Iconoir's puzzle drawing extends one unit farther right than its viewBox center. */
+#skill-settings-add-dialog .service-symbol .ui-icon {
+  transform: translateX(-4.167%);
 }
 
 .mcp-add-dialog p {
@@ -369,26 +405,37 @@
 
 .mcp-settings-form-actions button {
   display: inline-flex;
-  min-height: 30px;
+  min-height: 34px;
+  gap: 6px;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.25;
 }
 
 .mcp-settings-add > span,
-.mcp-settings-form-actions button > span {
+.mcp-settings-form-actions button > span:not(.ui-icon) {
   text-box: trim-both cap alphabetic;
 }
 
 .mcp-settings-form-actions button[type='button'] {
-  border-color: var(--color-vscode-border);
-  color: var(--color-vscode-fg);
+  border-color: transparent;
+  color: var(--service-text);
   background: transparent;
 }
 
 .mcp-settings-form-actions button[type='button']:hover {
-  background: var(--color-vscode-hover);
+  background: var(--service-button);
+}
+
+.mcp-settings-form-actions .mcp-settings-primary {
+  background: var(--service-primary);
+  color: var(--service-on-primary);
+  font-weight: 550;
+}
+
+.mcp-settings-form-actions .mcp-settings-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--service-primary) 88%, black);
 }
 
 .mcp-settings-search {
@@ -474,7 +521,7 @@
 
 .mcp-settings-import .mcp-settings-prompt {
   font-family: inherit;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 /* Overflow clips at the padding edge, so keep the row spacing outside the clamped box. */

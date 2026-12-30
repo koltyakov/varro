@@ -1,4 +1,5 @@
 import { storePath } from '@solidjs/signals';
+import serverIcon from 'iconoir/icons/server.svg';
 import { createEffect, createMemo, createSignal, flush, For, onCleanup, Show } from 'solid-js';
 import { ariaBoolean } from '../lib/aria';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
@@ -413,8 +414,9 @@ export function McpSettingsPanel() {
                 {(mode) => (
                   <AddIntegrationDialog
                     id="mcp-settings-add-dialog"
+                    icon={serverIcon}
                     title="Add MCP server"
-                    subtitle={`Scope: ${currentScope()?.label}`}
+                    scope={scope()}
                     onClose={() => setAdding(null)}
                   >
                     <div

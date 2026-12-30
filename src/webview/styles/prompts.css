@@ -443,8 +443,7 @@ body.vscode-light .question-custom-input {
   background: color-mix(in srgb, var(--color-vscode-error) 84%, black);
 }
 
-.server-status-surface,
-.provider-connect-dialog.service-dialog {
+:is(.server-status-surface, .service-dialog, .service-notice) {
   --service-title: #f3f5f8;
   --service-muted: #a2aab6;
   --service-line: #383c43;
@@ -457,14 +456,11 @@ body.vscode-light .question-custom-input {
   --service-warning: #ffbf69;
   --service-primary: #1767bb;
   --service-on-primary: white;
-  background: #1d1f23;
-  color: #c1c6ce;
-  container-type: inline-size;
-  overflow-wrap: anywhere;
-  text-align: left;
+  --service-background: #1d1f23;
+  --service-text: #c1c6ce;
 }
 
-body.vscode-light :is(.server-status-surface, .service-dialog) {
+body.vscode-light :is(.server-status-surface, .service-dialog, .service-notice) {
   --service-title: #1e242b;
   --service-muted: #5a6572;
   --service-line: #dce0e5;
@@ -475,12 +471,12 @@ body.vscode-light :is(.server-status-surface, .service-dialog) {
   --service-success: #147958;
   --service-danger: #ba3436;
   --service-warning: #9b5906;
-  background: #fafbfc;
-  color: #414954;
+  --service-background: #fafbfc;
+  --service-text: #414954;
 }
 
 body:is(.vscode-high-contrast, .vscode-high-contrast-light)
-  :is(.server-status-surface, .service-dialog) {
+  :is(.server-status-surface, .service-dialog, .service-notice) {
   --service-title: var(--color-vscode-fg);
   --service-muted: var(--color-vscode-fg);
   --service-line: var(--color-vscode-contrast-border);
@@ -493,8 +489,17 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   --service-warning: var(--color-vscode-warning);
   --service-primary: var(--color-vscode-button-bg);
   --service-on-primary: var(--color-vscode-button-fg);
-  background: var(--color-vscode-sidebar);
-  color: var(--color-vscode-fg);
+  --service-background: var(--color-vscode-sidebar);
+  --service-text: var(--color-vscode-fg);
+}
+
+.server-status-surface,
+.provider-connect-dialog.service-dialog {
+  background: var(--service-background);
+  color: var(--service-text);
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 
 .server-status-surface {
@@ -519,6 +524,25 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   gap: 16px;
   font-size: 13px;
   color: var(--service-muted);
+}
+
+.service-loading > strong {
+  font-size: 15px;
+  color: var(--service-title);
+  font-weight: 600;
+}
+
+.service-dots {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.service-dots .loading-dot {
+  width: 5px;
+  height: 5px;
+  min-width: 0;
+  min-height: 0;
+  background: var(--service-accent);
 }
 
 .server-status-content {
@@ -791,6 +815,41 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   text-align: left;
 }
 
+.service-update-info {
+  background: var(--service-list);
+  border: 1px solid var(--service-line);
+  border-radius: var(--radius-card);
+  padding-inline: 12px;
+  font-size: 13px;
+}
+
+.service-update-info dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding-block: 9px;
+  border-bottom: 1px solid var(--service-line);
+}
+
+.service-update-info dd {
+  color: var(--service-title);
+  font-weight: 550;
+  text-align: right;
+}
+
+.service-update-info .server-status-command {
+  gap: 0;
+}
+
+.service-update-info .server-status-command strong {
+  padding-top: 8px;
+}
+
+.service-update-info .server-status-command-field {
+  padding-inline: 0;
+  border: 0;
+}
+
 .server-status-command-field {
   display: flex;
   min-width: 0;
@@ -1048,9 +1107,8 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
 }
 
 .server-status-detecting-logo {
-  width: clamp(64px, 12vw, 88px);
+  width: 44px;
   height: auto;
-  filter: grayscale(1);
   user-select: none;
   -webkit-user-drag: none;
 }

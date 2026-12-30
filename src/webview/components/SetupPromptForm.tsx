@@ -1,17 +1,19 @@
+import chatIcon from 'iconoir/icons/chat-bubble-question.svg';
 import { createSignal, Show } from 'solid-js';
 import type { SessionSetupGuide } from '../../shared/session-setup';
 import { startSetupSession } from '../lib/session-setup';
 import { state } from '../lib/state';
 import { getModelRouteNames } from '../lib/state-model-selection';
 import { IntegrationFormActions } from './AddIntegrationDialog';
+import { UiIcon } from './UiIcon';
 
 const COPY: Record<SessionSetupGuide['kind'], { label: string; placeholder: string }> = {
   mcp: {
-    label: 'What MCP server do you want to install?',
+    label: 'Which server do you want to add?',
     placeholder: 'Describe the server or paste a link to its docs or repository',
   },
   skill: {
-    label: 'What skill do you want to install?',
+    label: 'What should the skill do?',
     placeholder: 'Describe what the skill should do, or paste a link to an existing skill',
   },
 };
@@ -66,13 +68,14 @@ export function SetupPromptForm(props: {
           }}
         />
       </label>
-      <p class="mcp-settings-note">
-        A new chat
-        <Show when={modelName()}>
-          {' '}
-          with <strong>{modelName()}</strong>
-        </Show>{' '}
-        will guide you through setup.
+      <p class="mcp-settings-note mcp-setup-guide">
+        <UiIcon source={chatIcon} width={16} />
+        <span>
+          <Show when={modelName()} fallback="Varro">
+            <strong>{modelName()}</strong>
+          </Show>{' '}
+          will guide you through setup in a new chat.
+        </span>
       </p>
       <IntegrationFormActions
         submitLabel="Start setup chat"

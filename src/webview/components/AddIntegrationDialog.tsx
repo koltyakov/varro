@@ -1,7 +1,10 @@
+import arrowRightIcon from 'iconoir/icons/arrow-right.svg';
 import { createUniqueId } from 'solid-js';
 import { type JSX, Portal } from '@solidjs/web';
+import type { McpConfigScope } from '../../shared/mcp-config';
 import { modalFocus } from '../lib/modal-focus';
-import { DialogCloseButton } from './DialogCloseButton';
+import { ProviderDialogHeader } from './ProviderDialogHeader';
+import { UiIcon } from './UiIcon';
 
 export function IntegrationFormActions(props: {
   submitLabel: string;
@@ -14,6 +17,7 @@ export function IntegrationFormActions(props: {
         <span>Cancel</span>
       </button>
       <button type="submit" class="mcp-settings-primary" disabled={props.disabled}>
+        <UiIcon source={arrowRightIcon} width={16} />
         <span>{props.submitLabel}</span>
       </button>
     </div>
@@ -24,7 +28,8 @@ export function IntegrationFormActions(props: {
 export function AddIntegrationDialog(props: {
   id: string;
   title: string;
-  subtitle: string;
+  icon: string;
+  scope: McpConfigScope;
   onClose: () => void;
   children: JSX.Element;
 }) {
@@ -47,20 +52,20 @@ export function AddIntegrationDialog(props: {
         <div
           ref={modalFocus()}
           id={props.id}
-          class="provider-connect-dialog mcp-add-dialog"
+          class="provider-connect-dialog service-dialog mcp-add-dialog"
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
         >
-          <div class="provider-connect-header">
-            <div>
-              <div id={titleId} class="provider-connect-title">
-                {props.title}
-              </div>
-              <div class="provider-connect-subtitle">{props.subtitle}</div>
-            </div>
-            <DialogCloseButton onClick={props.onClose} />
-          </div>
+          <ProviderDialogHeader
+            id={titleId}
+            title={props.title}
+            icon={props.icon}
+            provider={
+              props.scope === 'global' ? 'Scope: Global · All projects' : 'Scope: This project'
+            }
+            onClose={props.onClose}
+          />
           <div class="provider-connect-body mcp-add-dialog-body">{props.children}</div>
         </div>
       </div>

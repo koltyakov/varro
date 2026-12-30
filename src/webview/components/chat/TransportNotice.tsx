@@ -5,6 +5,7 @@ import { dismissConnectionNotice } from '../../lib/connection-report';
 import { describeSlowRequests, listSlowRequests } from '../../lib/slow-requests';
 import { formatElapsedClock } from '../../lib/time-format';
 import { clockIcon, xmarkIcon } from '../../lib/ui-icons';
+import { ServiceSymbol } from '../ServiceStatus';
 import { UiIcon } from '../UiIcon';
 
 // Overlays mount and unmount while a message is on screen.
@@ -74,8 +75,8 @@ export function TransportNotice(props: {
   onDismiss: () => void;
 }) {
   return (
-    <div class="chat-transport-notice is-transport is-warning" title={props.details}>
-      <UiIcon source={props.icon} class="notice-icon" width={18} height={18} aria-hidden="true" />
+    <div class="chat-transport-notice is-transport is-warning service-notice" title={props.details}>
+      <ServiceSymbol icon={props.icon} tone="warning" />
       <div class="chat-transport-copy" role="status" aria-live="polite">
         <span class="chat-transport-title">{props.title}</span>
         <span class="chat-transport-message">{props.message}</span>
@@ -115,8 +116,8 @@ export function SlowRequestsNotice(props: { requests: readonly SlowRequest[] }) 
   return (
     <TransportNotice
       icon={clockIcon}
-      title="OpenCode is responding slowly"
-      message={`Waiting for ${describeSlowRequests(props.requests)}`}
+      title="Waiting for OpenCode"
+      message={`${describeSlowRequests(props.requests).replace(/^./, (letter) => letter.toUpperCase())} pending.`}
       elapsed={elapsed()}
       details={listSlowRequests(props.requests)}
       onDismiss={() => dismissConnectionNotice('slow')}

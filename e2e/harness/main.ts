@@ -1075,6 +1075,22 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     healthFailuresRemaining: 0,
   };
 
+  const catalogSize = Number(new URLSearchParams(window.location.search).get('catalogSize'));
+  if (name === 'blank' && (catalogSize === 32 || catalogSize === 120)) {
+    const provider = state.providers.find((entry) => entry.id === 'openai')!;
+    const template = provider.models['gpt-4.1']!;
+    provider.models = Object.fromEntries(
+      Array.from({ length: catalogSize }, (_, index) => {
+        const id = `catalog-${index}`;
+        const modelName =
+          index === 0
+            ? 'A model with a very long display name that should truncate'
+            : `Model ${index}`;
+        return [id, { ...template, id, name: modelName }];
+      })
+    );
+  }
+
   if (name === 'session-playback') {
     const capture = (window as HarnessWindow).varroPlaybackCapture;
     if (!capture?.session?.id) throw new Error('Session playback capture was not injected');

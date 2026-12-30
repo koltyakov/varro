@@ -819,7 +819,7 @@ describe('McpPicker', () => {
       flushSolid();
       const dialog = document.querySelector('[role="dialog"]')!;
       expect(dialog.querySelector('summary')?.textContent).toBe(
-        paste ? 'Paste the browser redirect URL instead' : 'Use an authorization code instead'
+        paste ? 'Paste redirect URL' : 'Use a code'
       );
       expect(dialog.querySelector('details')?.open).toBe(paste === true);
       const input = dialog.querySelector<HTMLInputElement>('.provider-connect-input')!;
@@ -1015,7 +1015,7 @@ describe('McpPicker', () => {
     expect(mocks.status).toHaveBeenCalledTimes(checks);
     mocks.status.mockResolvedValue({ oauth: { status: 'connected' } });
     Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
-      .find((button) => button.textContent === 'Refresh status')!
+      .find((button) => button.textContent === 'Refresh')!
       .click();
     flushSolid();
     await flushMicrotasks(4);
@@ -1116,7 +1116,7 @@ describe('McpPicker', () => {
 
     expect(onChange).toHaveBeenCalledWith(['registered']);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      'Add a client ID for this server'
+      'Add a client ID for registered'
     );
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
       'Set clientId in opencode.json.'
@@ -1124,7 +1124,27 @@ describe('McpPicker', () => {
     expect(mocks.startAuth).not.toHaveBeenCalled();
   });
 
-  it('removes credentials and starts a fresh authorization flow', async () => {
+  it('dismisses reset confirmation if the browser completes sign-in', async () => {
+    setMcpStatuses({ oauth: { status: 'needs_auth' } });
+    flushSolid();
+    mountView(() => McpPicker({ sessionId: null, onChange: vi.fn(), onClose: vi.fn() }));
+    container!.querySelector<HTMLButtonElement>('.mcp-picker-action')!.click();
+    flushSolid();
+    await flushMicrotasks(6);
+    flushSolid();
+    document.querySelector<HTMLButtonElement>('.mcp-auth-options > button')!.click();
+    flushSolid();
+    expect(document.querySelector('#mcp-auth-title')?.textContent).toBe('Reset sign-in?');
+    setMcpStatuses({ oauth: { status: 'connected' } });
+    flushSolid();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      'Authorization successful'
+    );
+    expect(document.querySelector('.provider-connect-danger')).toBeNull();
+    expect(mocks.removeAuth).not.toHaveBeenCalled();
+  });
+
+  it('removes credentials and starts a fresh authorization flow only after confirmation', async () => {
     setMcpStatuses({ oauth: { status: 'needs_auth' } });
     flushSolid();
     mountView(() =>
@@ -1139,10 +1159,20 @@ describe('McpPicker', () => {
     await vi.waitFor(() => expect(mocks.startAuth).toHaveBeenCalledTimes(1));
     flushSolid();
 
-    const removeButton = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
-      (button) => button.textContent?.includes('Remove credentials')
-    );
-    removeButton?.click();
+    const action = (name: string) =>
+      Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(
+        (button) => button.textContent === name
+      )!;
+    action('Reset sign-in').click();
+    flushSolid();
+    expect(document.querySelector('#mcp-auth-title')?.textContent).toBe('Reset sign-in?');
+    action('Cancel').click();
+    flushSolid();
+    expect(mocks.removeAuth).not.toHaveBeenCalled();
+    expect(mocks.startAuth).toHaveBeenCalledTimes(1);
+    action('Reset sign-in').click();
+    flushSolid();
+    action('Remove credentials').click();
     flushSolid();
 
     await vi.waitFor(() => expect(mocks.removeAuth).toHaveBeenCalledWith('oauth'));

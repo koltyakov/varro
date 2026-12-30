@@ -1,3 +1,4 @@
+import keyIcon from 'iconoir/icons/key.svg';
 import {
   createEffect,
   createMemo,
@@ -26,8 +27,17 @@ import {
   clampPopupToViewport,
   observePopupViewport,
 } from '../lib/popup-position';
-import { checkIcon, searchIcon, xmarkIcon } from '../lib/ui-icons';
-import { DialogCloseButton } from './DialogCloseButton';
+import {
+  checkIcon,
+  checkCircleIcon,
+  lockIcon,
+  openNewWindowIcon,
+  refreshIcon,
+  searchIcon,
+  xmarkIcon,
+} from '../lib/ui-icons';
+import { ProviderDialogHeader } from './ProviderDialogHeader';
+import { ServiceDots } from './ServiceStatus';
 import { McpErrorHint } from './McpErrorHint';
 import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
@@ -477,6 +487,7 @@ function McpAuthDialog(props: {
   const [attemptID, setAttemptID] = createSignal('');
   const [canPasteRedirect, setCanPasteRedirect] = createSignal(false);
   const [authorizationCode, setAuthorizationCode] = createSignal('');
+  let codeExpanded = false;
   // Initial state only: the effect below follows live status updates for this server.
   const [currentStatus, setCurrentStatus] = createSignal<McpStatus>(
     untrack(() => props.server.status)
@@ -489,7 +500,14 @@ function McpAuthDialog(props: {
   };
   const [errorMessage, setErrorMessage] = createSignal('');
   const [statusError, setStatusError] = createSignal('');
+  const [resetRequested, setResetRequested] = createSignal(false);
   const isConnected = () => currentStatus().status === 'connected';
+  const confirmingReset = () => resetRequested() && !needsConfiguration() && !isConnected();
+  let resetTrigger: HTMLButtonElement | undefined;
+  function cancelReset() {
+    setResetRequested(false);
+    queueMicrotask(() => resetTrigger?.focus());
+  }
   const authError = () => (isConnected() ? '' : errorMessage() || statusError());
   const waitingForAuthorization = createMemo(
     () => !!authorizationUrl() && !isSubmitting() && !needsConfiguration() && !isConnected()
@@ -502,7 +520,11 @@ function McpAuthDialog(props: {
       return status ? { status: status.status, error: status.error } : null;
     },
     (status) => {
-      if (status) setCurrentStatus({ status: status.status, error: status.error });
+      if (status) {
+        setCurrentStatus({ status: status.status, error: status.error });
+        if (status.status === 'connected' || status.status === 'needs_client_registration')
+          setResetRequested(false);
+      }
     }
   );
 
@@ -528,7 +550,7 @@ function McpAuthDialog(props: {
       if (cancelled) return;
       if (Date.now() >= deadline) {
         setStatusError(
-          'Still waiting for sign-in. Use Refresh status after completing it in your browser.'
+          'Still waiting for sign-in. Use Refresh after completing it in your browser.'
         );
         return;
       }
@@ -556,6 +578,10 @@ function McpAuthDialog(props: {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
+      if (confirmingReset()) {
+        cancelReset();
+        return;
+      }
       props.onClose();
     };
     document.addEventListener('keydown', onKeyDown);
@@ -640,6 +666,8 @@ function McpAuthDialog(props: {
   }
 
   async function removeAndRestart() {
+    if (submitting || !confirmingReset()) return;
+    setResetRequested(false);
     setIsSubmitting(true);
     setErrorMessage('');
     try {
@@ -684,42 +712,62 @@ function McpAuthDialog(props: {
       >
         <div
           ref={modalFocus()}
-          class="provider-connect-dialog mcp-auth-dialog"
+          class="provider-connect-dialog service-dialog mcp-auth-dialog"
           role="dialog"
           aria-modal="true"
           aria-labelledby="mcp-auth-title"
         >
-          <div class="provider-connect-header">
-            <div>
-              <div id="mcp-auth-title" class="provider-connect-title">
-                {needsConfiguration() ? 'Configure MCP OAuth' : 'Authorize MCP server'}
-              </div>
-              <div class="provider-connect-subtitle">{props.server.name}</div>
-            </div>
-            <DialogCloseButton onClick={props.onClose} />
-          </div>
+          <ProviderDialogHeader
+            id="mcp-auth-title"
+            title={
+              confirmingReset()
+                ? 'Reset sign-in?'
+                : needsConfiguration()
+                  ? 'Configure MCP OAuth'
+                  : 'Authorize MCP server'
+            }
+            provider={props.server.name}
+            icon={needsConfiguration() ? keyIcon : isConnected() ? checkCircleIcon : lockIcon}
+            tone={
+              confirmingReset()
+                ? 'error'
+                : needsConfiguration()
+                  ? 'warning'
+                  : isConnected()
+                    ? 'success'
+                    : 'waiting'
+            }
+            onClose={() => (confirmingReset() ? cancelReset() : props.onClose())}
+          />
           <div class="provider-connect-body">
             <Show
               when={!needsConfiguration()}
               fallback={
                 <div class="provider-connect-form">
-                  <div class="provider-connect-intro">
-                    Add a client ID for this server in your OpenCode MCP configuration, then refresh
-                    its status. OpenCode cannot start OAuth until client registration is configured.
-                  </div>
-                  <Show when={props.server.status.error}>
-                    <div class="provider-connect-instructions">{props.server.status.error}</div>
-                  </Show>
+                  <p>
+                    {currentStatus().error ||
+                      'This server needs a registered OAuth client before you can sign in.'}
+                  </p>
+                  <ol class="mcp-auth-steps">
+                    <li>
+                      <span>
+                        Add a client ID for <strong>{props.server.name}</strong> in your OpenCode
+                        MCP configuration.
+                      </span>
+                    </li>
+                    <li>Save the configuration, then refresh the server status here.</li>
+                  </ol>
                   <Show when={authError()}>
                     <Notice tone="error" message={authError()!} />
                   </Show>
-                  <div class="provider-connect-actions">
+                  <div class="provider-connect-actions service-form-actions">
                     <button
                       type="button"
                       class="provider-connect-primary"
                       disabled={isSubmitting()}
                       onClick={() => void refreshConfigurationStatus()}
                     >
+                      <UiIcon source={refreshIcon} width={16} />
                       {isSubmitting() ? 'Refreshing...' : 'Refresh status'}
                     </button>
                   </div>
@@ -746,115 +794,154 @@ function McpAuthDialog(props: {
                   </div>
                 }
               >
-                <form
-                  class="provider-connect-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void submitCode();
-                  }}
-                >
-                  <div class="provider-connect-oauth-handoff">
-                    <div>
-                      <div class="provider-connect-oauth-title">Continue in your browser</div>
-                      <div class="provider-connect-oauth-copy">
-                        Complete sign-in in your browser. This dialog updates automatically when the
-                        server connects.
+                <Show
+                  when={!confirmingReset()}
+                  fallback={
+                    <div class="provider-connect-form">
+                      <p>
+                        Varro will remove the saved credentials for{' '}
+                        <strong>{props.server.name}</strong> and start a new sign-in in your
+                        browser.
+                      </p>
+                      <div class="provider-connect-actions service-form-actions">
+                        <button
+                          type="button"
+                          ref={(el) => queueMicrotask(() => el.focus())}
+                          class="provider-connect-secondary"
+                          onClick={cancelReset}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          class="provider-connect-danger"
+                          disabled={isSubmitting()}
+                          onClick={() => void removeAndRestart()}
+                        >
+                          Remove credentials
+                        </button>
                       </div>
                     </div>
-                  </div>
-                  <Show when={authorizationUrl()}>
-                    <button
-                      type="button"
-                      class="provider-connect-secondary"
-                      onClick={() =>
-                        postMessage({
-                          type: 'vscode/open-external',
-                          payload: { url: authorizationUrl() },
-                        })
-                      }
-                    >
-                      Reopen authorization page
-                    </button>
-                  </Show>
-                  <Show when={props.server.switchingAccount}>
-                    <div class="provider-connect-intro">
-                      Choose the other account or customer tenant in your browser. If the previous
-                      account is reused, switch accounts or sign out on the provider's website
-                      first. Removing MCP credentials does not sign you out of that website. This
-                      changes the MCP login for all sessions using this connection.
+                  }
+                >
+                  <form
+                    class="provider-connect-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void submitCode();
+                    }}
+                  >
+                    <div>
+                      <div class="provider-connect-oauth-title">Finish in your browser</div>
+                      <div class="provider-connect-oauth-copy">
+                        This dialog updates automatically when the server connects.
+                      </div>
                     </div>
-                  </Show>
-                  <details class="provider-connect-disclosure" open={canPasteRedirect()}>
-                    <summary>
-                      {canPasteRedirect()
-                        ? 'Paste the browser redirect URL instead'
-                        : 'Use an authorization code instead'}
-                    </summary>
-                    <div class="provider-connect-disclosure-body">
-                      <Show when={canPasteRedirect()}>
-                        <div id="mcp-auth-redirect-help" class="provider-connect-intro">
-                          If your browser cannot reach this machine, paste the full URL it
-                          redirected to.
-                        </div>
+                    <div class="mcp-auth-status">
+                      <Show when={waitingForAuthorization() || isSubmitting()}>
+                        <ServiceDots compact />
                       </Show>
-                      <label class="provider-connect-field">
-                        <span class="sr-only">
-                          {canPasteRedirect() ? 'Browser redirect URL' : 'Authorization code'}
-                        </span>
-                        <div class="provider-connect-inline">
-                          <input
-                            class="provider-connect-input"
-                            value={authorizationCode()}
-                            onInput={(event) => setAuthorizationCode(event.currentTarget.value)}
-                            autocomplete="off"
-                            spellcheck={false}
-                            placeholder={
-                              canPasteRedirect()
-                                ? 'http://127.0.0.1:.../callback?code=...'
-                                : 'Authorization code'
-                            }
-                            aria-describedby={
-                              canPasteRedirect() ? 'mcp-auth-redirect-help' : undefined
-                            }
-                          />
-                          <button
-                            type="submit"
-                            class="provider-connect-primary"
-                            disabled={isSubmitting() || !authorizationCode().trim()}
-                          >
-                            {isSubmitting() ? 'Working...' : 'Submit'}
-                          </button>
-                        </div>
-                      </label>
-                    </div>
-                  </details>
-                  <Show when={authError()}>
-                    <Notice tone="error" message={authError()!} />
-                  </Show>
-                  <div class="provider-connect-actions provider-connect-status-row">
-                    <span class="provider-connect-status" aria-live="polite">
-                      Status: {currentStatus().status.replaceAll('_', ' ')}
-                    </span>
-                    <div class="provider-connect-button-group">
-                      <button
-                        type="button"
-                        class="provider-connect-secondary provider-connect-danger-text"
-                        disabled={isSubmitting()}
-                        onClick={() => void removeAndRestart()}
-                      >
-                        Remove credentials and restart
-                      </button>
+                      <span aria-live="polite">
+                        {isSubmitting()
+                          ? 'Working...'
+                          : waitingForAuthorization() && currentStatus().status === 'needs_auth'
+                            ? 'Waiting for sign-in'
+                            : statusLabel(currentStatus().status)}
+                      </span>
                       <button
                         type="button"
                         class="provider-connect-secondary"
                         disabled={isSubmitting()}
                         onClick={() => void checkAuthorizationStatus()}
                       >
-                        {isSubmitting() ? 'Refreshing...' : 'Refresh status'}
+                        <UiIcon source={refreshIcon} width={14} />
+                        Refresh
                       </button>
                     </div>
-                  </div>
-                </form>
+                    <Show when={authorizationUrl()}>
+                      <button
+                        type="button"
+                        class="provider-connect-primary"
+                        onClick={() =>
+                          postMessage({
+                            type: 'vscode/open-external',
+                            payload: { url: authorizationUrl() },
+                          })
+                        }
+                      >
+                        <UiIcon source={openNewWindowIcon} width={16} />
+                        Reopen authorization page
+                      </button>
+                    </Show>
+                    <Show when={props.server.switchingAccount}>
+                      <div class="provider-connect-intro">
+                        Choose the other account or customer tenant in your browser. If the previous
+                        account is reused, switch accounts or sign out on the provider's website
+                        first. Removing MCP credentials does not sign you out of that website. This
+                        changes the MCP login for all sessions using this connection.
+                      </div>
+                    </Show>
+                    <Show when={authError()}>
+                      <Notice tone="error" message={authError()!} />
+                    </Show>
+                    <div class="mcp-auth-options">
+                      <details
+                        class="provider-connect-disclosure"
+                        open={canPasteRedirect() || codeExpanded}
+                        onToggle={(event) => (codeExpanded = event.currentTarget.open)}
+                      >
+                        <summary>
+                          {canPasteRedirect() ? 'Paste redirect URL' : 'Use a code'}
+                        </summary>
+                        <div class="provider-connect-disclosure-body">
+                          <Show when={canPasteRedirect()}>
+                            <div id="mcp-auth-redirect-help" class="provider-connect-intro">
+                              If your browser cannot reach this machine, paste the full URL it
+                              redirected to.
+                            </div>
+                          </Show>
+                          <label class="provider-connect-field">
+                            <span class="sr-only">
+                              {canPasteRedirect() ? 'Browser redirect URL' : 'Authorization code'}
+                            </span>
+                            <div class="provider-connect-inline">
+                              <input
+                                class="provider-connect-input"
+                                value={authorizationCode()}
+                                onInput={(event) => setAuthorizationCode(event.currentTarget.value)}
+                                autocomplete="off"
+                                spellcheck={false}
+                                placeholder={
+                                  canPasteRedirect()
+                                    ? 'http://127.0.0.1:.../callback?code=...'
+                                    : 'Authorization code'
+                                }
+                                aria-describedby={
+                                  canPasteRedirect() ? 'mcp-auth-redirect-help' : undefined
+                                }
+                              />
+                              <button
+                                type="submit"
+                                class="provider-connect-primary"
+                                disabled={isSubmitting() || !authorizationCode().trim()}
+                              >
+                                {isSubmitting() ? 'Working...' : 'Submit'}
+                              </button>
+                            </div>
+                          </label>
+                        </div>
+                      </details>
+                      <button
+                        type="button"
+                        ref={(el) => (resetTrigger = el)}
+                        disabled={isSubmitting()}
+                        onClick={() => setResetRequested(true)}
+                      >
+                        Reset sign-in
+                      </button>
+                    </div>
+                  </form>
+                </Show>
               </Show>
             </Show>
           </div>

@@ -805,7 +805,7 @@ describe('ModelsPanel', () => {
     await Promise.resolve();
     flushSolid();
     expect(dialog?.querySelectorAll('.models-model-catalog-row')).toHaveLength(0);
-    expect(dialog?.textContent).toContain('Search 101 available models');
+    expect(dialog?.textContent).toContain('OpenRouter · 101 available');
     expect(clientMocks.providers).toHaveBeenCalledOnce();
 
     const search = dialog?.querySelector<HTMLInputElement>(
@@ -987,7 +987,7 @@ describe('ModelsPanel', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(dialog?.textContent).toContain('Search 541 available models');
+    expect(dialog?.textContent).toContain('541 available');
     expect(Object.keys(state.providers[0]?.models ?? {})).toHaveLength(541);
   });
 
@@ -3142,7 +3142,7 @@ describe('ModelsPanel', () => {
     if (nameInput) {
       nameInput.value = 'Primary coder';
     }
-    click(findButton(dialog, 'Save'));
+    click(findButton(dialog, 'Save name'));
     await Promise.resolve();
     flushSolid();
 

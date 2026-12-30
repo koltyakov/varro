@@ -1,4 +1,4 @@
-import { ariaBoolean } from '../lib/aria';
+import cubeIcon from 'iconoir/icons/cube.svg';
 import {
   createEffect,
   For,
@@ -10,8 +10,9 @@ import {
   untrack,
 } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { setHostDragImage, supportsTerminals } from '../host/extensions';
 import { Portal } from '@solidjs/web';
+import { setHostDragImage, supportsTerminals } from '../host/extensions';
+import { ariaBoolean } from '../lib/aria';
 import { asRecord } from '../../shared/type-utils';
 import type { PromptCompletionAvailability } from '../../shared/prompt-completion';
 import { showSessionActionFeedback } from './chat/SessionActionFeedback';
@@ -75,9 +76,19 @@ import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { ProviderDisconnectionDialog } from './ProviderDisconnectionDialog';
 import { Tooltip } from './Tooltip';
 import { isString } from '../lib/runtime-values';
-import { calendarIcon, menuIcon, navArrowRightIcon, pinIcon, xmarkIcon } from '../lib/ui-icons';
+import {
+  calendarIcon,
+  checkIcon,
+  editPencilIcon,
+  menuIcon,
+  navArrowRightIcon,
+  pinIcon,
+  searchIcon,
+  xmarkIcon,
+} from '../lib/ui-icons';
 import { NavArrowLeftControlIcon } from './ControlIcons';
-import { DialogCloseButton } from './DialogCloseButton';
+import { ProviderDialogHeader } from './ProviderDialogHeader';
+import { modalFocus } from '../lib/modal-focus';
 import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
@@ -1357,7 +1368,8 @@ export function ModelsPanel() {
               }}
             >
               <form
-                class="provider-connect-dialog models-model-rename-dialog"
+                ref={modalFocus()}
+                class="provider-connect-dialog service-dialog models-model-rename-dialog"
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="models-model-rename-title"
@@ -1366,15 +1378,17 @@ export function ModelsPanel() {
                   saveDisplayName();
                 }}
               >
-                <div class="provider-connect-header">
-                  <div>
-                    <div id="models-model-rename-title" class="provider-connect-title">
-                      {rename().modelID ? 'Rename model' : 'Status-bar provider limits'}
-                    </div>
-                    <div class="provider-connect-subtitle">{rename().originalName}</div>
-                  </div>
-                  <DialogCloseButton onClick={() => setRenameDialog(null)} />
-                </div>
+                <ProviderDialogHeader
+                  id="models-model-rename-title"
+                  icon={editPencilIcon}
+                  title={rename().modelID ? 'Rename model' : 'Status-bar provider limits'}
+                  provider={
+                    rename().modelID
+                      ? `${state.providers.find((provider) => provider.id === rename().providerID)?.name ?? rename().providerID} · ${rename().originalName}`
+                      : rename().originalName
+                  }
+                  onClose={() => setRenameDialog(null)}
+                />
                 <div class="provider-connect-body">
                   <div class="provider-connect-form">
                     <label class="provider-connect-field">
@@ -1385,6 +1399,7 @@ export function ModelsPanel() {
                           queueMicrotask(() => element.select());
                         }}
                         class="provider-connect-input"
+                        data-autofocus
                         value={rename().displayName}
                         onKeyDown={(event) => {
                           if (event.key !== 'Enter') return;
@@ -1398,11 +1413,15 @@ export function ModelsPanel() {
                       />
                     </label>
                     <div class="models-model-rename-hint">
-                      {rename().modelID
-                        ? 'Leave blank to restore the original model name.'
-                        : 'Only changes the status-bar name. Leave blank to use the provider name. Limits show the percentage remaining.'}
+                      {rename().modelID ? (
+                        <>
+                          Clear this field to restore <strong>{rename().originalName}</strong>.
+                        </>
+                      ) : (
+                        'Only changes the status-bar name. Leave blank to use the provider name. Limits show the percentage remaining.'
+                      )}
                     </div>
-                    <div class="provider-connect-actions">
+                    <div class="provider-connect-actions service-form-actions">
                       <button
                         type="button"
                         class="provider-connect-secondary"
@@ -1420,7 +1439,10 @@ export function ModelsPanel() {
                         }
                         onClick={saveDisplayName}
                       >
-                        Save
+                        <Show when={rename().modelID} fallback="Save">
+                          <UiIcon source={checkIcon} width={16} />
+                          Save name
+                        </Show>
                       </button>
                     </div>
                   </div>
@@ -1515,6 +1537,19 @@ function ModelCatalogDialog(props: { provider: ModelProvider; onClose: () => voi
     );
   });
   const visibleModels = createMemo(() => matchingModels().slice(0, MODEL_CATALOG_RESULT_LIMIT));
+  const listLabel = () => {
+    const count = matchingModels().length;
+    if (count > MODEL_CATALOG_RESULT_LIMIT)
+      return `Showing ${MODEL_CATALOG_RESULT_LIMIT} of ${count} matches`;
+    if (normalizedQuery()) return `${count} ${count === 1 ? 'match' : 'matches'}`;
+    if (isLargeModelCatalog(catalogProvider())) return 'Your models';
+    return allModels().length > 9 ? 'Available models' : 'Choose models for the model picker.';
+  };
+  let catalogBody: HTMLDivElement | undefined;
+  function filterCatalog(value: string) {
+    setQuery(value);
+    if (catalogBody) catalogBody.scrollTop = 0;
+  }
   let searchInputRef: HTMLInputElement | undefined;
 
   onSettled(() => {
@@ -1590,39 +1625,57 @@ function ModelCatalogDialog(props: { provider: ModelProvider; onClose: () => voi
         }}
       >
         <div
-          class="provider-connect-dialog models-model-catalog-dialog"
+          ref={modalFocus()}
+          class="provider-connect-dialog service-dialog models-model-catalog-dialog"
           role="dialog"
           aria-modal="true"
           aria-labelledby="models-model-catalog-title"
         >
-          <div class="provider-connect-header">
-            <div>
-              <div id="models-model-catalog-title" class="provider-connect-title">
-                Manage {props.provider.name} models
-              </div>
-              <div class="provider-connect-subtitle">
-                {isLoading()
-                  ? 'Refreshing available models...'
-                  : `Search ${allModels().length} available models. Added models appear in model pickers.`}
-              </div>
-            </div>
-            <DialogCloseButton onClick={props.onClose} />
-          </div>
+          <ProviderDialogHeader
+            id="models-model-catalog-title"
+            icon={cubeIcon}
+            title="Manage models"
+            provider={`${props.provider.name} · ${isLoading() ? 'Refreshing available models...' : `${allModels().length} available`}`}
+            onClose={props.onClose}
+          />
           <div class="models-model-catalog-search">
-            <input
-              ref={(element) => (searchInputRef = element)}
-              type="text"
-              class="models-search-input"
-              value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
-              placeholder="Search models by name or ID"
-              aria-label={`Search ${props.provider.name} models`}
-              autocomplete="off"
-              spellcheck={false}
-              disabled={isLoading()}
-            />
+            <div class="models-search">
+              <UiIcon source={searchIcon} width={16} />
+              <input
+                ref={(element) => (searchInputRef = element)}
+                data-autofocus
+                type="text"
+                class="models-search-input"
+                value={query()}
+                onInput={(event) => filterCatalog(event.currentTarget.value)}
+                placeholder="Search by name or ID"
+                aria-label={`Search ${props.provider.name} models`}
+                autocomplete="off"
+                spellcheck={false}
+                disabled={isLoading()}
+              />
+              <Show when={query()}>
+                <button
+                  class="models-search-clear"
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => {
+                    filterCatalog('');
+                    searchInputRef?.focus();
+                  }}
+                >
+                  <UiIcon source={xmarkIcon} width={14} />
+                </button>
+              </Show>
+            </div>
+            <Show when={!isLoading()}>
+              <p aria-live="polite">{listLabel()}</p>
+            </Show>
           </div>
-          <div class="provider-connect-body models-model-catalog-body">
+          <div
+            ref={(el) => (catalogBody = el)}
+            class="provider-connect-body models-model-catalog-body"
+          >
             <Show
               when={!isLoading()}
               fallback={
@@ -1653,21 +1706,32 @@ function ModelCatalogDialog(props: { provider: ModelProvider; onClose: () => voi
                 <div class="models-model-catalog-list">
                   <For each={visibleModels()}>
                     {(model) => (
-                      <label class="models-model-catalog-row">
-                        <input
-                          type="checkbox"
-                          class="models-checkbox"
-                          checked={selectedModelIDs().has(model.id)}
-                          onChange={(event) => toggleModel(model.id, event.currentTarget.checked)}
-                        />
-                        <span class="models-model-catalog-name">
-                          <FormattedModelName
-                            name={getDefaultModelDisplayName(props.provider.id, model.name)}
-                            showSpeedLabel
+                      <Tooltip content={model.id}>
+                        <label class="models-model-catalog-row">
+                          <input
+                            type="checkbox"
+                            class="models-checkbox"
+                            checked={selectedModelIDs().has(model.id)}
+                            onChange={(event) => toggleModel(model.id, event.currentTarget.checked)}
                           />
-                          <span class="models-model-catalog-id">({model.id})</span>
-                        </span>
-                      </label>
+                          <span class="models-model-catalog-name">
+                            <FormattedModelName
+                              name={getDefaultModelDisplayName(props.provider.id, model.name)}
+                              showSpeedLabel
+                            />
+                            <span class="models-model-catalog-id sr-only">({model.id})</span>
+                          </span>
+                          <Show
+                            when={
+                              selectedModelIDs().has(model.id) !== initialModelIDs.has(model.id)
+                            }
+                          >
+                            <span class="models-model-change">
+                              {selectedModelIDs().has(model.id) ? 'Added' : 'Removed'}
+                            </span>
+                          </Show>
+                        </label>
+                      </Tooltip>
                     )}
                   </For>
                 </div>
@@ -1675,14 +1739,13 @@ function ModelCatalogDialog(props: { provider: ModelProvider; onClose: () => voi
             </Show>
           </div>
           <div class="models-model-catalog-footer">
-            <span class="models-model-catalog-status">
-              {hasChanges()
-                ? `${changeCount()} unsaved ${changeCount() === 1 ? 'change' : 'changes'}`
-                : matchingModels().length > MODEL_CATALOG_RESULT_LIMIT
-                  ? `Showing ${MODEL_CATALOG_RESULT_LIMIT} of ${matchingModels().length} matches`
-                  : `${selectedModelIDs().size} ${selectedModelIDs().size === 1 ? 'model' : 'models'} selected`}
+            <span class="models-model-catalog-status" aria-live="polite">
+              {selectedModelIDs().size} selected
+              <Show
+                when={hasChanges()}
+              >{` · ${changeCount()} unsaved ${changeCount() === 1 ? 'change' : 'changes'}`}</Show>
             </span>
-            <div class="provider-connect-actions models-model-catalog-actions">
+            <div class="provider-connect-actions service-form-actions">
               <button type="button" class="provider-connect-secondary" onClick={props.onClose}>
                 Cancel
               </button>

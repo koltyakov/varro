@@ -82,6 +82,8 @@ describe('ServerStatus', () => {
     expect(
       container.querySelector('[aria-label="Detecting OpenCode server"] img')?.classList
     ).toContain('animate-pulse-soft');
+    expect(container.textContent).toContain('Looking for OpenCode');
+    expect(container.querySelectorAll('.loading-dot')).toHaveLength(3);
     expect(container.querySelector('button')).toBeNull();
   });
 
@@ -302,6 +304,26 @@ describe('ServerStatus', () => {
       [{ type: 'server/setup', payload: { action: 'choose' } }],
       [{ type: 'server/setup', payload: { action: 'automatic' } }],
     ]);
+  });
+
+  it('groups versions and the upgrade command when the installed version is known', () => {
+    failure('OpenCode update required.', {
+      kind: 'update-required',
+      observed: 'the installed CLI is 2.0.5',
+      required: '2.0.6',
+      suggestedCommand: 'opencode upgrade',
+    });
+    const info = container.querySelector('.service-update-info');
+    expect(info?.textContent).toContain('Installed2.0.5');
+    expect(info?.textContent).toContain('Required2.0.6 or newer');
+    expect(info?.querySelector('pre')?.textContent).toBe('opencode upgrade');
+  });
+
+  it('offers the update log first when the installer times out', () => {
+    failure('Installer timed out', { kind: 'update-failed', cause: 'timeout' });
+    expect(container.querySelector('button')?.textContent).toBe('Show update log');
+    click('Show update log');
+    expect(post).toHaveBeenCalledWith({ type: 'vscode/show-output' });
   });
 
   it('retains the legacy upgrade command before any failure', () => {

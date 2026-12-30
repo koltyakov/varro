@@ -7,6 +7,7 @@ import networkIcon from 'iconoir/icons/network-left.svg';
 import restartIcon from 'iconoir/icons/restart.svg';
 import serverIcon from 'iconoir/icons/server-connection.svg';
 import powerIcon from 'iconoir/icons/system-shut.svg';
+import timerOffIcon from 'iconoir/icons/timer-off.svg';
 import wifiOffIcon from 'iconoir/icons/wifi-off.svg';
 import wifiWarningIcon from 'iconoir/icons/wifi-warning.svg';
 import { Match, Show, Switch, createMemo, createSignal, onCleanup } from 'solid-js';
@@ -31,6 +32,7 @@ import {
   ServiceAction,
   ServiceActivity,
   ServiceDetails,
+  ServiceDots,
   ServiceHeading,
   ServiceLoading,
 } from './ServiceStatus';
@@ -159,7 +161,7 @@ export function ServerStatus() {
         <Connecting waiting={waitingForWindow()} />
       </Show>
       <Show when={serverStatus().state === 'stopped'}>
-        <div role="status" aria-label="Detecting OpenCode server">
+        <div class="service-loading" role="status" aria-label="Detecting OpenCode server">
           <Show when={defaultAppState.state.emptyStateLogoUri}>
             <img
               class="server-status-detecting-logo animate-pulse-soft"
@@ -167,6 +169,8 @@ export function ServerStatus() {
               alt="Varro"
             />
           </Show>
+          <strong>Looking for OpenCode</strong>
+          <ServiceDots compact />
         </div>
       </Show>
       <Show when={serverStatus().state === 'error'}>
@@ -223,6 +227,20 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
     props.detail.cause === 'windows-file-locked' ||
     props.message.includes('Windows could not replace opencode.exe');
   const failed = () => props.detail.kind === 'update-failed';
+  const timedOut = () => failed() && !locked() && props.detail.cause === 'timeout';
+  const version = createMemo(() => {
+    const { observed, required } = props.detail;
+    if (!observed || !required) return;
+    const match = /^(?:the (installed CLI|running server) is )?(v?\d+\.\d+\.\d+\S*)$/.exec(
+      observed
+    );
+    if (!match) return;
+    return {
+      label: match[1] === 'running server' ? 'Running server' : 'Installed',
+      value: match[2],
+      required,
+    };
+  });
   const command = () => {
     const { blockedBy, suggestedCommand, kind } = props.detail;
     if ((kind === 'update-blocked' || blockedBy) && blockedBy !== 'auto-update-disabled') return;
@@ -234,6 +252,10 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
       return 'OpenCode still has active sessions. Varro left them running so they can finish.';
     if (locked())
       return 'Windows could not replace opencode.exe because it is still running. Let active work finish, then close other Varro windows and OpenCode terminals.';
+    if (timedOut())
+      return 'Varro stopped waiting for the installer. Check the update log to see whether it finished before you restart OpenCode.';
+    if (props.detail.kind === 'update-required' && version() && command())
+      return 'Run the update in a terminal, then restart OpenCode when it finishes.';
     const message = props.message
       .replace(OPENCODE_UPDATE_REQUIRED_PREFIX, '')
       .trim()
@@ -242,9 +264,9 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
         '$1.'
       );
     if (props.detail.blockedBy === 'auto-update-disabled' && command()) {
-      const version =
+      const minimum =
         props.detail.required ?? message.match(/requires OpenCode (\S+) or newer/)?.[1];
-      return `${version ? `Varro requires OpenCode ${version} or newer. ` : ''}You can update once and keep automatic updates off.`;
+      return `${minimum && !version() ? `Varro requires OpenCode ${minimum} or newer. ` : ''}You can update once and keep automatic updates off.`;
     }
     if (props.detail.blockedBy === 'auto-start-disabled')
       return 'Update OpenCode on the server host, then restart it there and reconnect.';
@@ -261,19 +283,36 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
   return (
     <div class="server-status-content">
       <ServiceHeading
-        icon={waiting() ? clockIcon : failed() ? warningCircleIcon : downloadIcon}
+        icon={
+          waiting()
+            ? clockIcon
+            : timedOut()
+              ? timerOffIcon
+              : failed()
+                ? warningCircleIcon
+                : downloadIcon
+        }
         tone={waiting() ? 'waiting' : failed() && !locked() ? 'error' : 'warning'}
         title={
           waiting()
             ? 'Update on hold'
             : locked()
               ? 'Windows can’t update OpenCode'
-              : failed()
-                ? 'OpenCode update failed'
-                : 'OpenCode needs an update'
+              : timedOut()
+                ? 'Update timed out'
+                : failed()
+                  ? 'OpenCode update failed'
+                  : props.detail.kind === 'update-required'
+                    ? 'Update OpenCode'
+                    : 'OpenCode needs an update'
         }
         description={description()}
       />
+      <Show when={timedOut()}>
+        <ServiceAction icon={journalIcon} onClick={showOutput}>
+          Show update log
+        </ServiceAction>
+      </Show>
       <Show when={waiting()}>
         <div class="setup-card">
           <strong>When the sessions finish</strong>
@@ -286,17 +325,35 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
       <Show when={command()}>
         {(text) => (
           <>
-            <SetupCommand
-              label={
-                props.detail.installMethod
-                  ? `Installed with ${describeInstallMethod(props.detail.installMethod)}`
-                  : 'Manual update'
-              }
-              text={text()}
-            />
+            <div class={{ 'service-update-info': !!version() }}>
+              <Show when={version()}>
+                {(info) => (
+                  <dl>
+                    <div>
+                      <dt>{info().label}</dt>
+                      <dd>{info().value}</dd>
+                    </div>
+                    <div>
+                      <dt>Required</dt>
+                      <dd>{info().required} or newer</dd>
+                    </div>
+                  </dl>
+                )}
+              </Show>
+              <SetupCommand
+                compact={!!version() && !props.detail.installMethod}
+                label={
+                  props.detail.installMethod
+                    ? `Installed with ${describeInstallMethod(props.detail.installMethod)}`
+                    : 'Manual update'
+                }
+                text={text()}
+              />
+            </div>
             <Show when={supportsTerminals()}>
               <ServiceAction
                 icon={terminalIcon}
+                variant={timedOut() ? 'secondary' : 'primary'}
                 onClick={() =>
                   postMessage({
                     type: 'terminal/run',
@@ -307,20 +364,22 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
                 Run update in terminal
               </ServiceAction>
             </Show>
-            <p class="service-hint">
-              {locked()
-                ? supportsTerminals()
-                  ? 'Close the update terminal when it finishes so Varro can start OpenCode again.'
-                  : 'When the manual update finishes, select Restart OpenCode.'
-                : 'When the command finishes, restart OpenCode to use the new version.'}
-            </p>
+            <Show when={props.detail.kind !== 'update-required' || !version()}>
+              <p class="service-hint">
+                {locked()
+                  ? supportsTerminals()
+                    ? 'Close the update terminal when it finishes so Varro can start OpenCode again.'
+                    : 'When the manual update finishes, select Restart OpenCode.'
+                  : 'When the command finishes, restart OpenCode to use the new version.'}
+              </p>
+            </Show>
           </>
         )}
       </Show>
       <RecoveryActions
         restart={waiting() ? undefined : 'Restart OpenCode'}
         settings={waiting() ? undefined : props.detail.settingId}
-        log="Show update log"
+        log={timedOut() ? undefined : 'Show update log'}
         details={waiting() ? undefined : props.message}
       />
     </div>

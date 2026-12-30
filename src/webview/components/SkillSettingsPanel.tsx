@@ -1,3 +1,4 @@
+import puzzleIcon from 'iconoir/icons/puzzle.svg';
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js';
 import type {
   OpenCodeGlobalPermissionConfig,
@@ -356,8 +357,9 @@ export function SkillSettingsPanel() {
               <Show when={adding()}>
                 <AddIntegrationDialog
                   id="skill-settings-add-dialog"
+                  icon={puzzleIcon}
                   title="Add skill"
-                  subtitle={`Scope: ${currentScope()?.label}`}
+                  scope={scope()}
                   onClose={() => setAdding(false)}
                 >
                   <SetupPromptForm

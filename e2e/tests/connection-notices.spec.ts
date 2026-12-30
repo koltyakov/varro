@@ -36,8 +36,8 @@ for (const theme of ['dark', 'light'] as const) {
 
       const notice = page.locator('.chat-transport-notice');
       await expect(notice).toHaveCount(1);
-      await expect(notice).toContainText('OpenCode is responding slowly');
-      await expect(notice).toContainText('Waiting for statuses and commands');
+      await expect(notice).toContainText('Waiting for OpenCode');
+      await expect(notice).toContainText('Statuses and commands pending.');
       await expect(notice.locator('.chat-transport-elapsed')).toHaveText(/^\d+s$/);
 
       const fit = await notice.evaluate((element) => ({

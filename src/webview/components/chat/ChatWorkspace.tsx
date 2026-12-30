@@ -1,3 +1,5 @@
+import profileIcon from 'iconoir/icons/profile-circle.svg';
+import wifiWarningIcon from 'iconoir/icons/wifi-warning.svg';
 import { Show, Loading, createMemo, createSignal, lazy, onSettled, untrack } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import { MessageList } from '../MessageList';
@@ -24,11 +26,10 @@ import {
   state,
 } from '../../lib/state';
 import { isFunction } from '../../lib/runtime-values';
-import { wifiIcon } from '../../lib/ui-icons';
 import { SideQuestionDialog, type SideQuestionPlacement } from '../SideQuestionDialog';
 import { SideQuestionRow } from '../chat-input/SideQuestionRow';
 import { ManagedSubagentFooter } from './ManagedSubagentFooter';
-import { NoticeIcon } from '../Notice';
+import { ServiceSymbol } from '../ServiceStatus';
 import { SettingsPanelBoundary } from './SettingsPanelBoundary';
 import { SlowRequestsNotice, TransportNotice, TransportNoticeOverlay } from './TransportNotice';
 import {
@@ -474,9 +475,9 @@ export function ChatWorkspace(props: {
       >
         <Show when={props.showReconnectBanner}>
           <TransportNotice
-            icon={wifiIcon}
-            title="Live updates are reconnecting"
-            message="Chat still works, but statuses may lag."
+            icon={wifiWarningIcon}
+            title="Reconnecting live updates"
+            message="Chat works. Statuses may lag."
             onDismiss={() => dismissConnectionNotice('reconnecting')}
           />
         </Show>
@@ -487,24 +488,22 @@ export function ChatWorkspace(props: {
 
       <Show when={props.showProviderSetupBanner}>
         <div
-          class={`chat-transport-banner chat-provider-setup-banner ${props.shouldRenderWorkspace ? 'chat-main-column' : ''}`}
+          class={`chat-transport-banner chat-provider-setup-banner service-notice ${props.shouldRenderWorkspace ? 'chat-main-column' : ''}`}
           role="status"
           aria-live="polite"
         >
-          <NoticeIcon tone="info" />
+          <ServiceSymbol icon={profileIcon} />
           <div class="chat-transport-copy">
             <span class="chat-transport-title">No providers connected</span>
-            <span class="chat-transport-message">
-              Connect a provider to choose a model and chat.
-            </span>
+            <span class="chat-transport-message">Connect a provider to start chatting.</span>
+            <button
+              type="button"
+              class="chat-provider-setup-action"
+              onClick={props.onConnectProvider}
+            >
+              Connect provider
+            </button>
           </div>
-          <button
-            type="button"
-            class="chat-provider-setup-action"
-            onClick={props.onConnectProvider}
-          >
-            Connect provider
-          </button>
         </div>
       </Show>
 

@@ -59,19 +59,25 @@ export function SetupCommand(props: {
   label: string;
   text: string;
   path?: boolean;
+  compact?: boolean;
   hint?: string;
 }) {
   return (
     <div class="server-status-command">
-      <strong class="flex items-center gap-2">
-        <UiIcon source={props.path ? folderIcon : terminalIcon} width={16} height={16} />
-        {props.label}
-      </strong>
+      <Show when={!props.compact}>
+        <strong class="flex items-center gap-2">
+          <UiIcon source={props.path ? folderIcon : terminalIcon} width={16} height={16} />
+          {props.label}
+        </strong>
+      </Show>
       <div
         class="server-status-command-field"
         role="group"
         aria-label={props.path ? props.label : `${props.label} command`}
       >
+        <Show when={props.compact}>
+          <UiIcon source={terminalIcon} width={16} />
+        </Show>
         <pre class="server-status-command-text" title={props.text}>
           {props.text}
         </pre>

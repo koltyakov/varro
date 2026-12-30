@@ -1702,7 +1702,7 @@ describe('header status badges', () => {
 
     expect(container?.querySelector('.chat-transport-notice')).toBeInstanceOf(HTMLDivElement);
     expect(container?.querySelector('.chat-transport-title')?.textContent).toBe(
-      'Live updates are reconnecting'
+      'Reconnecting live updates'
     );
 
     applyState(
@@ -2377,9 +2377,7 @@ describe('header status badges', () => {
         )
       );
 
-      expect(noticeText()).toBe(
-        'OpenCode is responding slowly | Waiting for statuses and commands'
-      );
+      expect(noticeText()).toBe('Waiting for OpenCode | Statuses and commands pending.');
       expect(container?.querySelector('.chat-transport-notice')?.getAttribute('title')).toBe(
         'GET /session/status\nGET /command'
       );
@@ -2402,7 +2400,7 @@ describe('header status badges', () => {
         applyState(
           storePath('connectionNotices', notices({ ...trouble, dismissed: ['reconnecting'] }))
         );
-        expect(noticeText()).toContain('OpenCode is responding slowly');
+        expect(noticeText()).toContain('Waiting for OpenCode');
         applyState(storePath('connectionNotices', notices({ ...trouble, dismissed: ['slow'] })));
         expect(noticeText()).toBe('');
       });
@@ -2429,13 +2427,13 @@ describe('header status badges', () => {
       setEventStream('degraded');
       vi.advanceTimersByTime(10_000);
       flushSolid();
-      expect(noticeText()).toContain('Live updates are reconnecting');
+      expect(noticeText()).toContain('Reconnecting live updates');
 
       applyState(storePath('connectionNotices', notices({ shownInSidebar: true })));
       expect(container?.querySelector('.chat-transport-notice')).toBeNull();
 
       applyState(storePath('connectionNotices', notices({})));
-      expect(noticeText()).toContain('Live updates are reconnecting');
+      expect(noticeText()).toContain('Reconnecting live updates');
     });
 
     it('keeps a reconnect notice taken over from another view until recovery', () => {
@@ -2456,12 +2454,12 @@ describe('header status badges', () => {
 
       applyState(storePath('connectionNotices', notices({ reconnecting: true })));
       flushSolid();
-      expect(noticeText()).toContain('Live updates are reconnecting');
+      expect(noticeText()).toContain('Reconnecting live updates');
 
       // The view that raised it closes.
       applyState(storePath('connectionNotices', notices({})));
       flushSolid();
-      expect(noticeText()).toContain('Live updates are reconnecting');
+      expect(noticeText()).toContain('Reconnecting live updates');
 
       setEventStream('healthy');
       vi.advanceTimersByTime(2_000);

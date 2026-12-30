@@ -3,12 +3,12 @@ import { Show } from 'solid-js';
 import { navArrowRightIcon } from '../lib/ui-icons';
 import { UiIcon } from './UiIcon';
 
-type ServiceTone = 'waiting' | 'warning' | 'error' | 'success';
+export type ServiceTone = 'waiting' | 'warning' | 'error' | 'success';
 
 export function ServiceSymbol(props: { icon: string; tone?: ServiceTone }) {
   return (
     <span class="service-symbol" data-tone={props.tone} aria-hidden="true">
-      <UiIcon source={props.icon} width={21} height={21} />
+      <UiIcon source={props.icon} width="var(--service-icon-size, 20px)" />
     </span>
   );
 }
@@ -80,14 +80,20 @@ export function ServiceActivity(props: { children: JSX.Element; quiet?: boolean 
   );
 }
 
+export function ServiceDots(props: { compact?: boolean }) {
+  return (
+    <span class={props.compact ? 'service-dots' : 'flex items-center gap-[8px]'} aria-hidden="true">
+      <span class="loading-dot" />
+      <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
+      <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
+    </span>
+  );
+}
+
 export function ServiceLoading(props: { children?: JSX.Element; ariaLabel?: string }) {
   return (
     <div class="service-loading" role="status" aria-label={props.ariaLabel}>
-      <span class="flex items-center gap-[8px]" aria-hidden="true">
-        <span class="loading-dot" />
-        <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
-        <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
-      </span>
+      <ServiceDots />
       {props.children}
     </div>
   );

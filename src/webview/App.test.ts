@@ -244,8 +244,8 @@ describe('AppRoot', () => {
     it('says that a chat tab waits for its saved messages, unless the sidebar does', () => {
       mountLoadingView('editor');
       expect(appMocks.chatMountCount).toBe(0);
-      expect(notice()).toContain('OpenCode is responding slowly');
-      expect(notice()).toContain('Waiting for messages');
+      expect(notice()).toContain('Waiting for OpenCode');
+      expect(notice()).toContain('Messages pending.');
       expect(lastReport()).toMatchObject({ payload: { slowRequests: [sharedRequest] } });
 
       setState(storePath('connectionNotices', 'shownInSidebar', true));
@@ -510,7 +510,9 @@ describe('AppRoot', () => {
     const errorIcon = container?.querySelector<HTMLElement>(
       '.service-symbol[data-tone="error"] .ui-icon'
     );
-    expect(errorIcon?.style.getPropertyValue('--ui-icon-width')).toBe('21px');
+    expect(errorIcon?.style.getPropertyValue('--ui-icon-width')).toBe(
+      'var(--service-icon-size, 20px)'
+    );
     expect(errorIcon?.getAttribute('aria-hidden')).toBe('true');
     expect(errorIcon?.style.getPropertyValue('--ui-icon-mask')).toBe(
       toCssUrl(statusIcons.warningCircle)

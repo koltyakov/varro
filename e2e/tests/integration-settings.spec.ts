@@ -33,7 +33,7 @@ async function expectDialogActions(dialog: Locator, submitLabel: string) {
   const measurements = await actions.evaluateAll((buttons) =>
     buttons.map((button) => {
       const frame = button.getBoundingClientRect();
-      const label = button.querySelector('span')!.getBoundingClientRect();
+      const label = button.querySelector('span:not(.ui-icon)')!.getBoundingClientRect();
       return {
         offset: Math.abs(label.top + label.height / 2 - frame.top - frame.height / 2),
         labelHeight: label.height,
@@ -136,7 +136,7 @@ test('MCP settings lists many servers with search and both ways to add one', asy
   const dialog = page.getByRole('dialog', { name: 'Add MCP server' });
   await expect(dialog).toContainText('Scope: This project');
   await expectDialogActions(dialog, 'Start setup chat');
-  const prompt = dialog.getByRole('textbox', { name: 'What MCP server do you want to install?' });
+  const prompt = dialog.getByRole('textbox', { name: 'Which server do you want to add?' });
   await expect(prompt).toBeFocused();
   const describeHeight = (await prompt.boundingBox())!.height;
   const dialogHeight = (await dialog.boundingBox())!.height;
@@ -347,7 +347,7 @@ test('Skill settings lists many skills with search, hide disabled, and Add', asy
   await expect(dialog).toContainText('Scope: Global');
   await expectDialogActions(dialog, 'Start setup chat');
   await dialog
-    .getByRole('textbox', { name: 'What skill do you want to install?' })
+    .getByRole('textbox', { name: 'What should the skill do?' })
     .fill('A skill that writes release notes from merged pull requests');
   await page.screenshot({
     path: testInfo.outputPath('10-skill-settings-add.png'),

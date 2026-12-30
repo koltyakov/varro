@@ -8,7 +8,7 @@ test('shows the degraded transport banner while keeping chat usable', async ({ p
   await page.clock.fastForward(10_000);
 
   await expect(
-    page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' })
+    page.getByRole('status').filter({ hasText: 'Reconnecting live updates' })
   ).toBeVisible();
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
 });
@@ -23,7 +23,7 @@ test('clears the reconnect banner after live updates recover for an active sessi
     page.getByLabel('Back to sessions').locator('..').getByText('Restored Session')
   ).toBeVisible();
 
-  const banner = page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' });
+  const banner = page.getByRole('status').filter({ hasText: 'Reconnecting live updates' });
   await expect(banner).toHaveCount(0);
 
   await postWebviewMessage(page, {
@@ -63,7 +63,7 @@ test('keeps the active session visible through a maintenance reconnect cycle', a
     })
   ).toBeVisible();
 
-  const banner = page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' });
+  const banner = page.getByRole('status').filter({ hasText: 'Reconnecting live updates' });
   await page.clock.fastForward(2_000);
   await expect(banner).toHaveCount(0);
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeEditable();
@@ -83,7 +83,7 @@ test('preserves composer input through a maintenance reconnect cycle', async ({ 
   const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
   await composer.fill('Keep this draft while transport reconnects');
 
-  const banner = page.getByRole('status').filter({ hasText: 'Live updates are reconnecting' });
+  const banner = page.getByRole('status').filter({ hasText: 'Reconnecting live updates' });
   await page.clock.fastForward(2_000);
   await expect(banner).toHaveCount(0);
 
