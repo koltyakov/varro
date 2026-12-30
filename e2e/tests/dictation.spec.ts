@@ -137,7 +137,10 @@ for (const provider of ['handy', 'hex'] as const) {
         (element) => getComputedStyle(element).backgroundImage
       );
       await mic.click();
-      await expect(mic).toHaveAttribute('aria-pressed', 'true');
+      await expect(mic).toHaveCount(0);
+      const recordingAttachBox = await attach.boundingBox();
+      expect(recordingAttachBox!.y).toBe(attachBox!.y);
+      expect(recordingAttachBox!.x).toBeCloseTo(attachBox!.x, 1);
       await expect(dictationRow.getByRole('status')).toHaveText(
         'Dictation on. Click Done when finished.'
       );
@@ -163,7 +166,7 @@ for (const provider of ['handy', 'hex'] as const) {
       await expect(composer).toBeFocused();
       await expect(composer).toHaveText('Existing draft.');
       expect(await composer.evaluate(() => window.getSelection()?.anchorOffset)).toBe(cursorOffset);
-      await mic.click();
+      await dictationRow.getByRole('button', { name: 'Done' }).click();
       await expect(mic).toHaveAttribute('aria-pressed', 'false');
       await expect(mic).toBeEnabled();
       await expect(dictationRow).toHaveCount(0);
@@ -176,10 +179,6 @@ for (const provider of ['handy', 'hex'] as const) {
       await page.keyboard.insertText('Dictated words');
       await expect(composer).toContainText('Dictated words');
 
-      await mic.click();
-      await mic.click({ button: 'right' });
-      await expect(mic).toHaveAttribute('aria-pressed', 'false');
-      await expect(dictationRow).toHaveCount(0);
       for (const name of ['Done', 'Cancel']) {
         await mic.click();
         await dictationRow.getByRole('button', { name }).click();
@@ -203,8 +202,6 @@ for (const provider of ['handy', 'hex'] as const) {
         'start',
         'stop',
         'start',
-        'cancel',
-        'start',
         'stop',
         'start',
         'cancel',
@@ -222,7 +219,7 @@ async function expectEvenRowInsets(page: Page) {
     .evaluate((frame) => {
       const outer = frame.getBoundingClientRect();
       const done = frame.querySelector('.composer-dictation-done')!.getBoundingClientRect();
-      // The narrowest toolbar drops Send to keep an active mic.
+      // The narrowest toolbar can drop Send.
       const send = frame.querySelector('.toolbar-send-controls')?.getBoundingClientRect();
       // Measured from inside the 1px border.
       return {
@@ -268,7 +265,12 @@ async function openDictationComposer(
     };
     window.dispatchEvent(new Event('focus'));
   }, dictation);
-  await expect(page.locator('.toolbar-dictation-button')).toBeVisible();
+  // The mic is hidden while recording, and the recording row takes over.
+  await expect(
+    page.locator(
+      dictation.state === 'recording' ? '.composer-dictation-row' : '.toolbar-dictation-button'
+    )
+  ).toBeVisible();
 
   // The default harness provider has no icon, so pick a model whose provider does.
   await page.locator('.model-picker-btn').click();
@@ -428,8 +430,8 @@ test('focusing a second window does not show its recording row or interrupt the 
   );
   await page.bringToFront();
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await expect(mic).toHaveAttribute('aria-pressed', 'true');
-  await mic.click();
+  await expect(mic).toHaveCount(0);
+  await page.locator('.composer-dictation-row').getByRole('button', { name: 'Done' }).click();
   await expect(page.locator('.composer-dictation-row')).toHaveCount(0);
 });
 
@@ -560,24 +562,25 @@ test('Hex inserts paused phrases at the caret, drains on finish and protects man
     }, text);
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   const mic = page.locator('.toolbar-dictation-button');
+  const row = page.locator('.composer-dictation-row');
   await composer.fill('Before after');
   await composer.press('End');
   for (let i = 0; i < 5; i++) await composer.press('ArrowLeft');
   await mic.click();
   await phrase('first');
   await expect(composer).toHaveText('Before first after');
-  await expect(mic).toHaveAttribute('aria-pressed', 'true');
+  await expect(mic).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await phrase('second');
   await expect(composer).toHaveText('Before first second after');
-  await mic.click();
+  await row.getByRole('button', { name: 'Done' }).click();
   await expect(composer).toHaveText('Before first second last after');
   await expect(mic).toHaveAttribute('aria-pressed', 'false');
   await expect(composer).toBeFocused();
   await mic.click();
   await phrase('remove');
   await expect(composer).toContainText('remove');
-  await mic.click({ button: 'right' });
+  await row.getByRole('button', { name: 'Cancel' }).click();
   await expect(composer).toHaveText('Before first second last after');
   await mic.click();
   await phrase('keep');
@@ -913,12 +916,14 @@ test('narrowing hides a mic whose app is not running before compacting labels', 
   await expect(page.locator('.toolbar-dictation-button')).toBeVisible();
 });
 
-test('narrowing keeps a recording mic so it can be stopped', async ({ page }) => {
+test('narrowing keeps Done reachable while the mic is hidden for a recording', async ({ page }) => {
   await openDictationComposer(page, { running: true, state: 'recording' });
   const layouts = await narrowToolbar(page);
 
-  expect(layouts.every((layout) => layout.mic)).toBe(true);
-  expect(layouts.at(-1)?.attach).toBe(false);
+  expect(layouts.every((layout) => !layout.mic)).toBe(true);
+  await expect(
+    page.locator('.composer-dictation-row').getByRole('button', { name: 'Done' })
+  ).toBeInViewport({ ratio: 1 });
 });
 
 test('the keyboard shortcut waits until settings no longer cover the composer', async ({

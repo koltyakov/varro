@@ -1368,6 +1368,7 @@ export class OpenCodeV2Adapter {
               signal: shell.signal,
               time: shell.time,
               service: service || undefined,
+              callID: isString(shell.metadata.callID) ? shell.metadata.callID : undefined,
               stuck:
                 !service && shell.status === 'running' && isString(stuck) && stuck
                   ? stuck

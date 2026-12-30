@@ -9,6 +9,7 @@ describe('background process protocol', () => {
       command: 'npm test',
       cwd: '/repo',
       pid: 42,
+      callID: 'call-1',
       exit: 0,
       time: { started: 100, completed: 200 },
     };
@@ -16,6 +17,7 @@ describe('background process protocol', () => {
     expect(parseBackgroundProcess({ ...process, status: 'unknown' })).toBeNull();
     expect(parseBackgroundProcess({ ...process, time: { started: NaN } })).toBeNull();
     expect(parseBackgroundProcess({ ...process, pid: '42' })).toBeNull();
+    expect(parseBackgroundProcess({ ...process, callID: 1 })).toBeNull();
     expect(parseBackgroundProcess(null)).toBeNull();
   });
 

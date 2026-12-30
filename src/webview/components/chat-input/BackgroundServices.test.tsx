@@ -7,6 +7,11 @@ import {
   backgroundProcessView,
   closeBackgroundProcessView,
 } from '../../lib/background-process-view';
+import {
+  createBackgroundServiceList,
+  getBackgroundServiceRows,
+  setServicePlacements,
+} from '../../lib/background-services';
 import { BackgroundServices } from './BackgroundServices';
 import { sessionStore } from '../../lib/stores/session-store';
 import { resetDefaultAppState } from '../../lib/state';
@@ -19,6 +24,21 @@ const service: BackgroundProcess = {
   cwd: '/repo',
   time: { started: 1 },
 };
+function ComposerServices(props: { sessionID: string; directory?: string; count: number }) {
+  createBackgroundServiceList(() => ({
+    sessionID: props.sessionID,
+    directory: props.directory,
+    count: props.count,
+  }));
+  return (
+    <BackgroundServices
+      sessionID={props.sessionID}
+      directory={props.directory}
+      services={getBackgroundServiceRows(props.sessionID)}
+      count={props.count}
+    />
+  );
+}
 let container: HTMLDivElement;
 let cleanup: (() => void) | undefined;
 async function settle() {
@@ -45,6 +65,7 @@ afterEach(() => {
   container.remove();
   flushSolid();
   closeBackgroundProcessView();
+  setServicePlacements(null);
   flushSolid();
   vi.restoreAllMocks();
   flushSolid();
@@ -56,7 +77,7 @@ describe('BackgroundServices', () => {
     flushSolid();
     cleanup = render(
       () => (
-        <BackgroundServices
+        <ComposerServices
           sessionID="ses_one"
           count={sessionStore.getBackgroundServiceCount('ses_one')}
         />
@@ -87,7 +108,7 @@ describe('BackgroundServices', () => {
       { ...service, id: 'ended', status: 'exited' },
     ]);
     cleanup = render(
-      () => <BackgroundServices sessionID="ses_one" directory="/repo" count={1} />,
+      () => <ComposerServices sessionID="ses_one" directory="/repo" count={1} />,
       container
     );
     flushSolid();
@@ -112,7 +133,7 @@ describe('BackgroundServices', () => {
     expect(client.session.backgroundProcessOutput).not.toHaveBeenCalled();
   });
   it('does not fetch processes when there are no services', async () => {
-    cleanup = render(() => <BackgroundServices sessionID="ses_one" count={0} />, container);
+    cleanup = render(() => <ComposerServices sessionID="ses_one" count={0} />, container);
     flushSolid();
     await settle();
     flushSolid();
@@ -130,7 +151,7 @@ describe('BackgroundServices', () => {
           })
       )
       .mockResolvedValue([]);
-    cleanup = render(() => <BackgroundServices sessionID={sessionID()} count={1} />, container);
+    cleanup = render(() => <ComposerServices sessionID={sessionID()} count={1} />, container);
     flushSolid();
     const signal = vi.mocked(client.session.backgroundProcesses).mock.calls[0]?.[1]?.signal;
     setSessionID('ses_two');
@@ -142,9 +163,56 @@ describe('BackgroundServices', () => {
     expect(signal?.aborted).toBe(true);
     expect(container.textContent).not.toContain(service.command);
   });
+  it('keeps the current rows while a changed service count reloads', async () => {
+    const [count, setCount] = createSignal(1);
+    cleanup = render(() => <ComposerServices sessionID="ses_one" count={count()} />, container);
+    flushSolid();
+    await settle();
+    flushSolid();
+    let resolve!: (processes: BackgroundProcess[]) => void;
+    vi.mocked(client.session.backgroundProcesses).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        })
+    );
+    setCount(2);
+    flushSolid();
+    await settle();
+    flushSolid();
+    expect(container.querySelectorAll('.chat-background-service')).toHaveLength(1);
+    resolve([service, { ...service, id: 'watcher', command: 'npm run watch' }]);
+    await settle();
+    flushSolid();
+    expect(container.querySelectorAll('.chat-background-service')).toHaveLength(2);
+  });
+  it('lists only services the transcript does not show near its end', async () => {
+    const services = ['near', 'far', 'undecided'].map((id) => ({ ...service, id, command: id }));
+    vi.mocked(client.session.backgroundProcesses).mockResolvedValue(services);
+    setServicePlacements(
+      new Map([
+        ['near', true],
+        ['far', false],
+      ])
+    );
+    cleanup = render(() => <ComposerServices sessionID="ses_one" count={3} />, container);
+    flushSolid();
+    await settle();
+    flushSolid();
+    const labels = () =>
+      [...container.querySelectorAll('.chat-queue-label')].map((label) => label.textContent);
+    expect(labels()).toEqual(['far']);
+    setServicePlacements(new Map(services.map(({ id }) => [id, true])));
+    flushSolid();
+    expect(container.textContent).toBe('');
+    // Without a transcript nothing else shows them.
+    setServicePlacements(null);
+    flushSolid();
+    expect(labels()).toEqual(['near', 'far', 'undecided']);
+  });
   it('keeps details accessible if loading fails', async () => {
     vi.mocked(client.session.backgroundProcesses).mockRejectedValue(new Error('Offline'));
-    cleanup = render(() => <BackgroundServices sessionID="ses_one" count={1} />, container);
+    cleanup = render(() => <ComposerServices sessionID="ses_one" count={1} />, container);
     flushSolid();
     await settle();
     flushSolid();

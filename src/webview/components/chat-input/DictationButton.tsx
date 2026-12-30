@@ -53,7 +53,7 @@ export function DictationButton(props: {
   remote: boolean;
   /** Hides the mic while its dictation app is not running. */
   hideInactive?: boolean;
-  /** Hides the mic unless it is recording, so a recording can always be stopped. */
+  /** Hides the mic to save space. The keyboard shortcut still works. */
   hideIdle?: boolean;
   /** The mic may have appeared or disappeared, so the toolbar has to fit again. */
   onVisibilityChange?: (available: boolean) => void;
@@ -92,11 +92,14 @@ export function DictationButton(props: {
           : provider() === 'wispr'
             ? 'Click to finish dictation. To discard it, cancel in Wispr Flow.'
             : 'Click to finish dictation'
-        : 'Click to dictate. Click again when done.';
+        : 'Click to dictate. Click Done when finished.';
 
   const visible = () => {
     if (!available() || props.remote) return false;
-    if (activationRequested()) return true;
+    // Hidden for now while recording, because the recording row has Cancel and Done.
+    // To bring the active mic back, swap these lines and the ones in `needsFit`.
+    // if (activationRequested()) return true;
+    if (activationRequested()) return false;
     return !props.hideIdle && (running() || !props.hideInactive);
   };
 
@@ -107,7 +110,11 @@ export function DictationButton(props: {
     const activationChanged = activationRequested() !== requested;
     const needsFit =
       nextAvailable !== available() ||
-      (nextAvailable && (nextRunning !== running() || (activationChanged && props.hideIdle)));
+      (nextAvailable &&
+        (nextRunning !== running() ||
+          // The active mic would need: (activationChanged && props.hideIdle)
+          // Fit only when the mic returns, so the toolbar keeps its layout when recording starts.
+          (activationChanged && !requested && !props.hideIdle)));
     setAvailable(nextAvailable);
     setRunning(nextRunning);
     if (activationChanged) {

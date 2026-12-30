@@ -853,6 +853,14 @@ Never show loading and a summary together. Preserve spacing and prevent backward
   handoffs and active model status. Verify ownership and wait for acknowledgement before updating
   controls. Close the dialog automatically only after the last running process stops. A failed stop
   leaves it open with the error. Stopping one of several preserves the dialog and logs.
+- Never show one service both at the end of the chat and above the composer. Match its tool card by
+  the shell's `callID`. Show the row only once the card's end is at least one viewport above the end
+  of the messages. Measure from the end, never from scroll position. Remember the last offset while
+  virtualization or preview rotation unmounts a running card. Show the row for finished launches
+  folded into an activity group and for services without a card in this chat. Keep it hidden until
+  placement is known so it cannot flash. The matching card shows Running and opens the same dialog
+  without disclosure ownership. Measure at most once per frame and only while services run. See
+  [placement tests](../e2e/tests/background-service-placement.spec.ts).
 - Classify new work with one bounded tool-free call to the owning session model. Only persistent
   servers and watchers become services automatically. Keep finite, ambiguous, unsupported, failed or
   invalid cases blocking. Never infer service status from name or elapsed time alone or delay

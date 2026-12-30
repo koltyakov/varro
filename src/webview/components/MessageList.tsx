@@ -96,6 +96,7 @@ import {
 } from './message-list/MessageListChrome';
 import { Tooltip } from './Tooltip';
 import { UiIcon } from './UiIcon';
+import { createBackgroundServicePlacement } from './message-list/background-service-placement';
 import { EmptyChat } from './message-list/EmptyChat';
 import { SessionSearch } from './message-list/SessionSearch';
 import {
@@ -2406,6 +2407,18 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     forgetDetachedAnchor: () => {
       lastDetachedVisibleAnchor = null;
     },
+  });
+
+  const backgroundServicePlacement = createBackgroundServicePlacement({
+    container: () => containerRef,
+    mountedMessageRows,
+    messages,
+    messageIds,
+    messageIndexById,
+    shouldVirtualize,
+    virtualMetrics,
+    measurementVersion,
+    viewportHeight,
   });
 
   function widthResizeNeedsRangeRefresh() {
@@ -8098,6 +8111,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         scheduleStickyPreviewViewportState(containerRef.scrollTop, currentContainerClientHeight);
       }
       if (trackChanged || containerHeightChanged || widthChanged) {
+        backgroundServicePlacement.schedule();
         const localViewportShrinking =
           containerHeightDelta < -0.5 && !hostViewportResizing && !widthChanged;
         if ((trackChanged || localViewportShrinking) && shouldCorrectBottomAfterResize()) {

@@ -73,6 +73,8 @@ import {
   type FollowupUsageView,
 } from '../lib/followup-usage';
 import { observeSubagentCard } from '../lib/subagent-visibility';
+import { openBackgroundProcessView } from '../lib/background-process-view';
+import { getBackgroundServiceForCall, observeServiceCard } from '../lib/background-services';
 import { createLineOverflow } from '../lib/line-overflow';
 import {
   getToolKind,
@@ -2456,8 +2458,41 @@ function GenericToolCall(props: {
     showHeaderCommandCopy() ? bashCommand() : undefined
   );
 
+  // A command still running as a background service opens the same details as its composer row.
+  const backgroundService = createMemo(() =>
+    isBash() ? getBackgroundServiceForCall(props.tool.sessionID, props.tool.callID) : undefined
+  );
+  const opensServiceDetails = () => !!backgroundService() && !isExpanded();
+  const activateHeader = () => {
+    const service = backgroundService();
+    // Details opened before the command became a service still close in place.
+    if (!service || isExpanded()) {
+      props.toggleExpand();
+      return;
+    }
+    const sessionID = props.tool.sessionID;
+    openBackgroundProcessView(
+      sessionID,
+      appState.sessions.find((session) => session.id === sessionID)?.directory,
+      service.id
+    );
+  };
+
   const bodyId = createUniqueId();
   let taskHeader: HTMLButtonElement | undefined;
+  const backgroundServiceID = createMemo(() => backgroundService()?.id);
+  createEffect(
+    () => ({
+      processID: backgroundServiceID(),
+      callID: props.tool.callID,
+      messageID: props.tool.messageID,
+      status: props.state.status,
+    }),
+    ({ processID, callID, messageID }) =>
+      processID && taskHeader
+        ? observeServiceCard(processID, { callID, messageID, element: taskHeader })
+        : undefined
+  );
   const observedTaskSessionId = createMemo(() => (isRunning() ? taskSessionId() : null));
   createEffect(observedTaskSessionId, (sessionId) => {
     const cleanups: Array<() => void> = [];
@@ -2479,10 +2514,13 @@ function GenericToolCall(props: {
           ref={(element) => {
             taskHeader = element;
           }}
-          onClick={props.toggleExpand}
-          disabled={!hasExpandableContent()}
-          aria-expanded={ariaBoolean(hasExpandableContent() ? isExpanded() : undefined)}
-          aria-controls={hasExpandableContent() ? bodyId : undefined}
+          onClick={activateHeader}
+          disabled={!hasExpandableContent() && !opensServiceDetails()}
+          aria-haspopup={opensServiceDetails() ? 'dialog' : undefined}
+          aria-expanded={ariaBoolean(
+            hasExpandableContent() && !opensServiceDetails() ? isExpanded() : undefined
+          )}
+          aria-controls={hasExpandableContent() && !opensServiceDetails() ? bodyId : undefined}
         >
           <ToolCallIcon
             toolName={props.tool.tool}
@@ -2561,7 +2599,10 @@ function GenericToolCall(props: {
               );
             }}
           </Show>
-          <Show when={completedDurationLabel()}>
+          <Show when={backgroundService()}>
+            <span class="chat-background-service-status">Running</span>
+          </Show>
+          <Show when={!backgroundService() && completedDurationLabel()}>
             <span class="tool-invocation-duration">{completedDurationLabel()}</span>
           </Show>
           <Show when={visibleRunningDurationLabel()}>
@@ -2596,7 +2637,7 @@ function GenericToolCall(props: {
                     : 'failed'}
             </span>
           </Show>
-          <Show when={hasExpandableContent()}>
+          <Show when={hasExpandableContent() || opensServiceDetails()}>
             <UiIcon
               source={navArrowRightIcon}
               class={`tool-invocation-chevron ${isExpanded() ? 'expanded' : ''}`}

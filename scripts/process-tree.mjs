@@ -40,7 +40,8 @@ async function inventory() {
         '-Command',
         "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object CreationDate | Select-Object ProcessId,ParentProcessId,Name,@{n='Start';e={([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()}} | ConvertTo-Json -Compress",
       ],
-      COMMAND_OPTIONS
+      // PowerShell startup and CIM can exceed 5 seconds on a busy Windows host.
+      { ...COMMAND_OPTIONS, timeout: 15_000 }
     );
     return JSON.parse(stdout).map((row) => ({
       pid: row.ProcessId,

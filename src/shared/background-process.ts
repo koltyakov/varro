@@ -16,6 +16,8 @@ export type BackgroundProcess = {
   exit?: number;
   signal?: string;
   service?: boolean;
+  /** The tool call in the transcript that started this process. */
+  callID?: string;
   /** Why the background judge thinks this running process may be stuck. */
   stuck?: string;
   time: { started: number; completed?: number };
@@ -50,6 +52,7 @@ export function parseBackgroundProcess(value: unknown): BackgroundProcess | null
     (record.exit !== undefined && !isNumber(record.exit)) ||
     (record.signal !== undefined && !isString(record.signal)) ||
     (record.service !== undefined && !isBoolean(record.service)) ||
+    (record.callID !== undefined && !isString(record.callID)) ||
     (record.stuck !== undefined && !isString(record.stuck))
   )
     return null;
@@ -62,6 +65,7 @@ export function parseBackgroundProcess(value: unknown): BackgroundProcess | null
     exit: record.exit,
     signal: record.signal,
     service: record.service,
+    callID: record.callID,
     stuck: record.stuck?.trim() ? record.stuck : undefined,
     time: { started: time.started, completed: time.completed },
   };

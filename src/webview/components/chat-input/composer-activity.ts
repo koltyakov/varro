@@ -10,6 +10,10 @@ import { isAssistantMessage, isContinuationAssistantFinish } from '../../lib/mes
 import { normalizeSessionTitle } from '../../../shared/session-title';
 import { isSubagentCardVisible } from '../../lib/subagent-visibility';
 import { sessionStore } from '../../lib/stores/session-store';
+import {
+  createBackgroundServiceList,
+  getBackgroundServiceRows,
+} from '../../lib/background-services';
 
 const COMPOSER_BUSY_DISPLAY_SETTLE_DELAY_MS = 700;
 interface BusyOptions {
@@ -33,6 +37,15 @@ export function createComposerActivity(options: BusyOptions) {
   });
   const composerBackgroundServiceDirectory = createMemo(
     () => state.sessions.find((session) => session.id === composerSessionId())?.directory
+  );
+  createBackgroundServiceList(() => ({
+    sessionID: composerSessionId(),
+    directory: composerBackgroundServiceDirectory(),
+    count: composerBackgroundServices(),
+  }));
+  /** Services without a row are already visible near the end of the transcript. */
+  const composerBackgroundServiceRows = createMemo(() =>
+    composerBackgroundServices() > 0 ? getBackgroundServiceRows(composerSessionId()) : undefined
   );
   const latestAssistantResponseIsTerminal = createMemo(() => {
     const sessionId = composerSessionId();
@@ -117,6 +130,7 @@ export function createComposerActivity(options: BusyOptions) {
     composerBackgroundPending,
     composerBackgroundServices,
     composerBackgroundServiceDirectory,
+    composerBackgroundServiceRows,
     isComposerBusy,
     workingSubagentIds,
     workingSubagentTitles,

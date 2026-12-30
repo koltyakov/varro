@@ -8,7 +8,7 @@ import type {
   DictationRecordingState,
   WebviewMessage,
 } from '../../../shared/protocol';
-import { microphoneIcon, microphoneSpeakingSolidIcon } from '../../lib/ui-icons';
+import { microphoneIcon } from '../../lib/ui-icons';
 import { toCssUrl } from '../UiIcon';
 
 interface TestBridgeContext {
@@ -48,6 +48,8 @@ const controls = () => {
   if (!current) throw new Error('Missing dictation controls');
   return current;
 };
+/** The mic is hidden while it records, so the controls are the only sign of it. */
+const recording = () => !!activationChange.mock.calls.at(-1)?.[0];
 const visibilityChange = vi.fn<(available: boolean) => void>();
 beforeEach(() => {
   vi.useFakeTimers();
@@ -85,8 +87,7 @@ function reply(
         ? 'unknown'
         : message.payload.action === 'start'
           ? 'recording'
-          : message.payload.action === 'status' &&
-              container.querySelector('button')?.getAttribute('aria-pressed') === 'true'
+          : message.payload.action === 'status' && recording()
             ? 'recording'
             : 'idle'),
   };
@@ -124,11 +125,7 @@ describe('DictationButton', () => {
     button().click();
     flushSolid();
     reply(true, true, undefined, 'recording', 'wispr');
-    expect(button().getAttribute('aria-pressed')).toBe('true');
-    const sent = mocks.post.mock.calls.length;
-    button().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    flushSolid();
-    expect(mocks.post).toHaveBeenCalledTimes(sent);
+    expect(container.querySelector('button')).toBeNull();
     expect(controls().canCancel()).toBe(false);
     expect(controls().providerName()).toBe('Wispr Flow');
     controls().finish();
@@ -153,8 +150,8 @@ describe('DictationButton', () => {
       payload: { action: 'start' },
     });
     reply(true, true, undefined, 'recording', 'hex');
-    expect(button().getAttribute('aria-label')).toBe('Stop Hex dictation');
-    button().click();
+    expect(container.querySelector('button')).toBeNull();
+    controls().finish();
     flushSolid();
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({
       payload: { action: 'stop', provider: 'hex' },
@@ -164,7 +161,7 @@ describe('DictationButton', () => {
     button().click();
     flushSolid();
     reply(true, true, undefined, 'recording', 'hex');
-    button().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    controls().cancel();
     flushSolid();
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({
       payload: { action: 'cancel', provider: 'hex' },
@@ -225,7 +222,7 @@ describe('DictationButton', () => {
     ).toBe(toCssUrl(microphoneIcon));
   });
 
-  it('hides by toolbar space but never while recording, and reports every visibility change', () => {
+  it('hides by toolbar space and while recording, and reports every visibility change', () => {
     const [hideInactive, setHideInactive] = createSignal(false);
     const [hideIdle, setHideIdle] = createSignal(false);
     dispose = render(
@@ -266,19 +263,25 @@ describe('DictationButton', () => {
     // Recording can also start from the dictation app's own shortcut.
     refresh();
     reply(true, true, undefined, 'recording');
-    expect(visibilityChange).toHaveBeenCalledTimes(3);
-    expect(shown()).toBe(true);
-    expect(button().getAttribute('aria-pressed')).toBe('true');
+    expect(shown()).toBe(false);
+    setHideIdle(false);
+    flushSolid();
+    expect(shown()).toBe(false);
+    // The toolbar keeps its layout when recording starts.
+    expect(visibilityChange).toHaveBeenCalledTimes(2);
 
     refresh();
     reply(true, true, undefined, 'idle');
-    expect(visibilityChange).toHaveBeenCalledTimes(4);
+    expect(visibilityChange).toHaveBeenCalledTimes(3);
+    expect(shown()).toBe(true);
+    setHideIdle(true);
+    flushSolid();
     expect(shown()).toBe(false);
 
     // Even though the compact mode already hides it, future resizes can now skip mic modes.
     refresh();
     reply(false, false);
-    expect(visibilityChange.mock.calls).toEqual([[true], [true], [true], [true], [false]]);
+    expect(visibilityChange.mock.calls).toEqual([[true], [true], [true], [false]]);
   });
 
   it('does not refit the toolbar when unmounted mid-recording', () => {
@@ -305,7 +308,7 @@ describe('DictationButton', () => {
     expect(visibilityChange).not.toHaveBeenCalled();
   });
 
-  it('focuses the composer, prevents repeat clicks, and changes icons only after acknowledgement', () => {
+  it('focuses the composer, prevents repeat clicks, and hides the mic only after acknowledgement', () => {
     mount();
     flushSolid();
     reply();
@@ -320,19 +323,16 @@ describe('DictationButton', () => {
     flushSolid();
     expect(mocks.post).toHaveBeenCalledTimes(2);
     reply();
-    expect(button().getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('button')).toBeNull();
     expect(activationChange).toHaveBeenLastCalledWith(expect.any(Object));
-    expect(
-      button().querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
-    ).toBe(toCssUrl(microphoneSpeakingSolidIcon));
-    button().click();
+    controls().finish();
     flushSolid();
     expect(activationChange).toHaveBeenCalledTimes(1);
     reply();
     expect(button().getAttribute('aria-pressed')).toBe('false');
     expect(activationChange).toHaveBeenLastCalledWith(undefined);
-    // Start and stop change the icon, but the visible button has the same width.
-    expect(visibilityChange.mock.calls).toEqual([[true]]);
+    // The toolbar has to fit again only when the mic returns.
+    expect(visibilityChange.mock.calls).toEqual([[true], [true]]);
   });
 
   it('lets the composer cancel the recording', () => {
@@ -353,7 +353,7 @@ describe('DictationButton', () => {
     expect(activationChange).toHaveBeenLastCalledWith(undefined);
   });
 
-  it('explains the normal two-click dictation flow in short tooltips', () => {
+  it('explains how to dictate in a short tooltip that goes away with the mic', () => {
     mount();
     flushSolid();
     reply();
@@ -362,21 +362,17 @@ describe('DictationButton', () => {
     vi.advanceTimersByTime(1_000);
     flushSolid();
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      'Click to dictate. Click again when done.'
+      'Click to dictate. Click Done when finished.'
     );
     button().click();
     flushSolid();
     reply();
-    button().dispatchEvent(new MouseEvent('mouseenter'));
-    flushSolid();
     vi.advanceTimersByTime(1_000);
     flushSolid();
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      'Click to finish dictation'
-    );
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
-  it('preserves mouse focus and supports cancellation with right-click', () => {
+  it('preserves mouse focus and reports when recording starts and ends', () => {
     mount();
     flushSolid();
     reply();
@@ -387,7 +383,7 @@ describe('DictationButton', () => {
     button().click();
     flushSolid();
     reply();
-    button().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    controls().cancel();
     flushSolid();
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({ payload: { action: 'cancel' } });
     reply();
@@ -420,7 +416,7 @@ describe('DictationButton', () => {
     button().click();
     flushSolid();
     reply();
-    button().click();
+    controls().finish();
     flushSolid();
     vi.advanceTimersByTime(25_000);
     flushSolid();
@@ -526,8 +522,8 @@ describe('DictationButton', () => {
     expect(mocks.post).toHaveBeenCalledTimes(3);
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({ payload: { action: 'start' } });
     reply();
-    expect(button().getAttribute('aria-pressed')).toBe('true');
-    expect(button().getAttribute('aria-busy')).toBe('false');
+    expect(recording()).toBe(true);
+    expect(controls().busy()).toBe(false);
     expect(mocks.feedback).not.toHaveBeenCalled();
   });
 
@@ -549,7 +545,7 @@ describe('DictationButton', () => {
       expect(actions()).toEqual(['status', 'start']);
       expect(focus).toHaveBeenCalledTimes(1);
       reply();
-      expect(button().getAttribute('aria-pressed')).toBe('true');
+      expect(recording()).toBe(true);
       toggle();
       expect(actions()).toEqual(['status', 'start', 'stop']);
       reply();
@@ -605,7 +601,15 @@ describe('DictationButton', () => {
     it('works while the mic is hidden, and only finishes when the composer is covered', () => {
       const [canStart, setCanStart] = createSignal(false);
       dispose = render(
-        () => <DictationButton focusComposer={focus} remote={false} hideIdle canStart={canStart} />,
+        () => (
+          <DictationButton
+            focusComposer={focus}
+            remote={false}
+            hideIdle
+            canStart={canStart}
+            onActivationChange={activationChange}
+          />
+        ),
         container
       );
       flushSolid();
@@ -617,7 +621,7 @@ describe('DictationButton', () => {
       flushSolid();
       toggle();
       reply();
-      expect(button().getAttribute('aria-pressed')).toBe('true');
+      expect(recording()).toBe(true);
       setCanStart(false);
       flushSolid();
       toggle();
@@ -632,7 +636,7 @@ describe('DictationButton', () => {
     button().click();
     flushSolid();
     reply();
-    button().click();
+    controls().finish();
     flushSolid();
     reply(true, true, undefined, 'processing');
     expect(button().disabled).toBe(false);
@@ -642,13 +646,13 @@ describe('DictationButton', () => {
     vi.advanceTimersByTime(1_000);
     flushSolid();
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
-      'Click to dictate. Click again when done.'
+      'Click to dictate. Click Done when finished.'
     );
     button().click();
     flushSolid();
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({ payload: { action: 'start' } });
     reply();
-    expect(button().getAttribute('aria-pressed')).toBe('true');
+    expect(recording()).toBe(true);
   });
 
   it('preserves finish intent if the focus probe discovers cancellation outside Varro', () => {
@@ -660,7 +664,7 @@ describe('DictationButton', () => {
     reply();
     window.dispatchEvent(new Event('focus'));
     flushSolid();
-    button().click();
+    controls().finish();
     flushSolid();
     reply(true, true, undefined, 'idle');
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({ payload: { action: 'stop' } });
@@ -680,7 +684,7 @@ describe('DictationButton', () => {
     flushSolid();
     expect(mocks.post.mock.calls.at(-1)?.[0]).toMatchObject({ payload: { action: 'start' } });
     reply();
-    expect(button().getAttribute('aria-pressed')).toBe('true');
+    expect(recording()).toBe(true);
     expect(mocks.feedback).not.toHaveBeenCalled();
   });
 

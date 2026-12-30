@@ -1026,7 +1026,8 @@
 }
 
 .assistant-read-overlay-inner {
-  width: min(100%, var(--chat-content-max-width));
+  /* The overlay is portaled outside the chat, so read the chat preference directly. */
+  width: min(100%, var(--varro-chat-max-width));
   margin: 0 auto;
 }
 

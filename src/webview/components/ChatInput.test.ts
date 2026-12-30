@@ -159,9 +159,10 @@ describe('composer dictation integration', () => {
       addContextFile({ path: '/repo/example.ts', relativePath: 'example.ts', type: 'file' });
       renderChatInput();
       await flushOneTick();
-      const mic = container!.querySelector<HTMLButtonElement>('.toolbar-dictation-button')!;
-      mic.click();
+      const mic = () => container!.querySelector<HTMLButtonElement>('.toolbar-dictation-button');
+      mic()!.click();
       await flushOneTick();
+      expect(mic()).toBeNull();
       const phrase = (text: string) =>
         window.dispatchEvent(
           new MessageEvent('message', {
@@ -183,7 +184,7 @@ describe('composer dictation integration', () => {
         change === 'switch chats' ? 'One two.' : change === 'edit' ? 'Manual change' : ''
       );
       expect(sent.at(-1)).toMatchObject({ payload: { action: 'cancel', recordingId } });
-      expect(mic.getAttribute('aria-pressed')).toBe('false');
+      expect(mic()?.getAttribute('aria-pressed')).toBe('false');
     }
   );
 
@@ -248,6 +249,7 @@ describe('composer dictation integration', () => {
     expect(
       container?.querySelector('.chat-input-container[data-dictation-requested="true"]')
     ).not.toBeNull();
+    expect(container?.querySelector('.toolbar-dictation-button')).toBeNull();
     const row = container!.querySelector('.composer-dictation-row')!;
     expect(row.querySelector('[role="status"]')?.textContent).toBe(
       'Dictation on. Click Done when finished.'
@@ -279,6 +281,7 @@ describe('composer dictation integration', () => {
       container?.querySelector('.chat-input-container[data-dictation-requested="true"]')
     ).toBeNull();
     expect(container?.querySelector('.composer-dictation-row')).toBeNull();
+    expect(container?.querySelector('.toolbar-dictation-button')).not.toBeNull();
     expect(inputText()).toBe('Existing draft');
   });
 });

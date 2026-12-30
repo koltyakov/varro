@@ -101,12 +101,13 @@ test('keeps the reverse preference local to window chats across host theme chang
   await windowChat.getByRole('button', { name: 'Switch this chat to Dark Modern' }).click();
   await expect(windowChat.locator('body')).toHaveClass(/vscode-dark/);
   await windowChat.getByRole('button', { name: 'Switch this chat to Light Modern' }).click();
-  for (const viewport of [
-    { width: 1000, height: 760 },
-    { width: 920, height: 760 },
-    { width: 480, height: 480 },
-    { width: 1018, height: 760 },
-    { width: 1200, height: 760 },
+  // The toggle needs a clear gutter beside the Standard (880px) chat column.
+  for (const { hasRoom, ...viewport } of [
+    { width: 1000, height: 760, hasRoom: true },
+    { width: 900, height: 760, hasRoom: false },
+    { width: 480, height: 480, hasRoom: false },
+    { width: 960, height: 760, hasRoom: true },
+    { width: 1200, height: 760, hasRoom: true },
   ]) {
     await windowChat.setViewportSize(viewport);
     await expect(composerFooter).toBeInViewport({ ratio: 1 });
@@ -117,7 +118,7 @@ test('keeps the reverse preference local to window chats across host theme chang
       })
       .toBeLessThanOrEqual(viewport.height);
     const floatingToggle = windowChat.locator('.window-chat-theme-toolbar');
-    if (viewport.width < 1018) {
+    if (!hasRoom) {
       await expect(floatingToggle).toBeHidden();
     } else {
       await expect(floatingToggle).toBeVisible();

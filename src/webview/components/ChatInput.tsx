@@ -854,6 +854,7 @@ export function ChatInput(
   const {
     composerBackgroundServices,
     composerBackgroundServiceDirectory,
+    composerBackgroundServiceRows,
     isComposerBusy,
     workingSubagentIds,
     workingSubagentTitles,
@@ -1993,6 +1994,7 @@ export function ChatInput(
       <BackgroundServices
         sessionID={composerSessionId()}
         directory={composerBackgroundServiceDirectory()}
+        services={composerBackgroundServiceRows()}
         count={composerBackgroundServices()}
       />
     </Show>
@@ -2112,8 +2114,11 @@ export function ChatInput(
       kind: 'background',
       // Background services and subagents still running share one tab as separate blocks.
       count: () => {
+        const rows = composerBackgroundServiceRows();
         const services =
-          showComposerSessionRows() && composerSessionId() ? composerBackgroundServices() : 0;
+          !showComposerSessionRows() || rows === undefined
+            ? 0
+            : (rows?.length ?? composerBackgroundServices());
         const subagents = showSubagentWaiting() ? workingSubagentIds().length : 0;
         return services + subagents || null;
       },

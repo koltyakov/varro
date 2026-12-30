@@ -50,6 +50,7 @@ describe('v2 background process inspection', () => {
   it('treats persistent shells as services on creation and reload without judging them', async () => {
     const own = shell('own', 'ses_own');
     own.metadata.persistent = true;
+    own.metadata.callID = 'call_own';
     const wire = vi.fn(async (_method: string, path: string) => ({
       data: path === '/api/session/active' ? {} : [own],
     }));
@@ -68,7 +69,7 @@ describe('v2 background process inspection', () => {
       });
       expect(
         await adapter.request('GET', '/session/ses_own/background-process', undefined)
-      ).toMatchObject([{ id: 'own', service: true }]);
+      ).toMatchObject([{ id: 'own', service: true, callID: 'call_own' }]);
       expect(classify).not.toHaveBeenCalled();
     } finally {
       adapter.reset();

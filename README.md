@@ -81,9 +81,11 @@ Use slash commands for reviews, compaction, exports, stats, skills, diagnostics,
 
 On v2, `/pause` interrupts the run and pauses its queue in the current view. Resume from the transcript divider or send a message. It preserves the conversation, not an in-flight operation for exact resumption. Paused time does not count toward work duration or usage statistics.
 
-### Dictation with Handy or Hex
+### Dictation with Hex or Handy
 
-Open [Handy](https://github.com/cjpais/Handy) or [Hex](https://github.com/anomalyco/hex) and click the mic to dictate. With a supported local Hex model, a short pause adds each phrase to your draft. The mic stays on so you can keep speaking. Click again to finish or right-click to cancel. You can also press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) to start and finish, or [choose your own key](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex).
+Open [Hex](https://github.com/anomalyco/hex) (recommended) and click the mic to dictate. With a supported local Hex model, pause for a moment and the recognized text appears in your draft. The mic stays on, so you can check the text and keep speaking. [Handy](https://github.com/cjpais/Handy) also works, but adds the text only after you finish.
+
+Click **Done** to finish or **Cancel** to discard the recording. You can also press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) to start and finish, or [choose your own key](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex).
 
 Both integrations require a local desktop extension host, not SSH, WSL, or containers. See [dictation setup](https://github.com/koltyakov/varro/blob/main/docs/usage.md#dictation-with-handy-or-hex) for app detection and CLI requirements.
 
