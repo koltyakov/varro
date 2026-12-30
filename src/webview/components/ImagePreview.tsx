@@ -2,8 +2,9 @@ import { createEffect, Show, createSignal, onCleanup, onSettled, type Accessor }
 
 import { Portal } from '@solidjs/web';
 import { modalFocus } from '../lib/modal-focus';
-import { checkIcon, navArrowLeftIcon, navArrowRightIcon, xmarkIcon } from '../lib/ui-icons';
+import { navArrowLeftIcon, navArrowRightIcon, xmarkIcon } from '../lib/ui-icons';
 import { Tooltip } from './Tooltip';
+import { FeedbackPill } from './Notice';
 import { UiIcon } from './UiIcon';
 import { createDeferredImage, IMAGE_PLACEHOLDER } from '../lib/deferred-content';
 import { observePopupViewport } from '../lib/popup-position';
@@ -228,21 +229,9 @@ export function ImagePreviewOverlay(props: {
                 </div>
               </div>
               <Show when={copied()}>
-                <div
-                  class="session-action-feedback chat-image-preview-feedback"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <span class="session-action-feedback-icon" aria-hidden="true">
-                    <UiIcon
-                      source={checkIcon}
-                      class="session-action-feedback-glyph"
-                      width={11}
-                      height={11}
-                    />
-                  </span>
-                  <span class="session-action-feedback-message">Image copied</span>
-                </div>
+                <FeedbackPill tone="success" class="chat-image-preview-feedback">
+                  Image copied
+                </FeedbackPill>
               </Show>
               <Show when={menu()}>
                 {(position) => (

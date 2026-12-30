@@ -2,7 +2,7 @@
 // technology that the rest of the page is inert, so the dialog has to actually hold focus:
 // move focus in on open, keep Tab inside, and hand focus back to the opener on close.
 
-import { onSettled } from 'solid-js';
+import { createSignal, onSettled } from 'solid-js';
 
 /** Owned setup for modal refs. The ref only captures the element. */
 export function modalFocus(options?: { preventScrollOnRestore?: boolean }) {
@@ -41,6 +41,13 @@ function focusFirst(container: HTMLElement) {
 // Overlays can stack (an image preview opened from inside read mode), and two backstops both
 // reclaiming focus would ping-pong forever. Only the most recently opened dialog enforces.
 const openTraps: HTMLElement[] = [];
+// Refs and cleanups open and close traps.
+const [openTrapCount, setOpenTrapCount] = createSignal(0, { ownedWrite: true });
+
+/** An open modal covers the page behind it. */
+export function hasOpenModal() {
+  return openTrapCount() > 0;
+}
 
 /**
  * Traps keyboard focus inside a modal overlay for as long as it is mounted.
@@ -100,6 +107,7 @@ export function trapModalFocus(
   };
 
   openTraps.push(container);
+  setOpenTrapCount(openTraps.length);
   container.addEventListener('keydown', handleKeydown);
   document.addEventListener('focusin', handleFocusIn);
 
@@ -116,6 +124,7 @@ export function trapModalFocus(
     released = true;
     const index = openTraps.lastIndexOf(container);
     if (index !== -1) openTraps.splice(index, 1);
+    setOpenTrapCount(openTraps.length);
     container.removeEventListener('keydown', handleKeydown);
     document.removeEventListener('focusin', handleFocusIn);
     // Only reclaim focus if the dialog still owns it. If something else took focus in the

@@ -280,6 +280,8 @@ export function createMountBridgeOperations(deps: {
         },
         setSiblingWorkspaceAlerts: (alerts) =>
           appStore.setState(storePath('siblingWorkspaceAlerts', alerts)),
+        setConnectionNotices: (notices) =>
+          appStore.setState(storePath('connectionNotices', notices)),
         setSchedulesSummary: (summary) => appStore.setState(storePath('schedulesSummary', summary)),
         setQuotaContinuations: (entries) =>
           appStore.setState(storePath('quotaContinuations', entries)),
@@ -361,6 +363,9 @@ export function handleExtensionMessageWithDependencies(
     setEditorTabsState?(tabs: EditorTabsState): void;
     setSiblingWorkspaceAlerts?(
       alerts: Extract<ExtensionMessage, { type: 'sibling-workspace-alerts/update' }>['payload']
+    ): void;
+    setConnectionNotices?(
+      notices: Extract<ExtensionMessage, { type: 'connection-notices/update' }>['payload']
     ): void;
     setPermissionAutomation?(owner: boolean, lease: number): void;
     setSchedulesSummary?(
@@ -598,6 +603,9 @@ export function handleExtensionMessageWithDependencies(
       break;
     case 'editor-tabs/state':
       deps.setEditorTabsState?.(msg.payload);
+      break;
+    case 'connection-notices/update':
+      deps.setConnectionNotices?.(msg.payload);
       break;
     case 'sibling-workspace-alerts/update':
       deps.setSiblingWorkspaceAlerts?.(msg.payload);

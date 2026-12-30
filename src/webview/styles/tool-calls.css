@@ -2616,8 +2616,8 @@ kbd {
   opacity: 0.88;
   padding: 7px 10px;
   border-radius: var(--radius-card);
-  background: color-mix(in srgb, var(--color-vscode-warning) 8%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-warning) 16%, transparent);
+  background: var(--notice-surface);
+  border: 1px solid var(--notice-border);
 }
 
 .chat-retry-notice .chat-retry-error {

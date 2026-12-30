@@ -111,6 +111,18 @@ export const VALID_WEBVIEW_MESSAGES = {
     type: 'editor/route-changed',
     payload: { route: { type: 'session', sessionId: 'session-1' } },
   },
+  'connection-notices/dismiss': {
+    type: 'connection-notices/dismiss',
+    payload: { kind: 'slow' },
+  },
+  'connection-notices/report': {
+    type: 'connection-notices/report',
+    payload: {
+      canShow: true,
+      reconnecting: false,
+      slowRequests: [{ method: 'GET', path: '/session/status', startedAt: 1_700_000_000_000 }],
+    },
+  },
   'session-model/update': {
     type: 'session-model/update',
     payload: { sessionId: 'session-1', model: MODEL_SELECTION },

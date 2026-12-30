@@ -111,7 +111,7 @@ export function createDraftHistory(options: HistoryOptions) {
         MAX_PASTED_TEXT_TOTAL_BYTES
     ) {
       showComposerNotice(
-        'This paste is too large to attach, so it stays in the prompt. The limit is 64 KB per paste and 256 KB per draft.'
+        'This paste is too large to attach. It stays in the prompt. The limit is 64 KB per paste and 256 KB per draft.'
       );
       return;
     }

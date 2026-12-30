@@ -633,8 +633,8 @@ describe('ModelsPanel', () => {
     flushSolid();
     openContextMenu(container?.querySelector<HTMLElement>('.models-provider-header'));
     await vi.waitFor(() =>
-      expect(document.querySelector('.session-action-feedback.is-warning')?.textContent).toContain(
-        'Could not check provider limits: API call timed out'
+      expect(document.querySelector('.chat-transport-notice.is-warning')?.textContent).toContain(
+        'Could not check provider limits API call timed out'
       )
     );
     flushSolid();
@@ -656,8 +656,8 @@ describe('ModelsPanel', () => {
     findButton(document.body, 'Test prompt completion')!.click();
     flushSolid();
     await vi.waitFor(() =>
-      expect(document.querySelector('.session-action-feedback.is-warning')?.textContent).toContain(
-        'Prompt completion test could not finish: API call timed out'
+      expect(document.querySelector('.chat-transport-notice.is-warning')?.textContent).toContain(
+        'Prompt completion test could not finish API call timed out'
       )
     );
     flushSolid();
@@ -757,7 +757,7 @@ describe('ModelsPanel', () => {
     flushSolid();
     const cleanupFeedback = render(() => SessionActionFeedback(), container!);
     flushSolid();
-    expect(document.querySelector('.session-action-feedback')).toBeNull();
+    expect(document.querySelector('.chat-transport-notice')).toBeNull();
     cleanupFeedback();
     flushSolid();
   });
@@ -2112,7 +2112,7 @@ describe('ModelsPanel', () => {
     renderPanel();
 
     expect(container?.querySelector('.models-provider-refresh-notice')?.textContent).toContain(
-      'Synchronizing providers with OpenCode.'
+      'Synchronizing providers with OpenCode'
     );
   });
 
@@ -2138,7 +2138,7 @@ describe('ModelsPanel', () => {
 
     const notice = container?.querySelector<HTMLElement>('.models-provider-refresh-notice');
     expect(notice?.getAttribute('role')).toBe('status');
-    expect(notice?.textContent).toContain('Provider synchronization queued.');
+    expect(notice?.textContent).toContain('Provider synchronization queued');
     expect(notice?.textContent).toContain('when 2 running agents finish.');
 
     applyState(storePath('sessionStatus', 'session-2', { type: 'idle' }));

@@ -17,6 +17,7 @@ import { useSecondClock } from '../lib/clock';
 import { modalFocus } from '../lib/modal-focus';
 import { formatElapsedClock } from '../lib/time-format';
 import { navArrowRightIcon, terminalIcon, xmarkIcon } from '../lib/ui-icons';
+import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 import { CopyIconButton } from './CopyIconButton';
 import { TerminalText, terminalText } from '../lib/terminal-text';
@@ -343,12 +344,16 @@ export function BackgroundProcessDialog(props: {
           </header>
           <Show when={listError()}>
             {(error) => (
-              <div class="background-process-error" role="alert">
-                {terminalText(error())}{' '}
-                <button type="button" onClick={() => setRetry((value) => value + 1)}>
-                  Retry
-                </button>
-              </div>
+              <Notice
+                tone="error"
+                class="background-process-error"
+                message={terminalText(error())}
+                action={
+                  <button type="button" onClick={() => setRetry((value) => value + 1)}>
+                    Retry
+                  </button>
+                }
+              />
             )}
           </Show>
           <Show
@@ -528,19 +533,25 @@ export function BackgroundProcessDialog(props: {
                     </div>
                     <Show when={actionError()}>
                       {(error) => (
-                        <div class="background-process-error" role="alert">
-                          {terminalText(error())}
-                        </div>
+                        <Notice
+                          tone="error"
+                          class="background-process-error"
+                          message={terminalText(error())}
+                        />
                       )}
                     </Show>
                     <Show when={outputError()}>
                       {(error) => (
-                        <div class="background-process-error" role="alert">
-                          {terminalText(error())}{' '}
-                          <button type="button" onClick={() => setRetry((value) => value + 1)}>
-                            Retry
-                          </button>
-                        </div>
+                        <Notice
+                          tone="error"
+                          class="background-process-error"
+                          message={terminalText(error())}
+                          action={
+                            <button type="button" onClick={() => setRetry((value) => value + 1)}>
+                              Retry
+                            </button>
+                          }
+                        />
                       )}
                     </Show>
                     <Show when={selectedLog()?.truncated}>

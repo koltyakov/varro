@@ -41,12 +41,12 @@ import {
   navArrowDownIcon,
   plusIcon,
   trashIcon,
-  warningCircleIcon,
   xmarkIcon,
 } from '../lib/ui-icons';
 import { NavArrowLeftControlIcon } from './ControlIcons';
 import { ServerManagedNotice } from './ServerManagedNotice';
 import { Tooltip } from './Tooltip';
+import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
 const EMPTY_CONFIG: OpenCodePermissionConfig = {
@@ -695,15 +695,14 @@ function PermissionRuleEditor(props: {
         <span>Action</span>
       </div>
       <Show when={props.error}>
-        <div class="permission-layer-error" role="alert">
-          {props.error}
-        </div>
+        <Notice tone="error" class="permission-layer-notice" message={props.error!} />
       </Show>
       <Show when={props.draft.outdated()}>
-        <div class="permission-layer-error" role="alert">
-          These rules changed while you were editing. Save to replace them, or discard to see the
-          latest.
-        </div>
+        <Notice
+          tone="warning"
+          class="permission-layer-notice"
+          message="These rules changed while you were editing. Save to replace them, or discard to see the latest."
+        />
       </Show>
       <Show
         when={props.draft.rules().length > 0}
@@ -1291,20 +1290,21 @@ export function PermissionSettingsPanel() {
                 />
               }
             >
-              <div class="settings-notice is-error" role="alert">
-                <UiIcon source={warningCircleIcon} width={14} height={14} />
-                <div class="settings-notice-copy">
-                  <strong>Could not load project rules</strong>
-                  <p>{projectLayer.loadError()}</p>
-                </div>
-                <button
-                  type="button"
-                  disabled={projectLayer.loading()}
-                  onClick={() => void projectLayer.load()}
-                >
-                  Retry
-                </button>
-              </div>
+              <Notice
+                tone="error"
+                title="Could not load project rules"
+                action={
+                  <button
+                    type="button"
+                    disabled={projectLayer.loading()}
+                    onClick={() => void projectLayer.load()}
+                  >
+                    Retry
+                  </button>
+                }
+              >
+                <p>{projectLayer.loadError()}</p>
+              </Notice>
             </Show>
           </Show>
 
@@ -1325,12 +1325,17 @@ export function PermissionSettingsPanel() {
                 <code>Session only</code>
               </div>
               <Show when={sessionLoadError()}>
-                <div class="permission-layer-error" role="alert">
-                  {sessionLoadError()}{' '}
-                  <button type="button" onClick={() => void loadSessionLayers()}>
-                    Retry
-                  </button>
-                </div>
+                <Notice
+                  tone="error"
+                  class="permission-layer-notice"
+                  action={
+                    <button type="button" onClick={() => void loadSessionLayers()}>
+                      Retry
+                    </button>
+                  }
+                >
+                  {sessionLoadError()}
+                </Notice>
               </Show>
               <Show
                 when={sessionReady()}
@@ -1377,9 +1382,7 @@ export function PermissionSettingsPanel() {
               </div>
             </div>
             <Show when={serverMemoryError()}>
-              <div class="permission-layer-error" role="alert">
-                {serverMemoryError()}
-              </div>
+              <Notice tone="error" class="permission-layer-notice" message={serverMemoryError()!} />
             </Show>
             <Show
               when={serverMemory()}
@@ -1395,9 +1398,11 @@ export function PermissionSettingsPanel() {
                   }
                 >
                   <Show when={serverMemoryStale()}>
-                    <div class="permission-layer-error" role="alert">
-                      Cached approvals only. {serverMemoryStale()} Refresh before making changes.
-                    </div>
+                    <Notice
+                      tone="warning"
+                      class="permission-layer-notice"
+                      message={`Cached approvals only. ${serverMemoryStale()} Refresh before making changes.`}
+                    />
                   </Show>
                   <Show
                     when={memory().rules.length > 0 || untrackedServerRules().length > 0}
@@ -1665,16 +1670,21 @@ export function PermissionSettingsPanel() {
                 <AddRuleButton disabled={!globalLayer.config()} onClick={globalLayer.draft.add} />
               </div>
               <Show when={globalLayer.loadError()}>
-                <div class="permission-layer-error" role="alert">
-                  {globalLayer.loadError()}{' '}
-                  <button
-                    type="button"
-                    disabled={globalLayer.loading()}
-                    onClick={() => void globalLayer.load()}
-                  >
-                    Retry
-                  </button>
-                </div>
+                <Notice
+                  tone="error"
+                  class="permission-layer-notice"
+                  action={
+                    <button
+                      type="button"
+                      disabled={globalLayer.loading()}
+                      onClick={() => void globalLayer.load()}
+                    >
+                      Retry
+                    </button>
+                  }
+                >
+                  {globalLayer.loadError()}
+                </Notice>
               </Show>
               <Show
                 when={globalLayer.config()}

@@ -11,13 +11,9 @@ import {
 } from './ComposerNotice';
 
 let dispose: () => void;
-const focusComposer = vi.fn();
-const text = (part: 'text' | 'title' | 'detail') =>
-  document.querySelector(`.composer-notice-${part}`)?.textContent;
-const click = (selector: string) => {
-  document.querySelector<HTMLButtonElement>(selector)!.click();
-  flushSolid();
-};
+const pill = () => document.querySelector<HTMLElement>('.composer-notice > [role="status"]');
+const text = () => pill()?.querySelector('.session-action-feedback-message')?.textContent;
+const hidden = () => pill()?.querySelector('.sr-only')?.textContent;
 const show = (message: string) => {
   showComposerNotice(message);
   flushSolid();
@@ -25,11 +21,10 @@ const show = (message: string) => {
 
 beforeEach(() => {
   vi.useFakeTimers();
-  focusComposer.mockReset();
   setState(storePath('draftScope', 'perSession'));
   setState(storePath('activeSessionId', 'first'));
   flushSolid();
-  dispose = render(() => <ComposerNotice focusComposer={focusComposer} />, document.body);
+  dispose = render(() => <ComposerNotice atTop={false} />, document.body);
 });
 afterEach(() => {
   dismissComposerNotice();
@@ -40,50 +35,53 @@ afterEach(() => {
 
 describe('ComposerNotice', () => {
   it.each([
-    ['Open a conversation first', 'Open a conversation first', undefined],
-    ['Recording stopped. Hex closed. Try later.', 'Recording stopped.', 'Hex closed. Try later.'],
-    [
-      'The largest item is src/big.ts (1.5 MB). Remove it.',
-      'The largest item is src/big.ts (1.5 MB).',
-      'Remove it.',
-    ],
-    ["Hex couldn't start. Command failed\nexit 1", "Hex couldn't start.", 'Command failed\nexit 1'],
-  ])('puts what happened in the title: %s', (message, title, detail) => {
+    ['Open a conversation first', undefined],
+    ['Recording stopped. Hex closed. Try later.', '. Hex closed. Try later.'],
+    ['Some images were not pasted: already attached', ': already attached'],
+    ["Hex couldn't start. Command failed\nexit 1", '. Command failed\nexit 1'],
+  ])('shows only what happened and keeps the rest in the tooltip: %s', (message, rest) => {
     show(message);
-    expect(text('title')).toBe(title);
-    expect(text('detail')).toBe(detail);
-    expect(text('text')).toBe(message);
-    expect(document.querySelector('.composer-notice-text')?.getAttribute('role')).toBe('status');
+    expect(text()).toBe(message);
+    expect(hidden()).toBe(rest);
+    expect(pill()?.title).toBe(rest ? message : '');
+    expect(pill()?.classList.contains('is-warning')).toBe(true);
   });
 
-  it('returns focus to the composer when dismissed', () => {
+  it('closes on click without moving the caret', () => {
     show('Could not attach the PDF');
-    click('.composer-notice-dismiss');
-    expect(text('text')).toBeUndefined();
-    expect(focusComposer).toHaveBeenCalledOnce();
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    pill()!.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(true);
+    pill()!.click();
+    flushSolid();
+    expect(text()).toBeUndefined();
   });
 
-  it('leaves after five seconds, counted from the latest notice', () => {
+  it('fades after five seconds, counted from the latest notice', () => {
     show('Messages are still loading');
     vi.advanceTimersByTime(4_000);
     show('Could not attach the PDF');
     vi.advanceTimersByTime(4_999);
     flushSolid();
-    expect(text('text')).toBe('Could not attach the PDF');
+    expect(text()).toBe('Could not attach the PDF');
+    expect(pill()?.classList.contains('is-leaving')).toBe(false);
     vi.advanceTimersByTime(1);
     flushSolid();
-    expect(text('text')).toBeUndefined();
+    expect(pill()?.classList.contains('is-leaving')).toBe(true);
+    vi.advanceTimersByTime(160);
+    flushSolid();
+    expect(text()).toBeUndefined();
   });
 
   it('goes away with its draft', () => {
     show('Could not attach the PDF');
     dismissOtherDraftNotice();
     flushSolid();
-    expect(text('text')).toBe('Could not attach the PDF');
+    expect(text()).toBe('Could not attach the PDF');
     setState(storePath('activeSessionId', 'second'));
     flushSolid();
     dismissOtherDraftNotice();
     flushSolid();
-    expect(text('text')).toBeUndefined();
+    expect(text()).toBeUndefined();
   });
 });

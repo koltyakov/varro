@@ -58,6 +58,7 @@ import type {
   WorkspaceStatusEventSummary,
 } from '../../shared/protocol';
 import { isPermissionMode } from '../../shared/protocol';
+import type { ConnectionNotices } from '../../shared/connection-notices';
 import type { LearnedPromptCacheLifetimes } from '../../shared/prompt-cache-lifetime';
 import { DEFAULT_PROMPT_CACHE_WARNING_TOKENS } from '../../shared/provider-limit-config';
 import { parseRemoteImageMode } from '../../shared/remote-images';
@@ -196,6 +197,7 @@ export interface AppState {
   openEditorSessionIds: string[];
   activeEditorSessionId: string | null;
   siblingWorkspaceAlerts: SiblingWorkspaceAlert[];
+  connectionNotices: ConnectionNotices;
   /** Unfinished OpenCode V2 schedules in this view's folder; null hides the composer count. */
   schedulesSummary: SchedulesSummary | null;
   /** Null until the host confirms support. */
@@ -567,6 +569,12 @@ export function createAppState(): AppStateInstance {
     openEditorSessionIds: initialWebviewState.openEditorSessionIds ?? [],
     activeEditorSessionId: initialWebviewState.activeEditorSessionId ?? null,
     siblingWorkspaceAlerts: initialWebviewState.siblingWorkspaceAlerts ?? [],
+    connectionNotices: {
+      shownInSidebar: false,
+      reconnecting: false,
+      slowRequests: [],
+      dismissed: [],
+    },
     schedulesSummary: null,
     quotaContinuations: null,
     currentDocumentEnabledBySession: {},

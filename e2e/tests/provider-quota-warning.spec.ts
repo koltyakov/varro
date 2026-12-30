@@ -167,3 +167,55 @@ for (const theme of ['dark', 'light']) {
     });
   }
 }
+
+for (const width of [240, 260, 320, 480]) {
+  test(`Codex sign-in shares one ${width}px row with the v2 notice`, async ({ page }) => {
+    await page.clock.install();
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/e2e/harness/index.html?scenario=blank&v1Migration=1');
+    const warning = page.locator('.chat-quota-warning');
+    await expect(warning).toContainText('Update to OpenCode v2');
+    const v2Box = (await warning.boundingBox())!;
+    await page.evaluate(async () => {
+      const path = '/src/webview/lib/state-model-selection.ts';
+      // SAFETY: Vite serves this module from the isolated E2E harness.
+      const { setSelectedModel } = (await import(path)) as {
+        setSelectedModel(model: { providerID: string; modelID: string }): void;
+      };
+      setSelectedModel({ providerID: 'openai', modelID: 'gpt-4.1' });
+    });
+    await page.clock.runFor(1_000);
+    const message: ExtensionMessage = {
+      type: 'provider-limit/updated',
+      payload: {
+        directory: '/workspace/varro',
+        status: {
+          providerID: 'openai',
+          modelID: 'gpt-4.1',
+          status: 'unsupported',
+          source: 'provider',
+          checkedAt: await page.evaluate(() => Date.now()),
+          note: 'Token sharing cannot read quotas',
+          codexLoginRequired: { connectionID: 'connection-a' },
+        },
+      },
+    };
+    await page.evaluate(
+      (data) => window.dispatchEvent(new MessageEvent('message', { data })),
+      message
+    );
+    await expect(warning).toHaveCount(1);
+    await expect(warning).toContainText('Sign in via Codex to see usage limits');
+    expect(await warning.boundingBox()).toEqual(v2Box);
+    // The whole text fits at every supported width.
+    const link = warning.locator('.chat-quota-warning-usage');
+    expect(await link.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+    await page.clock.runFor(15_000);
+    await expect(warning).toHaveCount(1);
+    await expect(warning).toContainText('Update to OpenCode v2');
+    expect(await warning.boundingBox()).toEqual(v2Box);
+    await page.clock.runFor(15_000);
+    await warning.getByRole('button', { name: 'Dismiss Codex sign-in notice' }).click();
+    await expect(warning).toContainText('Update to OpenCode v2');
+  });
+}

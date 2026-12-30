@@ -8,6 +8,7 @@ const appMocks = vi.hoisted(() => ({
   apiCall: vi.fn(),
   cleanupBridge: vi.fn(),
   onMessage: vi.fn(() => vi.fn()),
+  slowRequestHandlers: new Set<(requests: SlowApiRequest[]) => void>(),
   postMessage: vi.fn(() => true),
   logError: vi.fn(),
   ralphError: { current: null as Error | null },
@@ -24,6 +25,11 @@ vi.mock('./lib/bridge', () => ({
   apiCall: appMocks.apiCall,
   cleanupBridge: appMocks.cleanupBridge,
   onMessage: appMocks.onMessage,
+  onSlowApiRequestsChange: (handler: (requests: SlowApiRequest[]) => void) => {
+    appMocks.slowRequestHandlers.add(handler);
+    handler([]);
+    return () => appMocks.slowRequestHandlers.delete(handler);
+  },
   postMessage: appMocks.postMessage,
 }));
 
@@ -47,6 +53,8 @@ vi.mock('./components/ralph/RalphForm', () => ({
 }));
 
 import { AppRoot } from './App';
+import type { SlowApiRequest } from './lib/bridge';
+import { NO_CONNECTION_REPORT } from '../shared/connection-notices';
 import {
   errorRetry,
   resetDefaultAppState,
@@ -202,6 +210,71 @@ describe('AppRoot', () => {
     expect(container?.textContent).toContain('New Chat');
   });
 
+  describe('slow requests while a view loads', () => {
+    const request = { id: 1, method: 'GET', path: '/session/session-1/message', startedAt: 1 };
+    const { id: _id, ...sharedRequest } = request;
+    // SAFETY: The host installs this startup state on the window before the webview runs.
+    const hostWindow = window as Window & { __initialWebviewState?: unknown };
+    const notice = () => container?.querySelector('.chat-transport-notice')?.textContent ?? '';
+    const lastReport = () =>
+      appMocks.postMessage.mock.calls
+        .flat()
+        .findLast((message: { type: string }) => message.type === 'connection-notices/report');
+
+    function mountLoadingView(surface: 'editor' | 'sidebar') {
+      hostWindow.__initialWebviewState = {
+        webviewContext: {
+          viewId: 'view-1',
+          surface,
+          initialRoute: { type: 'session', sessionId: 'session-1' },
+        },
+      };
+      setState(storePath('serverStatus', { state: 'running', url: 'http://127.0.0.1:4096' }));
+      flushSolid();
+      mountAppRoot();
+      flushSolid();
+      for (const handler of appMocks.slowRequestHandlers) handler([request]);
+      flushSolid();
+    }
+
+    afterEach(() => {
+      delete hostWindow.__initialWebviewState;
+    });
+
+    it('says that a chat tab waits for its saved messages, unless the sidebar does', () => {
+      mountLoadingView('editor');
+      expect(appMocks.chatMountCount).toBe(0);
+      expect(notice()).toContain('OpenCode is responding slowly');
+      expect(notice()).toContain('Waiting for messages');
+      expect(lastReport()).toMatchObject({ payload: { slowRequests: [sharedRequest] } });
+
+      setState(storePath('connectionNotices', 'shownInSidebar', true));
+      flushSolid();
+      expect(notice()).toBe('');
+      setState(storePath('connectionNotices', 'shownInSidebar', false));
+      flushSolid();
+      expect(notice()).not.toBe('');
+      setState(storePath('connectionNotices', 'dismissed', ['slow']));
+      flushSolid();
+      expect(notice()).toBe('');
+    });
+
+    it('withdraws the report when the chat takes over', () => {
+      mountLoadingView('editor');
+      setConnectionInitialized(true);
+      flushSolid();
+      expect(appMocks.chatMountCount).toBe(1);
+      expect(appMocks.slowRequestHandlers.size).toBe(0);
+      expect(lastReport()).toMatchObject({ payload: NO_CONNECTION_REPORT });
+    });
+
+    it('leaves the sidebar loading screen as it was', () => {
+      mountLoadingView('sidebar');
+      expect(notice()).toBe('');
+      expect(lastReport()).toBeUndefined();
+    });
+  });
+
   it('never opens provider management or the add dialog for an empty catalog', () => {
     setState(storePath('serverStatus', { state: 'running', url: 'http://127.0.0.1:4096' }));
     flushSolid();
@@ -296,7 +369,7 @@ describe('AppRoot', () => {
     expect(reconnectToast?.classList).toContain('is-warning');
     expect(
       reconnectToast
-        ?.querySelector<HTMLElement>('.session-action-feedback-glyph')
+        ?.querySelector<HTMLElement>('.session-action-feedback-icon > *')
         ?.style.getPropertyValue('--ui-icon-mask')
     ).toContain(wifiIcon);
     expect(appMocks.chatMountCount).toBe(1);
@@ -522,7 +595,7 @@ describe('AppRoot', () => {
     expect(container?.textContent).toContain('Ralph Form');
   });
 
-  it('shows app errors in a toast and runs its retry action', () => {
+  it('shows app errors in a notice and runs its retry action', () => {
     setState(storePath('serverStatus', { state: 'running', url: 'http://127.0.0.1:4096' }));
     flushSolid();
     setConnectionInitialized(true);
@@ -532,30 +605,30 @@ describe('AppRoot', () => {
     mountAppRoot();
     flushSolid();
 
-    const errorToast = document.body.querySelector<HTMLElement>('.session-action-feedback');
-    expect(errorToast?.textContent).toContain('Failed to send message');
-    expect(errorToast?.getAttribute('role')).toBe('alert');
-    expect(errorToast?.getAttribute('aria-live')).toBe('assertive');
+    const errorNotice = document.body.querySelector<HTMLElement>('.chat-transport-notice');
+    expect(errorNotice?.textContent).toContain('Failed to send message');
+    expect(errorNotice?.querySelector('.chat-transport-copy')?.getAttribute('role')).toBe('alert');
+    expect(errorNotice?.querySelector('.chat-transport-copy')?.getAttribute('aria-live')).toBe(
+      'assertive'
+    );
     expect(container?.textContent).not.toContain('Failed to send message');
-    expect(errorToast?.textContent).not.toContain('Retry');
+    expect(errorNotice?.querySelector('[aria-label="Retry"]')).toBeNull();
 
     const retry = vi.fn();
     setErrorRetry(retry);
     flushSolid();
-    const retryButton = Array.from(errorToast?.querySelectorAll('button') ?? []).find(
-      (button) => button.textContent?.trim() === 'Retry'
-    );
-    expect(retryButton).toBeDefined();
+    const retryButton = errorNotice?.querySelector('[aria-label="Retry"]');
+    expect(retryButton).toBeInstanceOf(HTMLButtonElement);
 
     retryButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
     expect(retry).toHaveBeenCalledTimes(1);
 
-    errorToast
+    errorNotice
       ?.querySelector<HTMLButtonElement>('[aria-label="Dismiss error"]')
       ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    expect(document.body.querySelector('.session-action-feedback')).toBeNull();
+    expect(document.body.querySelector('.chat-transport-notice')).toBeNull();
   });
 
   it('shows transient warnings with warning semantics', () => {
@@ -568,30 +641,27 @@ describe('AppRoot', () => {
     mountAppRoot();
     flushSolid();
 
-    showSessionActionFeedback('This image is already attached', 'warning');
+    showSessionActionFeedback(
+      'Could not check limits: the connection to the provider was refused after 3 attempts',
+      'warning'
+    );
     flushSolid();
 
-    const warningToast = document.body.querySelector<HTMLElement>('.session-action-feedback');
-    expect(warningToast?.textContent).toContain('This image is already attached');
-    expect(warningToast?.classList.contains('is-warning')).toBe(true);
-    expect(warningToast?.getAttribute('role')).toBe('status');
-    expect(warningToast?.getAttribute('aria-live')).toBe('polite');
-    expect(
-      warningToast?.querySelector('.session-action-feedback-attention-glyph')?.textContent
-    ).toBe('!');
-    expect(warningToast?.querySelector('.session-action-feedback-glyph')).toBeNull();
+    const warning = document.body.querySelector<HTMLElement>('.chat-transport-notice');
+    expect(warning?.textContent).toContain('Could not check limits');
+    expect(warning?.classList.contains('is-warning')).toBe(true);
+    expect(warning?.querySelector('.chat-transport-copy')?.getAttribute('role')).toBe('status');
+    expect(warning?.querySelector('.chat-transport-copy')?.getAttribute('aria-live')).toBe(
+      'polite'
+    );
 
     vi.advanceTimersByTime(1_600);
     flushSolid();
-    expect(document.body.querySelector('.session-action-feedback')).not.toBeNull();
+    expect(document.body.querySelector('.chat-transport-notice')).not.toBeNull();
 
-    vi.advanceTimersByTime(3_400);
+    vi.advanceTimersByTime(3_560);
     flushSolid();
-    expect(warningToast?.classList.contains('is-leaving')).toBe(true);
-
-    vi.advanceTimersByTime(160);
-    flushSolid();
-    expect(document.body.querySelector('.session-action-feedback')).toBeNull();
+    expect(document.body.querySelector('.chat-transport-notice')).toBeNull();
   });
 
   it('anchors image feedback above the input without moving other feedback', () => {
@@ -618,9 +688,9 @@ describe('AppRoot', () => {
     setError('Failed to send message');
     flushSolid();
     expect(inputShell.querySelector('.session-action-feedback')).toBeNull();
-    const errorToast = document.body.querySelector<HTMLElement>('.session-action-feedback');
-    expect(errorToast?.textContent).toContain('Failed to send message');
-    expect(errorToast?.classList.contains('is-input-anchored')).toBe(false);
+    expect(document.body.querySelector('.chat-transport-notice')?.textContent).toContain(
+      'Failed to send message'
+    );
 
     setError(null);
     flushSolid();

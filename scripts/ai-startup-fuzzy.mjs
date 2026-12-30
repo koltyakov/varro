@@ -454,7 +454,7 @@ let input='';process.stdin.on('data',chunk=>{input+=chunk;let n;while((n=input.i
       const loading = document.querySelector('[aria-label="Loading workspace"]');
       const composer = document.querySelector('[aria-label="Message composer"]');
       const painted = node => { if (!node) return false; const r=node.getBoundingClientRect(); return r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight && getComputedStyle(node).visibility!=='hidden'; };
-      return {time:Date.now(), loading:painted(loading), waiting:painted(loading) && loading.innerText.includes('Waiting for OpenCode plugins'), ready:!loading && !!composer, error:document.querySelector('.session-action-feedback-message')?.getAttribute('aria-label') || '', visible:document.visibilityState, width:innerWidth};
+      return {time:Date.now(), loading:painted(loading), waiting:painted(loading) && loading.innerText.includes('Waiting for OpenCode plugins'), ready:!loading && !!composer, error:document.querySelector('.chat-transport-notice.is-error .chat-transport-copy')?.textContent || '', visible:document.visibilityState, width:innerWidth};
     })()`);
     result.steps.push(snapshot);
     return snapshot;

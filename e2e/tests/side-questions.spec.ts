@@ -405,8 +405,8 @@ for (const width of [390, 1100]) {
     await expect(message).toContainText('unsaved text from src/big.ts');
     await expect(message).toContainText('Save the file, or click its chip');
     const layout = await message.evaluate((element) => {
-      const text = element.querySelector('.composer-notice-text')!;
-      const box = element.getBoundingClientRect();
+      const text = element.querySelector('.session-action-feedback-message')!;
+      const box = element.querySelector('[role="status"]')!.getBoundingClientRect();
       return {
         clipped: text.scrollWidth > text.clientWidth || text.scrollHeight > text.clientHeight,
         left: box.left,
@@ -649,10 +649,6 @@ for (const width of [390, 1100]) {
     await expect(warning).toHaveCSS('opacity', '1');
     await expect(warning.locator('.session-action-feedback-message')).toHaveText(
       'Text-only side questions'
-    );
-    await expect(warning.locator('.session-action-feedback-message')).toHaveAttribute(
-      'aria-label',
-      'Side questions support text only'
     );
     await expect(input).toHaveText('Keep this draft');
     await expect(input).toBeFocused();

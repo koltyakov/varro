@@ -747,7 +747,7 @@ describe('closing the app during a send', () => {
     await second.returned('Describe this');
     expect(second.files()).toEqual([FILE.path]);
     expect(second.notify).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining('not all of its attachments')
+      expect.stringContaining('attachments were not restored')
     );
     second.send();
     await second.done();

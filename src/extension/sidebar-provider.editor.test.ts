@@ -20,6 +20,7 @@ import type {
   ServerEvent,
   SiblingWorkspaceAlert,
 } from '../shared/protocol';
+import type { ConnectionNotices, ConnectionReport } from '../shared/connection-notices';
 import type { SessionStateManager } from './session-state-manager';
 import { parseExtensionMessage } from '../shared/extension-message';
 import { projectV2Event } from './opencode/v2/events';
@@ -198,6 +199,13 @@ function lastEditorContext(messages: unknown[]) {
 function lastSiblingWorkspaceAlerts(messages: unknown[]) {
   return (messages as Array<{ type?: string; payload?: SiblingWorkspaceAlert[] }>)
     .filter((message) => message.type === 'sibling-workspace-alerts/update')
+    .at(-1)?.payload;
+}
+
+function lastConnectionNotices(editor: ReturnType<typeof createPanel>) {
+  return editor.panel.webview.postMessage.mock.calls
+    .map(([message]) => message as { type?: string; payload?: ConnectionNotices })
+    .filter((message) => message.type === 'connection-notices/update')
     .at(-1)?.payload;
 }
 
@@ -3682,6 +3690,122 @@ describe('SidebarProvider editor panels', () => {
     });
 
     expect(editor.panel.title).toBe('Stable title');
+  });
+
+  describe('connection notices', () => {
+    const slowRequests = [{ method: 'GET', path: '/session/status', startedAt: 1 }];
+    const report = (
+      view: ReturnType<typeof createPanel>,
+      payload: Partial<ConnectionReport> = {}
+    ) =>
+      view.receive({
+        type: 'connection-notices/report',
+        payload: { canShow: true, reconnecting: false, slowRequests: [], ...payload },
+      });
+    const waitForNotices = (
+      view: ReturnType<typeof createPanel>,
+      expected: Partial<ConnectionNotices>
+    ) => waitFor(() => expect(lastConnectionNotices(view)).toMatchObject(expected));
+
+    async function openSidebarAndEditor() {
+      const { provider } = await createSidebarProviderInstance();
+      const sidebar = createPanel();
+      await provider.resolveWebviewView(sidebar.panel as never, {} as never, {} as never);
+      await waitFor(() => expect(sidebar.panel.webview.html).toContain('__initialWebviewState'));
+      const editor = await openNewEditorPanel(provider);
+      await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+      editor.ready();
+      sidebar.receive({ type: 'ready' });
+      await waitForNotices(sidebar, { slowRequests: [] });
+      return { sidebar, editor };
+    }
+
+    it('leaves notices to the editor until the sidebar can display them', async () => {
+      const { sidebar, editor } = await openSidebarAndEditor();
+      report(editor, { slowRequests });
+      // Ready, but still loading its workspace.
+      await waitForNotices(sidebar, { shownInSidebar: false, slowRequests });
+      expect(lastConnectionNotices(editor)?.shownInSidebar).toBe(false);
+
+      report(sidebar);
+      await waitForNotices(editor, { shownInSidebar: true, slowRequests: [] });
+      // A settings panel now covers the sidebar.
+      report(sidebar, { canShow: false });
+      await waitForNotices(editor, { shownInSidebar: false });
+
+      report(sidebar);
+      await waitForNotices(editor, { shownInSidebar: true });
+      sidebar.setVisible(false);
+      await waitForNotices(editor, { shownInSidebar: false });
+      sidebar.setVisible(true);
+      await waitForNotices(editor, { shownInSidebar: true });
+    });
+
+    it('hands a visible reconnect notice to the sidebar', async () => {
+      const { sidebar, editor } = await openSidebarAndEditor();
+      report(sidebar);
+      report(editor, { reconnecting: true });
+      await waitForNotices(sidebar, { reconnecting: true });
+    });
+
+    it('closes a notice in every view until the trouble ends', async () => {
+      const { sidebar, editor } = await openSidebarAndEditor();
+      report(sidebar);
+      report(editor, { reconnecting: true, slowRequests });
+      await waitForNotices(sidebar, { reconnecting: true, dismissed: [] });
+
+      sidebar.receive({ type: 'connection-notices/dismiss', payload: { kind: 'slow' } });
+      await waitForNotices(sidebar, { dismissed: ['slow'] });
+      // The editor takes over from a covered sidebar without repeating the closed notice.
+      report(sidebar, { canShow: false });
+      await waitForNotices(editor, { shownInSidebar: false, dismissed: ['slow'] });
+
+      report(editor, { reconnecting: true });
+      await waitForNotices(editor, { dismissed: [] });
+      report(editor, { reconnecting: true, slowRequests });
+      await waitForNotices(sidebar, { slowRequests, dismissed: [] });
+    });
+
+    it('returns notices to the editor when the sidebar fails to receive them', async () => {
+      const { sidebar, editor } = await openSidebarAndEditor();
+      const post = sidebar.panel.webview.postMessage;
+      post.mockImplementation((message) => {
+        if ((message as { type?: string }).type === 'connection-notices/update')
+          throw new Error('Webview is disposed');
+        return true;
+      });
+      report(sidebar);
+      await waitFor(() =>
+        expect(post).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'connection-notices/update',
+            payload: expect.objectContaining({ shownInSidebar: true }),
+          })
+        )
+      );
+      await waitForNotices(editor, { shownInSidebar: false });
+    });
+
+    it('keeps requests of a hidden editor but drops those of a reloaded one', async () => {
+      const { sidebar, editor } = await openSidebarAndEditor();
+      report(editor, { slowRequests });
+      await waitForNotices(sidebar, { slowRequests });
+
+      editor.setVisible(false);
+      await waitForNotices(sidebar, { slowRequests: [] });
+      editor.setVisible(true);
+      await waitForNotices(sidebar, { slowRequests });
+
+      editor.receive({ type: 'webview/reload' });
+      await waitForNotices(sidebar, { slowRequests: [] });
+      await waitFor(() => expect(editor.panel.webview.html).toContain('varro-editor-surface'));
+      const updates = sidebar.panel.webview.postMessage.mock.calls.length;
+      editor.ready();
+      await waitForNotices(editor, { shownInSidebar: false });
+      expect(
+        JSON.stringify(sidebar.panel.webview.postMessage.mock.calls.slice(updates))
+      ).not.toContain('"path":"/session/status"');
+    });
   });
 
   it('treats only the ready sidebar active route as visible attention', async () => {

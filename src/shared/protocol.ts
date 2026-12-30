@@ -1,4 +1,9 @@
 import type { OpenCodeInstallMethod } from './opencode-install';
+import type {
+  ConnectionNoticeKind,
+  ConnectionNotices,
+  ConnectionReport,
+} from './connection-notices';
 import type { DroppedContentDirectory } from './dropped-content-policy';
 import type { ExtensionContext } from './extension-context';
 import type { FileReference } from './file-reference';
@@ -1382,6 +1387,7 @@ export type ExtensionMessage =
       type: 'editor-tabs/state';
       payload: EditorTabsState;
     }
+  | { type: 'connection-notices/update'; payload: ConnectionNotices }
   | { type: 'sibling-workspace-alerts/update'; payload: SiblingWorkspaceAlert[] }
   /** Unfinished OpenCode V2 schedules in the view's folder; null hides the composer count. */
   | { type: 'schedules/summary'; payload: SchedulesSummary | null }
@@ -1483,6 +1489,8 @@ export type WebviewMessage =
   | { type: 'chat/new-window' }
   | { type: 'window-chat-theme/set-reversed'; payload: { reversed: boolean } }
   | { type: 'editor/route-changed'; payload: { route: WebviewRoute } }
+  | { type: 'connection-notices/report'; payload: ConnectionReport }
+  | { type: 'connection-notices/dismiss'; payload: { kind: ConnectionNoticeKind } }
   | {
       type: 'session-model/update';
       payload: { sessionId: string; model: ChatModelSelection | null; selectionId?: string };

@@ -47,18 +47,17 @@ test('keeps failed essential catalogs gated and retries without restarting the s
   page,
 }) => {
   await page.goto('/e2e/harness/index.html?scenario=blank&startupCatalogFailure');
-  await expect(
-    page.getByText('Failed to load OpenCode startup data: Could not load routing catalogs', {
-      exact: true,
-    })
-  ).toBeVisible();
+  const error = page.locator('.chat-transport-notice.is-error');
+  await expect(error).toContainText('Failed to load OpenCode startup data');
+  await expect(error).toContainText('Could not load routing catalogs');
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toHaveCount(0);
   await page.evaluate(() => {
     const url = new URL(window.location.href);
     url.searchParams.set('startupCatalogRecovered', '');
     window.history.replaceState(null, '', url);
   });
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await error.hover();
+  await error.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeVisible();
   await expect(page.getByText(/Failed to load OpenCode startup data/)).toHaveCount(0);
   await expect

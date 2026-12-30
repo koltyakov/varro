@@ -194,6 +194,8 @@ function createActionFixture() {
     openNewEditor: vi.fn(),
     openNewWindow: vi.fn(),
     editorRouteChanged: vi.fn(),
+    reportConnection: vi.fn(),
+    dismissConnectionNotice: vi.fn(),
     handleRalphMessage: vi.fn<SidebarProviderActionDeps['handleRalphMessage']>(),
     handlePromptCacheMessage: vi.fn<SidebarProviderActionDeps['handlePromptCacheMessage']>(),
     updateQuotaContinuation: vi.fn(() => Promise.resolve()),

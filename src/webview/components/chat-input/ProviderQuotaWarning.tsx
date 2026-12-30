@@ -14,17 +14,19 @@ import type { ProviderLimitStatus, ProviderLimitWindow } from '../../../shared/p
 import { DEFAULT_RESET_WARNING_DAYS } from '../../../shared/provider-limit-config';
 import { postMessage } from '../../lib/bridge';
 import { useSecondClock } from '../../lib/clock';
+import { codexLoginWarningDismissal } from '../../lib/codex-login-warning';
 import {
   formatProviderLimitWindowValue,
   getProviderLimitTone,
   getProviderLimitWindowRemainingPercent,
 } from '../../lib/format';
+import { requestProviderConnection } from '../../lib/provider-connection-state';
 import { STORAGE_KEYS } from '../../lib/state-storage';
 import { formatTokenCount } from '../../lib/message-metrics';
 import { formatDuration } from '../../lib/time-format';
 import { xmarkIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
-import { CodexLoginWarning } from './CodexLoginWarning';
+import { createCodexLoginWarning } from './codex-login-warning';
 import { ProviderLimitPopup } from './ProviderLimitPopup';
 import { createPromptCacheWarning, type PromptCacheWarningInput } from './prompt-cache-warning';
 import {
@@ -38,9 +40,10 @@ import { v1MigrationDismissal } from './v1-migration-warning';
 const WARNING_ROTATION_MS = 15_000;
 
 /**
- * Composer warnings in one row that rotates between an expired prompt cache, low quota windows, an
- * expiring usage reset and a recommendation to leave OpenCode v1. The cache warning comes first
- * because it concerns the next message; the v2 recommendation is the least urgent and comes last.
+ * Composer warnings in one row that rotates between an expired prompt cache, a Codex sign-in
+ * notice, low quota windows, an expiring usage reset and a recommendation to leave OpenCode v1. The
+ * cache warning comes first because it concerns the next message; the v2 recommendation is the least
+ * urgent and comes last.
  */
 export function ProviderQuotaWarning(props: {
   limit: ProviderLimitStatus | null;
@@ -56,7 +59,11 @@ export function ProviderQuotaWarning(props: {
   onRefresh: () => void;
 }) {
   const promptCache = createPromptCacheWarning(() => props.promptCache);
+  const contextTokens = () => props.promptCache?.contextTokens ?? 0;
   const cacheCount = createMemo(() => Number(promptCache.key() !== null));
+  const codexLogin = createCodexLoginWarning(() => props.limit);
+  /** Position of the first quota window, after the cache and Codex notices. */
+  const quotaIndex = createMemo(() => cacheCount() + Number(codexLogin.visible()));
   const lowWindows = createMemo(() =>
     getLowQuotaWindows(props.limit, props.modelID, props.modelName, props.forceShow)
   );
@@ -115,7 +122,7 @@ export function ProviderQuotaWarning(props: {
     () => props.openCodeV1 === true && !v1MigrationDismissal.isDismissed(varroVersion())
   );
   const migrationIndex = createMemo(
-    () => cacheCount() + visibleWindows().length + Number(resetExpiration() !== undefined)
+    () => quotaIndex() + visibleWindows().length + Number(resetExpiration() !== undefined)
   );
   const warningCount = createMemo(() => migrationIndex() + Number(showMigration()));
   const availableResets = createMemo(() => {
@@ -139,6 +146,7 @@ export function ProviderQuotaWarning(props: {
     }
   );
   const activeIsCache = createMemo(() => warningIndex() < cacheCount());
+  const activeIsCodex = createMemo(() => codexLogin.visible() && warningIndex() === cacheCount());
   const activeIsMigration = createMemo(() => showMigration() && warningIndex() >= migrationIndex());
   const showResets = createMemo(
     () => availableResets() > 0 && !activeIsCache() && !activeIsMigration()
@@ -175,7 +183,7 @@ export function ProviderQuotaWarning(props: {
   const isCritical = createMemo(() =>
     visibleWindows().some((window) => getProviderLimitTone(props.limit, window) === 'error')
   );
-  const activeQuota = createMemo(() => visibleWindows()[warningIndex() - cacheCount()]);
+  const activeQuota = createMemo(() => visibleWindows()[warningIndex() - quotaIndex()]);
   const activeQuotaLabel = createMemo(() => {
     const quota = activeQuota();
     return quota ? formatQuotaWarning(quota) : '';
@@ -190,6 +198,8 @@ export function ProviderQuotaWarning(props: {
       const activity = props.promptCache?.activity;
       return `No request has used the prompt cache for over ${formatDuration(activity?.likelyMs)}, so the provider has likely dropped it. The next message re-sends the whole context at the uncached rate. This is an estimate: ${activity?.description ?? ''}`;
     }
+    // The sign-in link has its own title.
+    if (activeIsCodex()) return undefined;
     if (activeIsMigration())
       return 'OpenCode v1 is connected. Updating to OpenCode v2 is recommended.';
     if (!activeQuota()) return `Reset expires in ${activeCountdown()}`;
@@ -198,7 +208,7 @@ export function ProviderQuotaWarning(props: {
       : activeQuotaLabel();
   };
   const activeIsCritical = createMemo(() => {
-    if (activeIsCache() || activeIsMigration()) return false;
+    if (activeIsCache() || activeIsCodex() || activeIsMigration()) return false;
     const quota = activeQuota();
     return quota
       ? getProviderLimitTone(props.limit, quota) === 'error'
@@ -241,6 +251,8 @@ export function ProviderQuotaWarning(props: {
         resetWarningDismissals.reload();
       if (event.key === null || event.key === STORAGE_KEYS.v1MigrationWarningDismissal)
         v1MigrationDismissal.reload();
+      if (event.key === null || event.key === STORAGE_KEYS.codexLoginWarningDismissal)
+        codexLoginWarningDismissal.reload();
     };
     window.addEventListener('storage', onStorage);
     cleanups.push(() => {
@@ -253,99 +265,123 @@ export function ProviderQuotaWarning(props: {
   });
 
   return (
-    <>
-      <CodexLoginWarning limit={props.limit} />
-      <Show when={warningCount() > 0}>
-        <div
-          class={['chat-quota-warning chat-provider-quota-warning', { error: activeIsCritical() }]}
-        >
-          <div class="chat-quota-warning-copy" role="status" aria-live="polite">
-            <div class="chat-quota-warning-row" title={activeTitle()}>
-              <Switch
-                fallback={
-                  <span>
-                    Reset expires in{' '}
-                    <span class="chat-quota-warning-reset">{activeCountdown()}</span>
+    <Show when={warningCount() > 0}>
+      <div
+        class={[
+          'chat-quota-warning chat-provider-quota-warning',
+          { error: activeIsCritical(), 'chat-codex-login-warning': activeIsCodex() },
+        ]}
+      >
+        <div class="chat-quota-warning-copy" role="status" aria-live="polite">
+          <div class="chat-quota-warning-row" title={activeTitle()}>
+            <Switch
+              fallback={
+                <span>
+                  Reset expires in <span class="chat-quota-warning-reset">{activeCountdown()}</span>
+                </span>
+              }
+            >
+              <Match when={activeIsCache()}>
+                <span>Prompt cache likely expired</span>
+                <span class="chat-quota-warning-reset">
+                  {' '}
+                  {'· '}
+                  <span class="chat-quota-warning-usage-full">
+                    next message re-sends {formatTokenCount(contextTokens())} tokens uncached
                   </span>
-                }
-              >
-                <Match when={activeIsCache()}>
-                  <span>Prompt cache likely expired</span>
-                  <span class="chat-quota-warning-reset">
-                    {' '}
-                    · next message re-sends{' '}
-                    {formatTokenCount(props.promptCache?.contextTokens ?? 0)} tokens uncached
+                  <span class="chat-quota-warning-usage-short">
+                    re-sends {formatTokenCount(Math.round(contextTokens() / 1_000) * 1_000)}
                   </span>
-                </Match>
-                <Match when={activeIsMigration()}>
-                  <span>Update to OpenCode v2</span>
-                  <span class="chat-quota-warning-reset"> · you are using v1</span>
-                </Match>
-                <Match when={activeQuota()}>
-                  <span>{activeQuotaLabel()}</span>
-                  <Show when={activeCountdown()}>
-                    <span class="chat-quota-warning-reset"> · resets in {activeCountdown()}</span>
-                  </Show>
-                </Match>
-              </Switch>
-            </div>
-          </div>
-          <div class="chat-quota-warning-actions">
-            <Show when={activeIsMigration()}>
-              <button
-                type="button"
-                class="chat-quota-warning-usage"
-                aria-label="Migration guide"
-                title="Open the OpenCode v1 to v2 migration guide"
-                onClick={() =>
-                  postMessage({
-                    type: 'vscode/open-external',
-                    payload: { url: OPENCODE_V1_MIGRATION_DOCS_URL },
-                  })
-                }
-              >
-                <span class="chat-quota-warning-usage-full">Migration guide</span>
-                <span class="chat-quota-warning-usage-short">Guide</span>
-              </button>
-            </Show>
-            <Show when={showResets()}>
-              <div ref={(el) => (resetPopupAnchor = el)} class="chat-quota-warning-resets">
+                </span>
+              </Match>
+              <Match when={activeIsCodex()}>
                 <button
-                  ref={(el) => (resetPopupButton = el)}
                   type="button"
                   class="chat-quota-warning-usage"
-                  aria-expanded={ariaBoolean(showResetPopup())}
-                  aria-label={resetLabel()}
-                  title={resetLabel()}
-                  onClick={() => setShowResetPopup((visible) => !visible)}
+                  title="Switch your OpenAI sign-in method through Codex browser authorization"
+                  onClick={() => requestProviderConnection('openai', 'chatgpt-browser')}
                 >
-                  {availableResets()}
-                  <span class="chat-quota-warning-usage-full">{` ${resetNoun()} available`}</span>
-                  <span class="chat-quota-warning-usage-short">{' res.'}</span>
+                  Sign in via Codex to see <span class="chat-codex-login-usage">usage </span>
+                  limits
                 </button>
-                <Show when={showResetPopup()}>
-                  <ProviderLimitPopup
-                    limit={props.limit}
-                    providerName={props.providerName}
-                    resetsOnly
-                    onClose={() => setShowResetPopup(false)}
-                  />
+              </Match>
+              <Match when={activeIsMigration()}>
+                <span>Update to OpenCode v2</span>
+                <span class="chat-quota-warning-reset">
+                  {' · '}
+                  <span class="chat-quota-warning-usage-full">you are using v1</span>
+                  <span class="chat-quota-warning-usage-short">now on v1</span>
+                </span>
+              </Match>
+              <Match when={activeQuota()}>
+                <span>{activeQuotaLabel()}</span>
+                <Show when={activeCountdown()}>
+                  <span class="chat-quota-warning-reset"> · resets in {activeCountdown()}</span>
                 </Show>
-              </div>
-            </Show>
+              </Match>
+            </Switch>
+          </div>
+        </div>
+        <div class="chat-quota-warning-actions">
+          <Show when={activeIsMigration()}>
             <button
               type="button"
-              class="chat-quota-warning-close"
-              aria-label={
-                activeIsCache()
-                  ? 'Dismiss prompt cache warning'
+              class="chat-quota-warning-usage"
+              aria-label="Migration guide"
+              title="Open the OpenCode v1 to v2 migration guide"
+              onClick={() =>
+                postMessage({
+                  type: 'vscode/open-external',
+                  payload: { url: OPENCODE_V1_MIGRATION_DOCS_URL },
+                })
+              }
+            >
+              <span class="chat-quota-warning-usage-full">Migration guide</span>
+              <span class="chat-quota-warning-usage-short">Guide</span>
+            </button>
+          </Show>
+          <Show when={showResets()}>
+            <div ref={(el) => (resetPopupAnchor = el)} class="chat-quota-warning-resets">
+              <button
+                ref={(el) => (resetPopupButton = el)}
+                type="button"
+                class="chat-quota-warning-usage"
+                aria-expanded={ariaBoolean(showResetPopup())}
+                aria-label={resetLabel()}
+                title={resetLabel()}
+                onClick={() => setShowResetPopup((visible) => !visible)}
+              >
+                {availableResets()}
+                <span class="chat-quota-warning-usage-full">{` ${resetNoun()} available`}</span>
+                <span class="chat-quota-warning-usage-short">{' res.'}</span>
+              </button>
+              <Show when={showResetPopup()}>
+                <ProviderLimitPopup
+                  limit={props.limit}
+                  providerName={props.providerName}
+                  resetsOnly
+                  onClose={() => setShowResetPopup(false)}
+                />
+              </Show>
+            </div>
+          </Show>
+          <button
+            type="button"
+            class="chat-quota-warning-close"
+            aria-label={
+              activeIsCache()
+                ? 'Dismiss prompt cache warning'
+                : activeIsCodex()
+                  ? 'Dismiss Codex sign-in notice'
                   : activeIsMigration()
                     ? 'Dismiss OpenCode v2 recommendation'
                     : `Dismiss ${props.providerName} quota warning`
-              }
-              title={
-                activeIsCache()
-                  ? 'Dismiss until the cache is used again'
+            }
+            title={
+              activeIsCache()
+                ? 'Dismiss until the cache is used again'
+                : activeIsCodex()
+                  ? 'Dismiss until you reauthenticate or change accounts'
                   : activeIsMigration()
                     ? 'Dismiss until the next major or minor Varro release'
                     : props.forceShow
@@ -355,29 +391,29 @@ export function ProviderQuotaWarning(props: {
                         : isCritical()
                           ? 'Dismiss until quota resets (1 hour if unknown)'
                           : 'Dismiss until quota becomes critical or resets (1 hour if reset unknown)'
+            }
+            onClick={() => {
+              if (activeIsCache()) promptCache.dismiss();
+              else if (activeIsCodex()) codexLogin.dismiss();
+              else if (activeIsMigration()) v1MigrationDismissal.dismiss(varroVersion());
+              else if (props.forceShow) setDebugDismissed(true);
+              else {
+                const providerID = props.limit!.providerID;
+                const windows = visibleWindows();
+                const expirations = expiringResets().map(([expiresAt]) => expiresAt);
+                const dismissedAt = Date.now();
+                (() => {
+                  quotaWarningDismissals.dismiss(providerID, windows, dismissedAt);
+                  resetWarningDismissals.dismiss(providerID, expirations, dismissedAt);
+                })();
               }
-              onClick={() => {
-                if (activeIsCache()) promptCache.dismiss();
-                else if (activeIsMigration()) v1MigrationDismissal.dismiss(varroVersion());
-                else if (props.forceShow) setDebugDismissed(true);
-                else {
-                  const providerID = props.limit!.providerID;
-                  const windows = visibleWindows();
-                  const expirations = expiringResets().map(([expiresAt]) => expiresAt);
-                  const dismissedAt = Date.now();
-                  (() => {
-                    quotaWarningDismissals.dismiss(providerID, windows, dismissedAt);
-                    resetWarningDismissals.dismiss(providerID, expirations, dismissedAt);
-                  })();
-                }
-              }}
-            >
-              <UiIcon source={xmarkIcon} width="12" height="12" />
-            </button>
-          </div>
+            }}
+          >
+            <UiIcon source={xmarkIcon} width="12" height="12" />
+          </button>
         </div>
-      </Show>
-    </>
+      </div>
+    </Show>
   );
 }
 

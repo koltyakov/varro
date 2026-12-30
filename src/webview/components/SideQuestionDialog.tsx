@@ -83,7 +83,7 @@ export function SideQuestionDialog(props: {
     event.stopPropagation();
     if (!clipboard?.getData('text/plain')) event.preventDefault();
     showSessionActionFeedback(
-      'Side questions support text only',
+      'Text-only side questions',
       'warning',
       inputRef?.closest<HTMLElement>('.chat-input-container') ?? undefined
     );

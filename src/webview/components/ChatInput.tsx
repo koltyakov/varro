@@ -850,6 +850,9 @@ export function ChatInput(
     pendingProblems,
     setCompletionIndex,
     setComposerValue,
+    get richEditorRef() {
+      return richEditorRef;
+    },
   });
   const { sideQuestionSendUnavailableReason, askSideQuestionFromDraft, runSlashCommand } = commands;
 
@@ -2194,6 +2197,8 @@ export function ChatInput(
       class={`interactive-input-part ${composerEditingMessage() ? ' editing-message' : ''}${editReconciliationPending() ? ' is-edit-reconciling' : ''} ${showModelPicker() ? 'model-picker-open' : ''} ${showMentionCompletionMenu() ? 'mention-completion-open' : ''}`}
       aria-busy={ariaBoolean(editReconciliationPending())}
     >
+      {/* An edited message can be scrolled up to the header. */}
+      <ComposerNotice atTop={!!composerEditingMessage()} />
       <Show when={!props.newSession}>
         <ChatTextAnnotation
           chatRoot={() => containerRef?.closest<HTMLElement>('.chat-main-column-shell') ?? null}
@@ -2262,9 +2267,6 @@ export function ChatInput(
       >
         {renderUsageLimit()}
       </Show>
-
-      {/* The quota warning below joins the composer, so it has to stay next to it. */}
-      <ComposerNotice focusComposer={() => richEditorRef?.focus({ preventScroll: true })} />
 
       <Show
         when={

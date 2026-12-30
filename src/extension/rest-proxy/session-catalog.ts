@@ -1217,6 +1217,7 @@ export class SessionCatalog {
           ...[...statusDirectories.entries()]
             .filter(([directoryIdentity]) => directoryIdentity !== rootIdentity)
             .map(async ([, directory]) => {
+              if (await this.isDirectoryMissing(directory)) return {};
               try {
                 return await (identity
                   ? this.requestWorkspaceStatusForDirectory(identity, directory, signal)
@@ -1226,6 +1227,7 @@ export class SessionCatalog {
                     }));
               } catch (error) {
                 if (error instanceof Error && isMissingWorkspaceDirectoryMessage(error.message)) {
+                  this.workspaceSessionStatusCoordinator.markDirectoryMissing(directory);
                   logger.warn(`Ignoring statuses from removed session directory: ${directory}`);
                   return {};
                 }
@@ -1394,6 +1396,10 @@ export class SessionCatalog {
     const missingDirectories = new Set<string>();
     const responses = await Promise.all(
       [...directories.entries()].map(async ([identity, directory]) => {
+        if (!requiredDirectories.has(identity) && (await this.isDirectoryMissing(directory))) {
+          missingDirectories.add(identity);
+          return [];
+        }
         try {
           return await this.scope.request('GET', path, undefined, { directory, signal });
         } catch (error) {
@@ -1403,6 +1409,7 @@ export class SessionCatalog {
             isMissingWorkspaceDirectoryMessage(error.message)
           ) {
             missingDirectories.add(identity);
+            this.workspaceSessionStatusCoordinator.markDirectoryMissing(directory);
             logger.warn(`Ignoring pending requests from removed session directory: ${directory}`);
             return [];
           }
@@ -1477,6 +1484,13 @@ export class SessionCatalog {
     if (generation !== this.sessionCatalogGeneration) {
       throw new Error('Session catalog changed while loading pending requests');
     }
+  }
+
+  private isDirectoryMissing(directory: string) {
+    return this.workspaceSessionStatusCoordinator.isDirectoryMissing(
+      directory,
+      !this.callbacks.server.isAttachOnly
+    );
   }
 
   private requestWorkspaceStatusForDirectory(

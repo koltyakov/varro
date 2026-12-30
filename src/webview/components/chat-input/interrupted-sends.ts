@@ -174,8 +174,6 @@ function returnToComposer(drafts: SendingDraft[]) {
   }
   const { held } = describeDraft(text, snapshotComposerAttachments());
   if (drafts.some(({ content }) => content.held && content.held !== held)) {
-    showComposerNotice(
-      'Your unsent prompt is back, but not all of its attachments. Add them again.'
-    );
+    showComposerNotice('Some attachments were not restored. Add them again.');
   }
 }

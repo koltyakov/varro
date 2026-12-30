@@ -223,10 +223,6 @@
   flex-shrink: 0;
 }
 
-.side-question-composer .session-action-feedback.is-input-anchored {
-  bottom: calc(100% - 8px);
-}
-
 /* Line the expanded side question up with the chat that it covers. */
 .side-question-overlay[data-placement='expanded']
   :is(.side-question-header, .side-question-body, .side-question-composer) {

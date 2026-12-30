@@ -1,4 +1,5 @@
 import { MAX_PASTED_TEXT_BYTES, pastedTextBytes } from './pasted-text';
+import { parseConnectionNotices } from './connection-notices';
 import { isExtensionContexts } from './extension-context';
 import {
   isDatabaseAttachment,
@@ -73,6 +74,7 @@ const KNOWN_TYPES = new Set<string>([
   'session-plan-state/update',
   'model-preferences/sync',
   'editor-tabs/state',
+  'connection-notices/update',
   'sibling-workspace-alerts/update',
   'schedules/summary',
   'quota-continuations/sync',
@@ -351,6 +353,11 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         type,
         payload: { requestId: payload.requestId, path: payload.path, error: payload.error },
       };
+    }
+
+    case 'connection-notices/update': {
+      const payload = parseConnectionNotices(record.payload);
+      return payload ? { type, payload } : null;
     }
 
     case 'sibling-workspace-alerts/update': {

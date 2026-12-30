@@ -2458,6 +2458,16 @@ describe('RestProxy session-catalog', () => {
     await proxy.handleRequest(makePayload(22475, 'GET', '/session/status'));
 
     expectApiResponse(callbacks, { id: 22475, data: { 'local-session': { type: 'busy' } } });
+
+    // Later polls keep the same answer without asking about the removed folder again.
+    await proxy.handleRequest(makePayload(22477, 'GET', '/session/status'));
+    expectApiResponse(callbacks, { id: 22477, data: { 'local-session': { type: 'busy' } } });
+    expect(
+      serverRequest.mock.calls.filter(
+        ([, path, , options]) =>
+          path === '/session/status' && options?.directory === '/worktrees/deleted'
+      )
+    ).toHaveLength(1);
   });
 
   it.each(['/permission', '/question'])(
@@ -2507,6 +2517,18 @@ describe('RestProxy session-catalog', () => {
         expect.anything(),
         new Set(['local-session'])
       );
+
+      // A skipped folder must still count as unavailable, or its pending requests would resolve.
+      await proxy.handleRequest(makePayload(22478, 'GET', endpoint));
+      expectApiResponse(callbacks, {
+        id: 22478,
+        data: { items: [request], unavailableSessionIDs: ['deleted-worktree-session'] },
+      });
+      expect(
+        serverRequest.mock.calls.filter(
+          ([, path, , options]) => path === endpoint && options?.directory === '/worktrees/deleted'
+        )
+      ).toHaveLength(1);
     }
   );
 

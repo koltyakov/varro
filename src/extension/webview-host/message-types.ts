@@ -34,6 +34,8 @@ export const WEBVIEW_MESSAGE_TYPES = {
   'chat/new-window': true,
   'window-chat-theme/set-reversed': true,
   'editor/route-changed': true,
+  'connection-notices/report': true,
+  'connection-notices/dismiss': true,
   'session/export': true,
   'usage/report': true,
   'usage/session-report': true,

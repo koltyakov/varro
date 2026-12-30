@@ -29,6 +29,7 @@ import {
 import { checkIcon, searchIcon, xmarkIcon } from '../lib/ui-icons';
 import { DialogCloseButton } from './DialogCloseButton';
 import { McpErrorHint } from './McpErrorHint';
+import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
 function statusLabel(status: McpStatus['status']) {
@@ -710,9 +711,7 @@ function McpAuthDialog(props: {
                     <div class="provider-connect-instructions">{props.server.status.error}</div>
                   </Show>
                   <Show when={authError()}>
-                    <div class="provider-connect-error" role="alert">
-                      {authError()}
-                    </div>
+                    <Notice tone="error" message={authError()!} />
                   </Show>
                   <div class="provider-connect-actions">
                     <button
@@ -830,9 +829,7 @@ function McpAuthDialog(props: {
                     </div>
                   </details>
                   <Show when={authError()}>
-                    <div class="provider-connect-error" role="alert">
-                      {authError()}
-                    </div>
+                    <Notice tone="error" message={authError()!} />
                   </Show>
                   <div class="provider-connect-actions provider-connect-status-row">
                     <span class="provider-connect-status" aria-live="polite">

@@ -1088,7 +1088,7 @@ describe('PermissionSettingsPanel', () => {
     clickButton(bar(), 'Save changes');
     await settle();
     expect(findSection('Current session rules').textContent).toContain(
-      'Every rule needs a permission name and pattern.'
+      'Every rule needs a permission name and pattern'
     );
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.saveSessionRules).not.toHaveBeenCalled();
@@ -1158,8 +1158,8 @@ describe('PermissionSettingsPanel', () => {
     expect(add('Project rules').disabled).toBe(true);
     expect(add('Current session rules').disabled).toBe(true);
 
-    clickButton(container.querySelector('.settings-notice'), 'Retry');
     clickButton(findSection('Current session rules'), 'Retry');
+    clickButton(container.querySelector('.notice.is-error'), 'Retry');
     await settle();
     expect(add('Project rules').disabled).toBe(false);
     expect(add('Current session rules').disabled).toBe(false);
@@ -1175,7 +1175,7 @@ describe('PermissionSettingsPanel', () => {
     mocks.loadGlobal.mockRejectedValueOnce(new Error(CONFIG_FILES_UNAVAILABLE_MESSAGE));
     await mountPanel();
 
-    const notice = container.querySelector('.settings-notice')!;
+    const notice = container.querySelector('.notice.is-info')!;
     expect(notice.textContent).toContain('Project and global rules are managed on the server');
     expect(notice.querySelector('button')).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -1190,7 +1190,7 @@ describe('PermissionSettingsPanel', () => {
       storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://127.0.0.1:4097' })
     );
     await settle();
-    expect(container.querySelector('.settings-notice')).toBeNull();
+    expect(container.querySelector('.notice.is-info')).toBeNull();
     expect(titles()).toEqual(expect.arrayContaining(['Project rules', 'Global config rules']));
   });
 

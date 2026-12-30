@@ -506,7 +506,7 @@ test('shows the duplicate-image warning above the input without moving it', asyn
   if (!initialBounds) throw new Error('Expected input bounds');
 
   await pasteImage();
-  const warning = page.locator('.composer-notice');
+  const warning = page.locator('.composer-notice').getByRole('status');
   await expect(warning).toHaveText('This image is already attached');
   await expect(images).toHaveCount(1);
   await expect
@@ -516,12 +516,13 @@ test('shows the duplicate-image warning above the input without moving it', asyn
       if (!inputBounds || !warningBounds) throw new Error('Expected input and warning bounds');
       return {
         gap: Math.round(inputBounds.y - warningBounds.y - warningBounds.height),
-        left: Math.round(warningBounds.x - inputBounds.x),
-        width: Math.round(warningBounds.width - inputBounds.width),
+        offCenter: Math.round(
+          warningBounds.x + warningBounds.width / 2 - inputBounds.x - inputBounds.width / 2
+        ),
         inputShift: Math.round(inputBounds.y - initialBounds.y),
       };
     })
-    .toEqual({ gap: 10, left: 0, width: 0, inputShift: 0 });
+    .toEqual({ gap: 8, offCenter: 0, inputShift: 0 });
 });
 
 test('keeps a line-start pasted image from creating a trailing line', async ({ page }) => {

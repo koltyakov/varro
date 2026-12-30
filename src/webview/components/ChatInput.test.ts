@@ -120,7 +120,8 @@ import { pastedTextDataUrl } from '../../shared/pasted-text';
 import { resetSessionStatusSnapshotTracking, sessionStore } from '../lib/stores/session-store';
 import { suppressExpectedHugeFanIn } from '../../test/expected-solid-diagnostics';
 
-const composerNotice = () => container?.querySelector('.composer-notice-text')?.textContent;
+const composerNotice = () =>
+  container?.querySelector('.composer-notice .session-action-feedback-message')?.textContent;
 
 describe('composer dictation integration', () => {
   it.each(['switch chats', 'edit', 'clear'] as const)(
@@ -5789,7 +5790,7 @@ describe('ChatInput', () => {
     pressKey(editor, { key: 'Enter' });
     await settle();
     expect(composerNotice()).toBe('Open a conversation first');
-    clickSelectorAndFlush('.composer-notice-dismiss');
+    clickSelectorAndFlush('.composer-notice .session-action-feedback');
     expect(composerNotice()).toBeUndefined();
     clickSelectorAndFlush('[aria-label="Send (Enter)"]');
     await settle();
@@ -5878,7 +5879,9 @@ describe('ChatInput', () => {
     pressComposerEnter();
     await settle();
     expect(composerNotice()).toBe('Messages are still loading');
-    expect(container!.querySelector('.composer-notice + .chat-input-shell')).not.toBeNull();
+    expect(
+      container!.querySelector('.interactive-input-part > .composer-notice:first-child')
+    ).not.toBeNull();
     if (change === 'switching chats') setStateAndFlush('activeSessionId', 'second');
     else pressKey(composerEditor(), { key: change === 'typing' ? 'a' : 'ArrowLeft' });
     flushSolid();

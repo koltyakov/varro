@@ -8,6 +8,7 @@ import { modalFocus } from '../lib/modal-focus';
 import { openProviderLogout } from '../lib/provider-setup';
 import { arrowLeftIcon } from '../lib/ui-icons';
 import { DialogCloseButton } from './DialogCloseButton';
+import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
 export function ProviderDisconnectionDialog(props: {
@@ -193,9 +194,9 @@ export function ProviderDisconnectionDialog(props: {
                     </div>
                   </Show>
                   <Show when={props.providerLoadError}>
-                    <div class="provider-connect-error" role="alert">
-                      Could not load connected providers. {props.providerLoadError}
-                    </div>
+                    <Notice tone="error" title="Could not load connected providers">
+                      <p>{props.providerLoadError}</p>
+                    </Notice>
                   </Show>
                 </div>
               }
@@ -243,7 +244,7 @@ export function ProviderDisconnectionDialog(props: {
                       selectedProviderConfigPaths().length > 0
                     }
                   >
-                    <div class="provider-disconnect-config-notice">
+                    <Notice tone="info">
                       <span>
                         This provider is configured in OpenCode config. Disconnecting its saved
                         credential may not remove it until you update the config.
@@ -264,22 +265,20 @@ export function ProviderDisconnectionDialog(props: {
                           </button>
                         )}
                       </For>
-                    </div>
+                    </Notice>
                   </Show>
                   <Show when={provider().source === 'env'}>
-                    <div class="provider-disconnect-config-notice">
+                    <Notice tone="info">
                       This provider is supplied by environment credentials
                       <Show when={provider().env.length > 0}>
                         {` (${provider().env.join(', ')})`}
                       </Show>
                       . Disconnecting a saved credential will not remove it while those credentials
                       remain available to OpenCode.
-                    </div>
+                    </Notice>
                   </Show>
                   <Show when={errorMessage()}>
-                    <div class="provider-connect-error" role="alert">
-                      {errorMessage()}
-                    </div>
+                    <Notice tone="error" message={errorMessage()!} />
                   </Show>
                   <div class="provider-connect-actions">
                     <button

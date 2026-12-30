@@ -71,16 +71,10 @@ import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { ProviderDisconnectionDialog } from './ProviderDisconnectionDialog';
 import { Tooltip } from './Tooltip';
 import { isString } from '../lib/runtime-values';
-import {
-  calendarIcon,
-  menuIcon,
-  navArrowRightIcon,
-  pinIcon,
-  warningCircleIcon,
-  xmarkIcon,
-} from '../lib/ui-icons';
+import { calendarIcon, menuIcon, navArrowRightIcon, pinIcon, xmarkIcon } from '../lib/ui-icons';
 import { NavArrowLeftControlIcon } from './ControlIcons';
 import { DialogCloseButton } from './DialogCloseButton';
+import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
 type ModelProvider = (typeof state.providers)[number];
@@ -862,20 +856,21 @@ export function ModelsPanel() {
       </div>
 
       <Show when={state.providerRefreshPending}>
-        <div class="models-provider-refresh-notice" role="status">
-          <UiIcon source={warningCircleIcon} width={14} height={14} aria-hidden="true" />
+        <Notice
+          tone="warning"
+          class="models-provider-refresh-notice"
+          title={
+            runningAgentCount() > 0
+              ? 'Provider synchronization queued'
+              : 'Synchronizing providers with OpenCode'
+          }
+        >
           <Show
             when={runningAgentCount() > 0}
-            fallback={
-              <span>
-                <strong>Synchronizing providers with OpenCode.</strong> The provider list will
-                update automatically.
-              </span>
-            }
+            fallback={<span>The provider list will update automatically.</span>}
           >
             <span>
-              <strong>Provider synchronization queued.</strong> Updates will appear automatically
-              when {runningAgentCount()} running{' '}
+              Updates will appear automatically when {runningAgentCount()} running{' '}
               {runningAgentCount() === 1 ? 'agent finishes' : 'agents finish'}.
               <Show when={previousRouting()}>
                 {' '}
@@ -883,7 +878,7 @@ export function ModelsPanel() {
               </Show>
             </span>
           </Show>
-        </div>
+        </Notice>
       </Show>
 
       <Show when={state.workspaceStatuses.length > 0}>
@@ -1642,9 +1637,13 @@ function ModelCatalogDialog(props: { provider: ModelProvider; onClose: () => voi
             >
               <Show when={loadError()}>
                 {(message) => (
-                  <div class="provider-connect-error models-model-catalog-error" role="alert">
-                    Could not refresh the catalog: {message()}. Showing cached models.
-                  </div>
+                  <Notice
+                    tone="error"
+                    class="models-model-catalog-error"
+                    title="Could not refresh the catalog"
+                  >
+                    <p>{message()}. Showing cached models.</p>
+                  </Notice>
                 )}
               </Show>
               <Show

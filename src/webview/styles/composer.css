@@ -906,8 +906,7 @@
   margin-right: 2px;
 }
 
-.toolbar-limit-chip-stale,
-.provider-limit-popup-warning-icon {
+.toolbar-limit-chip-stale {
   color: var(--color-vscode-warning);
   transform: translateY(-0.5px);
 }
@@ -1188,24 +1187,7 @@
 }
 
 .provider-limit-popup-warning {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
   margin: 16px 0 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-card);
-  background: color-mix(
-    in srgb,
-    var(--color-vscode-warning) 9%,
-    var(--color-vscode-surface-raised)
-  );
-  color: var(--color-vscode-fg);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.provider-limit-popup-warning-icon {
-  margin-top: calc((1lh - 16px) / 2);
 }
 
 .provider-limit-popup-retry {
@@ -2214,7 +2196,9 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  /* Wide enough for "Cancel", so both buttons match. */
+  min-width: 64px;
   height: 24px;
   padding: 0 9px;
   border: 1px solid transparent;
@@ -2410,52 +2394,26 @@
   visibility: hidden;
 }
 
-/* Says why something in the composer did not work. Looks like the panels above it. */
-.composer-notice {
-  margin: 0 0 4px;
-  border: 1px solid var(--color-vscode-border-soft);
-  border-radius: var(--radius-card);
-  background: var(--color-vscode-surface-soft);
+/* Floats above every row over the composer, so nothing moves when it comes and goes. */
+.interactive-session .interactive-input-part > .composer-notice {
+  position: absolute;
+  z-index: var(--z-menu-raised);
+  inset: auto 0 100%;
+  height: 0;
+  pointer-events: none;
 }
 
-.composer-notice-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 3px 5px 3px 8px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-vscode-fg);
+.composer-notice > .session-action-feedback {
+  pointer-events: auto;
+  cursor: default;
 }
 
-.composer-notice-icon {
-  flex-shrink: 0;
-  /* Centers the icon on the first line, which is as tall as the button. */
-  margin: 5px 6px 0 0;
-  color: var(--color-vscode-warning);
-}
-
-.composer-notice-text {
-  flex: 1;
-  min-width: 0;
-  /* Errors from other apps can be long. */
-  max-height: 136px;
-  overflow-y: auto;
-  padding: 4px 6px 4px 0;
-  overflow-wrap: anywhere;
-  text-wrap: pretty;
-  cursor: text;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.composer-notice-title {
-  font-weight: 600;
-}
-
-.composer-notice-detail {
-  display: block;
-  color: color-mix(in srgb, var(--color-vscode-fg) 74%, transparent);
+.interactive-input-part > .composer-notice > .session-action-feedback {
+  position: absolute;
+  top: auto;
+  /* With the composer's own top padding this is 8px, the same as below the header. */
+  bottom: 0;
+  max-width: min(320px, calc(100% - 16px));
 }
 
 /* Grouping of the blocks above the composer. One or two blocks render as they would ungrouped. */
@@ -3346,6 +3304,12 @@
 .chat-provider-quota-warning {
   container: provider-quota-warning / inline-size;
   flex-wrap: nowrap;
+  /* The close button has its own padding, so the text can run up to it. */
+  column-gap: 0;
+}
+
+.chat-quota-warning-actions:has(.chat-quota-warning-usage) {
+  padding-left: 8px;
 }
 
 .chat-provider-quota-warning .chat-quota-warning-copy {
@@ -3395,6 +3359,23 @@
   color: var(--color-vscode-fg-soft);
 }
 
+/* Each part ends with an ellipsis in its own colour, and the detail gives way first. */
+.chat-quota-warning-row {
+  display: flex;
+}
+
+.chat-quota-warning-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-quota-warning-row > .chat-quota-warning-reset {
+  flex-shrink: 9999;
+  /* Keeps the space before the dot. */
+  white-space: pre;
+}
+
 .chat-quota-warning-actions {
   display: flex;
   align-items: center;
@@ -3421,7 +3402,17 @@
   text-decoration: none;
 }
 
+@container provider-quota-warning (width < 218px) {
+  .chat-codex-login-usage {
+    display: none;
+  }
+}
+
 .chat-codex-login-warning .chat-quota-warning-usage {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: color-mix(in srgb, var(--quota-warning-color) 70%, var(--color-vscode-fg));
   text-align: left;
 }
@@ -3508,39 +3499,362 @@
 }
 
 .chat-transport-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
   width: max(
     0px,
     calc(min(100%, var(--chat-content-max-width)) - (var(--chat-horizontal-padding) * 2))
   );
   margin: 8px auto 0;
-  padding: var(--space-4) var(--space-5);
   border-radius: var(--radius-card);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-warning) 22%, var(--color-vscode-border));
-  background: color-mix(
-    in srgb,
-    var(--color-vscode-warning) 8%,
-    var(--color-vscode-surface-softer)
-  );
+  line-height: 16px;
+}
+
+/* Takes no height, so notices float over the content below instead of moving it. */
+.chat-transport-overlay {
+  position: relative;
+  z-index: calc(var(--z-menu) - 1);
+  flex: none;
+  height: 0;
+  /* Loading and startup screens show a notice outside the chat, which defines this. */
+  --chat-horizontal-padding: 14px;
+}
+
+/* Views without notices of their own keep messages clear of the 36px header. */
+.chat-transport-overlay.is-fixed {
+  position: fixed;
+  z-index: calc(var(--z-menu-raised) + 1);
+  top: 36px;
+  right: 0;
+  left: 0;
+}
+
+/* The reconnecting toast already says why this view is unavailable. */
+[inert] > * .chat-transport-overlay {
+  display: none;
+}
+
+.chat-transport-overlay-stack {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  container-type: inline-size;
+  pointer-events: none;
+}
+
+/* Clears the search row, whose end holds the history mode's own Retry button. */
+body:has(.session-history-scope-retry) .chat-transport-overlay-stack:has(.is-error) {
+  top: 40px;
+}
+
+/* With several folders open, the folder selector moves the search row down. */
+body:has(.session-list-workspace-selector ~ .session-list-search .session-history-scope-retry)
+  .chat-transport-overlay-stack:has(.is-error) {
+  top: 70px;
+}
+
+/* One card for every notice. Its background shows through the gaps as dividers. */
+.chat-transport-overlay-stack .chat-transport-card {
+  --notice-inset: 12px;
+  --notice-available: calc(100% - 2 * var(--notice-inset));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+  width: min(620px, var(--notice-available));
+  margin: 8px auto 0;
+  border: 1px solid var(--notice-rule);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--notice-rule);
+  box-shadow: var(--notice-lift);
+  color: var(--notice-ink);
+  font: 500 11px/16px var(--font-sans);
+  pointer-events: auto;
+  animation: var(--animate-fade-in);
+}
+
+.chat-transport-card:not(:has(.chat-transport-notice)) {
+  display: none;
+}
+
+.chat-transport-notice {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 0 7px;
+  align-items: start;
+  min-width: 0;
+  padding: 6px 5px 6px 8px;
+  background: var(--notice-face);
 }
 
 .chat-transport-copy {
+  display: contents;
+}
+
+.chat-transport-title {
+  grid-area: 1 / 2;
   min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+}
+
+.chat-transport-actions {
+  position: relative;
+  grid-area: 1 / 3;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  margin-block: -2px;
+}
+
+.chat-transport-hover-actions {
+  position: absolute;
+  right: 100%;
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.is-message.is-expanded,
+.is-message:is(:hover, :has(:focus-visible), .is-revealed) {
+  --notice-reveal: 22px;
+}
+
+.is-message.is-expanded .chat-transport-hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.is-message.is-expanded:not(:hover, :has(:focus-visible), .is-revealed)
+  .chat-transport-hover-actions
+  > :not(.chat-transport-toggle) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.is-message.is-expanded:has(.chat-transport-hover-actions > :nth-child(2)),
+.is-message:is(:hover, :has(:focus-visible), .is-revealed):has(
+    .chat-transport-hover-actions > :nth-child(2)
+  ) {
+  --notice-reveal: 44px;
+}
+
+.is-message:is(:hover, :has(:focus-visible), .is-revealed):has(
+    .chat-transport-hover-actions > :nth-child(3)
+  ) {
+  --notice-reveal: 66px;
+}
+
+.is-message:is(:hover, :has(:focus-visible), .is-revealed) .chat-transport-hover-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Without a mouse there is no hover, so the buttons stay visible. */
+@media (hover: none) {
+  .chat-transport-notice.is-message {
+    --notice-reveal: 66px;
+  }
+
+  .chat-transport-notice .chat-transport-hover-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.chat-transport-button,
+.chat-transport-copy-full {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--notice-secondary);
+  cursor: pointer;
+}
+
+.chat-transport-dismiss {
+  border: 1px solid color-mix(in srgb, var(--notice-tint) 18%, transparent);
+}
+
+.chat-transport-notice button:is(:hover, :focus-visible) {
+  background: var(--notice-wash);
+  color: var(--notice-ink);
+}
+
+.chat-transport-notice button:focus-visible {
+  outline-offset: -1px;
+}
+
+.chat-transport-notice .is-copied {
+  color: color-mix(in srgb, var(--notice-ok) 60%, var(--notice-ink));
+}
+
+.chat-transport-notice .is-failed {
+  color: color-mix(in srgb, var(--color-vscode-error) 36%, var(--notice-ink));
+}
+
+/* Only a solitary app message draws its own perimeter. */
+.chat-transport-card:has(.is-message):not(:has(.is-transport)) {
+  width: min(520px, var(--notice-available));
+  overflow: visible;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.chat-transport-card:not(:has(.is-transport)) .is-message {
+  padding: 7px 5px 7px 6px;
+  border: 1px solid var(--notice-rim);
+  border-radius: var(--radius-card);
+  box-shadow: var(--notice-lift);
+}
+
+.chat-transport-card:has(.is-message):not(:has(.is-transport, .is-expanded)) {
+  width: max-content;
+  max-width: min(420px, var(--notice-available));
+}
+
+.chat-transport-card:not(:has(.is-transport)) .is-message:not(.is-expanded) {
+  justify-self: end;
+  /* Extend left into the spare gutter, keeping the close button stationary. */
+  width: clamp(100%, 50% + 50cqi - var(--notice-inset), 100% + var(--notice-reveal, 0px));
+  padding: 7px 5px 7px 7px;
+  border-radius: 17px;
+}
+
+.is-message .chat-transport-title {
+  width: max(0px, 100% - var(--notice-reveal, 0px));
+}
+
+/* A sentence without a reason may wrap. The buttons fade in over it, so hovering cannot rewrap it. */
+.is-message:not(.is-expanded) .chat-transport-title:not(:has(.chat-transport-summary)) {
+  width: auto;
+}
+
+.is-message:not(.is-expanded):not(:has(.chat-transport-summary)) .chat-transport-hover-actions {
+  padding-left: 14px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, var(--notice-tint) 11%, var(--notice-paper)) 12px
+  );
+}
+
+.is-message:not(.is-expanded) .chat-transport-title:has(.chat-transport-summary) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-transport-summary {
+  color: var(--notice-secondary);
+  font-weight: 400;
+  margin-left: 8px;
+}
+
+/* Do not orphan a colon or cut into the title to preview a few letters. */
+@container (max-width: 480px) {
+  .chat-transport-card:has(.chat-transport-summary):not(:has(.is-transport)) {
+    min-width: min(276px, var(--notice-available));
+  }
+
+  .chat-transport-summary {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@container (max-width: 289px) {
+  .chat-transport-overlay-stack .chat-transport-card {
+    --notice-inset: 8px;
+  }
+
+  .chat-transport-notice {
+    column-gap: 4px;
+  }
+
+  .chat-transport-title {
+    letter-spacing: normal;
+  }
+}
+
+.chat-transport-detail,
+.is-message .chat-transport-title {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.is-expanded .chat-transport-detail {
+  grid-area: 2 / 1 / auto / -1;
+  max-height: 9lh;
+  max-height: clamp(3lh, round(down, 30vh, 1lh), 9lh);
+  margin: 5px 3px 0 2px;
+  padding-right: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 400 12px/17px var(--font-sans);
+}
+
+.chat-transport-card:not(:has(.is-transport)) .is-expanded .chat-transport-detail {
+  max-height: clamp(3lh, round(down, 38vh, 1lh), 9lh);
+}
+
+.chat-transport-copy-full {
+  grid-area: 3 / 1 / auto / -1;
+  justify-self: start;
+  gap: 5px;
+  width: auto;
+  margin: 3px 0 -2px 2px;
+  padding: 0 6px 0 4px;
+  border-radius: var(--radius-control);
+  font: 500 11px/16px var(--font-sans);
+}
+
+.is-transport .chat-transport-message {
+  grid-area: 2 / 1 / auto / -1;
+  margin: 3px 3px 1px 0;
+  color: var(--notice-secondary);
+  font: 400 12px/17px var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.chat-transport-elapsed {
+  margin-right: 6px;
+  color: var(--notice-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+@container (min-width: 560px) {
+  .is-transport .chat-transport-copy {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    align-items: baseline;
+  }
+
+  .is-transport .chat-transport-message {
+    margin: 0;
+  }
 }
 
 .chat-provider-setup-banner {
+  display: flex;
   align-items: center;
-  border-color: color-mix(in srgb, var(--color-vscode-accent) 24%, var(--color-vscode-border));
-  background: color-mix(in srgb, var(--color-vscode-accent) 7%, var(--color-vscode-surface-softer));
-}
-
-.chat-provider-setup-banner .chat-transport-copy {
-  flex: 1;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--notice-border);
+  background: var(--notice-surface);
 }
 
 .chat-provider-setup-action {
@@ -3632,15 +3946,22 @@
   opacity: 0.6;
 }
 
-.chat-transport-title {
-  font-size: 11.5px;
+.chat-provider-setup-banner .chat-transport-copy {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 1px 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.chat-provider-setup-banner .chat-transport-title {
   font-weight: 600;
   color: var(--color-vscode-fg);
 }
 
-.chat-transport-message {
-  font-size: 11px;
-  color: var(--color-vscode-fg-soft);
+.chat-provider-setup-banner .chat-transport-message {
+  color: var(--notice-detail);
   overflow-wrap: anywhere;
 }
 
@@ -3773,9 +4094,8 @@
 }
 
 .chat-retry-notice.usage-limit {
-  color: var(--color-vscode-error);
-  background: color-mix(in srgb, var(--color-vscode-error) 10%, transparent);
-  border-color: color-mix(in srgb, var(--color-vscode-error) 20%, transparent);
+  border-color: var(--notice-error-border);
+  background: var(--notice-error-surface);
 }
 
 @media (max-width: 640px) {

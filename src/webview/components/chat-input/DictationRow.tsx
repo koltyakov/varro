@@ -1,5 +1,5 @@
 import { Show, createSignal, onCleanup } from 'solid-js';
-import { attachmentIcon, checkIcon } from '../../lib/ui-icons';
+import { attachmentIcon } from '../../lib/ui-icons';
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import type { DictationControls } from './DictationButton';
@@ -52,7 +52,6 @@ export function DictationRow(props: { controls: DictationControls; attachmentCou
         disabled={props.controls.busy()}
         onClick={() => props.controls.finish()}
       >
-        <UiIcon source={checkIcon} width={13} height={13} />
         Done
       </button>
     </div>

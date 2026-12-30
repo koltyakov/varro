@@ -410,7 +410,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
     // Waits behind the running question.
     const draft = [question(), text].filter((part) => part.trim()).join('\n');
     if (text && isRunning && draft.length > MAX_SIDE_QUESTION_LENGTH) {
-      return `The side question already has an unsent draft, and both together exceed ${MAX_SIDE_QUESTION_LENGTH.toLocaleString('en-US')} characters. Send or shorten that draft first.`;
+      return `The side question draft would get too long. Both together exceed ${MAX_SIDE_QUESTION_LENGTH.toLocaleString('en-US')} characters. Send or shorten that draft first.`;
     }
     const reason = text && !isRunning ? limitError(text, next) : null;
     if (reason) return reason;
@@ -606,7 +606,7 @@ export function openSideQuestion(question = '', draft = inputText()): boolean {
       captured.largestContext
     );
     if (limitError) {
-      showComposerNotice(limitError);
+      showComposerNotice(`Side question is too large: ${limitError}`);
       return false;
     }
   } catch (cause) {

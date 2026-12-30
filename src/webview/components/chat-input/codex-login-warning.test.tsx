@@ -8,7 +8,7 @@ import {
   resetProviderConnectionState,
 } from '../../lib/provider-connection-state';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
-import { CodexLoginWarning } from './CodexLoginWarning';
+import { ProviderQuotaWarning } from './ProviderQuotaWarning';
 
 function tokenSharing(connectionID = 'connection-a'): ProviderLimitStatus {
   return {
@@ -19,6 +19,18 @@ function tokenSharing(connectionID = 'connection-a'): ProviderLimitStatus {
     note: 'Token sharing cannot read quotas',
     codexLoginRequired: { connectionID },
   };
+}
+
+function Warning(props: { limit: ProviderLimitStatus | null }) {
+  return (
+    <ProviderQuotaWarning
+      limit={props.limit}
+      modelID="gpt-6"
+      modelName="gpt-6"
+      providerName="OpenAI"
+      onRefresh={() => {}}
+    />
+  );
 }
 
 let container: HTMLDivElement;
@@ -48,7 +60,7 @@ afterEach(() => {
 function mount(initial: ProviderLimitStatus | null = tokenSharing()) {
   const [limit, setLimit] = createSignal(initial);
   const mountBanner = () => {
-    dispose = render(() => <CodexLoginWarning limit={limit()} />, container);
+    dispose = render(() => <Warning limit={limit()} />, container);
   };
   mountBanner();
   return {
@@ -71,7 +83,7 @@ function dismiss() {
   flushSolid();
 }
 
-describe('CodexLoginWarning', () => {
+describe('Codex sign-in notice', () => {
   it('shows the exact notice using the existing non-critical quota warning panel', () => {
     mount();
     flushSolid();
@@ -211,8 +223,8 @@ describe('CodexLoginWarning', () => {
     dispose = render(
       () => (
         <>
-          <CodexLoginWarning limit={tokenSharing('old-account')} />
-          <CodexLoginWarning limit={tokenSharing('current-account')} />
+          <Warning limit={tokenSharing('old-account')} />
+          <Warning limit={tokenSharing('current-account')} />
         </>
       ),
       container

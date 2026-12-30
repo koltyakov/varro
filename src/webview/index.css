@@ -23,6 +23,7 @@
 @import './styles/mcp-settings.css' layer(components);
 @import './styles/prompts.css' layer(components);
 @import './styles/ralph.css' layer(components);
+@import './styles/notices.css' layer(components);
 @import './styles/motion.css' layer(overrides);
 
 /* Keep this host override unlayered: older editors inject unlayered code defaults. */

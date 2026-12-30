@@ -561,8 +561,7 @@ describe('RalphDashboard', () => {
 
     renderDashboard();
 
-    expect(container?.querySelector('.ralph-dashboard-error-label')?.textContent).toBe('Error');
-    expect(container?.querySelector('.ralph-dashboard-error-message')?.textContent).toBe(
+    expect(container?.querySelector('.ralph-dashboard-error')?.textContent).toBe(
       'messages exhausted · retry in 28s · attempt #5'
     );
   });

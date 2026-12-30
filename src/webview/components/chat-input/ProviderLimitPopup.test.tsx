@@ -206,9 +206,7 @@ describe('ProviderLimitPopup', () => {
     expect(warning?.textContent).toContain(
       status === 'unsupported' ? 'Authentication failed' : 'invalid quota data'
     );
-    expect(
-      warning?.querySelector('.provider-limit-popup-warning-icon')?.getAttribute('aria-hidden')
-    ).toBe('true');
+    expect(warning?.querySelector('.notice-icon')?.getAttribute('aria-hidden')).toBe('true');
     const retry = warning?.querySelector('.provider-limit-popup-retry')?.textContent;
     expect(retry).toContain('Retry available at');
     expect(retry).toContain(
@@ -237,7 +235,8 @@ describe('ProviderLimitPopup', () => {
 
     const warnings = container.querySelectorAll('[role="status"]');
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.textContent).toBe('Quota data is stale. Refresh failed.');
+    expect(warnings[0]?.querySelector('strong')?.textContent).toBe('Quota data is stale');
+    expect(warnings[0]?.querySelector('p')?.textContent).toBe('Refresh failed.');
     expect(container.querySelector('.provider-limit-popup-retry')).toBeNull();
     expect(container.querySelector('.provider-limit-popup-empty')).toBeNull();
     expect(warnings[0]?.nextElementSibling?.classList).toContain('provider-limit-popup-provider');

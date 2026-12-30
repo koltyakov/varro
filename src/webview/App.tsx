@@ -15,9 +15,13 @@ import { ServerStatus } from './components/ServerStatus';
 import { SessionActionFeedback } from './components/chat/SessionActionFeedback';
 import { RestartBlocked } from './components/RestartBlocked';
 import { ralphRunner } from './components/ralph/ralph-runner';
+import { compactSlowRequests, NO_CONNECTION_REPORT } from '../shared/connection-notices';
+import { SlowRequestsNotice, TransportNoticeOverlay } from './components/chat/TransportNotice';
 import { cleanupBridge, postMessage } from './lib/bridge';
+import { createSlowApiRequests, reportConnection } from './lib/connection-report';
 import { logError } from './lib/log';
 import { asRecord, getString, isString } from './lib/runtime-values';
+import { readWebviewInstanceContext } from './lib/state-stored-values';
 import { ralphStore } from './lib/stores/ralph-store';
 import { routingStore } from './lib/stores/routing-store';
 import { observeSurfaceContrast } from './lib/theme';
@@ -154,22 +158,53 @@ export function App() {
   );
 }
 
-function WorkspaceLoading() {
+/** A chat tab waits here for its saved messages, before Chat can report slow requests itself. */
+function LoadingChatTabNotice() {
+  const requests = createSlowApiRequests();
+  const canShow = () => {
+    const { shownInSidebar, dismissed } = defaultAppState.state.connectionNotices;
+    return !shownInSidebar && !dismissed.includes('slow');
+  };
+  createEffect(
+    () => ({
+      canShow: true,
+      reconnecting: false,
+      slowRequests: compactSlowRequests(requests()),
+    }),
+    reportConnection
+  );
+  onCleanup(() => reportConnection(NO_CONNECTION_REPORT));
   return (
-    <div class="server-status-surface" role="status" aria-label="Loading workspace">
-      <div class="flex items-center gap-[8px]" aria-hidden="true">
-        <span class="loading-dot" />
-        <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
-        <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
-      </div>
-      <Show when={defaultAppState.startupWaitingForPlugins()}>
-        <p class="text-[12px] text-vscode-muted">Waiting for OpenCode plugins to activate</p>
-        <p class="max-w-[420px] px-4 text-center text-[12px] text-vscode-muted">
-          {defaultAppState.startupAddonWarning() ??
-            'OpenCode has not identified which addon is delaying activation. Check its server log for details.'}
-        </p>
+    <TransportNoticeOverlay inChatColumn={false}>
+      <Show when={canShow() && requests().length > 0}>
+        <SlowRequestsNotice requests={requests()} />
       </Show>
-    </div>
+    </TransportNoticeOverlay>
+  );
+}
+
+function WorkspaceLoading() {
+  const isChatTab = readWebviewInstanceContext()?.surface === 'editor';
+  return (
+    <>
+      <Show when={isChatTab}>
+        <LoadingChatTabNotice />
+      </Show>
+      <div class="server-status-surface" role="status" aria-label="Loading workspace">
+        <div class="flex items-center gap-[8px]" aria-hidden="true">
+          <span class="loading-dot" />
+          <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
+          <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
+        </div>
+        <Show when={defaultAppState.startupWaitingForPlugins()}>
+          <p class="text-[12px] text-vscode-muted">Waiting for OpenCode plugins to activate</p>
+          <p class="max-w-[420px] px-4 text-center text-[12px] text-vscode-muted">
+            {defaultAppState.startupAddonWarning() ??
+              'OpenCode has not identified which addon is delaying activation. Check its server log for details.'}
+          </p>
+        </Show>
+      </div>
+    </>
   );
 }
 

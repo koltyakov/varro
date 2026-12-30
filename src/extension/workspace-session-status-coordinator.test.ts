@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceSessionStatusCoordinator } from './workspace-session-status-coordinator';
 
@@ -24,6 +27,33 @@ describe('WorkspaceSessionStatusCoordinator', () => {
     await expect(first).rejects.toThrow('first view reloaded');
     await expect(second).resolves.toEqual({ session: { type: 'busy' } });
     expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('skips a removed directory until it exists again or the retry time passes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const root = await mkdtemp(join(tmpdir(), 'varro-missing-directory-'));
+    try {
+      const coordinator = new WorkspaceSessionStatusCoordinator();
+      const directory = join(root, 'worktree');
+      await expect(coordinator.isDirectoryMissing(directory, true)).resolves.toBe(false);
+
+      coordinator.markDirectoryMissing(directory);
+      await expect(coordinator.isDirectoryMissing(directory, true)).resolves.toBe(true);
+      await writeFile(directory, 'a file, not the worktree');
+      await expect(coordinator.isDirectoryMissing(directory, true)).resolves.toBe(true);
+      await rm(directory);
+      await mkdir(directory);
+      // A server on another disk can miss a folder that exists here.
+      await expect(coordinator.isDirectoryMissing(directory, false)).resolves.toBe(true);
+      await expect(coordinator.isDirectoryMissing(directory, true)).resolves.toBe(false);
+
+      coordinator.markDirectoryMissing(directory);
+      vi.setSystemTime(Date.now() + 60_000);
+      await expect(coordinator.isDirectoryMissing(directory, false)).resolves.toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('sends another status read when the shared one is slow', async () => {

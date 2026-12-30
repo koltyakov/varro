@@ -328,34 +328,29 @@ for (const theme of ['dark', 'light'] as const) {
       const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
       const frame = page.locator('.chat-input-container').first();
       const mic = page.locator('.toolbar-dictation-button');
-      const notice = page.locator('.composer-notice');
+      const notice = page.locator('.composer-notice').getByRole('status');
       await composer.fill('Existing draft');
       const idle = await frame.boundingBox();
 
       await mic.click();
-      await expect(notice.getByRole('status')).toHaveText(
+      await expect(notice).toHaveText(
         "Varro can't record from this microphone. Choose another one in Hex."
       );
-      await expect(page.locator('.session-action-feedback')).toHaveCount(0);
+      await expect(page.locator('.session-action-feedback')).toHaveCount(1);
       expect(await frame.boundingBox()).toEqual(idle);
-      const layout = await notice.evaluate((element) => {
-        const text = element.querySelector('.composer-notice-text')!;
-        const row = element.querySelector('.composer-notice-row')!;
-        return {
-          clipped: text.scrollHeight > text.clientHeight || text.scrollWidth > text.clientWidth,
-          overflows: row.scrollWidth > row.clientWidth,
-          detailBelowTitle:
-            element.querySelector('.composer-notice-detail')!.getBoundingClientRect().top >=
-            element.querySelector('.composer-notice-title')!.getBoundingClientRect().bottom - 1,
-        };
-      });
-      expect(layout.clipped).toBe(false);
-      expect(layout.overflows).toBe(false);
-      expect(layout.detailBelowTitle).toBe(true);
+      const layout = await notice.evaluate((element) => ({
+        lines: Math.round(
+          element.querySelector('.session-action-feedback-message')!.clientHeight / 16
+        ),
+        bottom: element.getBoundingClientRect().bottom,
+        title: element.getAttribute('title'),
+      }));
+      expect(layout.lines).toBe(1);
+      expect(layout.bottom).toBeLessThan(idle!.y);
+      expect(layout.title).toContain('Choose another one in Hex.');
       await page.screenshot({ path: testInfo.outputPath('notice.png') });
 
-      await expect(notice.getByRole('button')).toHaveCount(1);
-      await notice.getByRole('button', { name: 'Dismiss message' }).click();
+      await notice.click();
       await expect(notice).toHaveCount(0);
       await expect(composer).toBeFocused();
       await mic.click();

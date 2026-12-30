@@ -226,9 +226,9 @@
   align-items: center;
   padding: 5px 6px 5px 10px;
   font-size: 12px;
-  background: var(--color-vscode-widget-bg);
-  border: 1px solid var(--color-vscode-border-strong);
-  border-radius: var(--radius-control);
+  background: var(--notice-surface);
+  border: 1px solid var(--notice-border);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-popover);
 }
 
@@ -521,13 +521,7 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 }
 
 .session-load-error {
-  gap: 10px;
-  color: var(--color-vscode-error);
-}
-
-.session-load-error-retry:disabled {
-  cursor: default;
-  opacity: 0.6;
+  margin: 4px 12px;
 }
 
 /* The last row can disappear while Undo is still available. */
@@ -655,24 +649,7 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 }
 
 .session-list-continuation-error {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 12px;
-  gap: 8px;
-  color: var(--color-vscode-error);
-  font-size: 11px;
-}
-
-.session-list-continuation-error button {
-  padding: 2px 6px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  margin: 4px 12px;
 }
 
 .session-list-section-toggle {
@@ -1296,31 +1273,26 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
   display: none;
 }
 
-/* Toast for one-shot feedback and app errors. Sits just clear of the 36px chat
-   header so it never straddles the title row. Fully opaque: every surface
-   mixes toward `--color-vscode-widget-bg`, so nothing underneath shows through. */
+/* One pill for every short toast, at the top or above the composer. At the top it sits just clear
+   of the 36px chat header. Errors and warnings with details use the notice card instead. */
 .session-action-feedback {
   position: fixed;
   z-index: calc(var(--z-menu-raised) + 1);
   left: 50%;
   top: 44px;
   display: flex;
-  max-width: min(280px, calc(100vw - 24px));
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
   align-items: center;
   gap: 7px;
   padding: 5px 13px 5px 6px;
   transform: translateX(-50%);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-fg) 15%, var(--color-vscode-widget-bg));
-  border-radius: var(--radius-pill);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--color-vscode-fg) 8%, var(--color-vscode-widget-bg)),
-    color-mix(in srgb, var(--color-vscode-fg) 4%, var(--color-vscode-widget-bg))
-  );
-  box-shadow: var(--shadow-popover);
-  color: var(--color-vscode-fg);
-  font-size: 11px;
-  font-weight: 500;
+  border: 1px solid var(--notice-rim);
+  border-radius: 15px;
+  background: var(--notice-face);
+  box-shadow: var(--notice-lift);
+  color: var(--notice-ink);
+  font: 500 11px/16px var(--font-sans);
   letter-spacing: 0.01em;
   pointer-events: none;
   animation: session-action-feedback-in 180ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
@@ -1329,214 +1301,38 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-item[data-selection
 .session-action-feedback.is-input-anchored {
   position: absolute;
   top: auto;
-  bottom: calc(100% + 24px);
-  max-width: min(280px, calc(100% - 16px));
-}
-
-:where(.chat-input-container) .session-action-feedback.is-input-anchored {
-  /* Absolute offsets start inside the composer's 1px border. */
-  bottom: calc(100% + 25px);
-}
-
-/* Errors may carry diagnostics, so wide views show more of the summary line. */
-.session-action-feedback.is-error {
-  max-width: min(420px, calc(100vw - 24px));
-  padding-right: 3px;
-  border-color: color-mix(in srgb, var(--color-vscode-error) 45%, var(--color-vscode-widget-bg));
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--color-vscode-error) 13%, var(--color-vscode-widget-bg)),
-    color-mix(in srgb, var(--color-vscode-error) 8%, var(--color-vscode-widget-bg))
-  );
-  pointer-events: auto;
-}
-
-/* Clears the search row, whose end holds the history mode's own Retry button. */
-body:has(.session-history-scope-retry) .session-action-feedback.is-error:not(.is-input-anchored) {
-  top: 84px;
-}
-
-/* With several folders open, the folder selector moves the search row down. */
-body:has(.session-list-workspace-selector ~ .session-list-search .session-history-scope-retry)
-  .session-action-feedback.is-error:not(.is-input-anchored) {
-  top: 114px;
-}
-
-.session-action-feedback.is-warning {
-  border-color: color-mix(in srgb, var(--color-vscode-warning) 45%, var(--color-vscode-widget-bg));
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--color-vscode-warning) 13%, var(--color-vscode-widget-bg)),
-    color-mix(in srgb, var(--color-vscode-warning) 8%, var(--color-vscode-widget-bg))
-  );
+  /* Starts inside the composer's 1px border, so this leaves 8px. */
+  bottom: calc(100% + 9px);
+  max-width: min(320px, calc(100% - 16px));
 }
 
 .session-action-feedback.is-leaving {
   animation: session-action-feedback-out 160ms ease-in both;
 }
 
-/* Solid status disc with a high-contrast glyph in both light and dark themes. */
-.session-action-feedback-icon {
-  display: flex;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-pill);
-  background: var(--color-vscode-success);
-  color: var(--color-vscode-button-fg);
+.session-action-feedback.is-success .session-action-feedback-icon:empty::before {
+  content: '';
+  width: 4px;
+  height: 7px;
+  margin-top: -2px;
+  border: solid currentcolor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
 }
 
-.session-action-feedback.is-error .session-action-feedback-icon {
-  background: var(--color-vscode-error);
+.session-action-feedback.is-warning .session-action-feedback-icon:empty::before {
+  content: '!';
 }
 
-.session-action-feedback.is-warning .session-action-feedback-icon {
-  background: var(--color-vscode-warning);
-}
-
-.session-action-feedback-icon .session-action-feedback-glyph {
-  width: 11px;
-  height: 11px;
-}
-
-.session-action-feedback-attention-glyph {
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-}
-
+/* Text from a server or another app can be long. It wraps instead of being cut off. */
 .session-action-feedback-message {
+  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Error details open into a card under the summary row. Keep the same anchor, and give
-   wide views a readable line length while narrow sidebars use their full width. */
-.session-action-feedback.is-expanded {
-  width: min(520px, calc(100vw - 24px));
-  max-width: none;
-  flex-wrap: wrap;
-  row-gap: 4px;
-  border-radius: var(--radius-card);
-}
-
-.session-action-feedback.is-expanded .session-action-feedback-message {
-  flex: 1 1 0;
-}
-
-.session-action-feedback-details {
-  display: flex;
-  min-width: 0;
-  flex: 1 0 100%;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 0 3px 1px 2px;
-}
-
-.session-action-feedback-detail {
-  max-height: min(30vh, 12rem);
-  align-self: stretch;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding-right: 4px;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.45;
-  letter-spacing: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  cursor: text;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.session-action-feedback-actions {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 2px;
-  margin-left: 3px;
-}
-
-.session-action-feedback-actions button,
-.session-action-feedback-copy {
-  display: flex;
-  min-height: 22px;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: var(--radius-inset);
-  background: none;
-  color: var(--color-vscode-fg);
-  font: inherit;
-  cursor: pointer;
-}
-
-.session-action-feedback-actions button:hover,
-.session-action-feedback-actions button:focus-visible,
-.session-action-feedback-copy:hover,
-.session-action-feedback-copy:focus-visible {
-  outline: none;
-  background: color-mix(in srgb, var(--color-vscode-error) 18%, var(--color-vscode-widget-bg));
-}
-
-.session-action-feedback-actions button:not(.session-action-feedback-dismiss) {
-  padding: 0 6px;
-}
-
-.session-action-feedback-actions .session-action-feedback-toggle {
-  width: 20px;
-  flex: 0 0 20px;
-  padding: 0;
-  color: var(--color-vscode-muted);
-}
-
-.session-action-feedback-toggle .session-action-feedback-toggle-icon,
-.session-action-feedback-copy .session-action-feedback-copy-icon {
-  display: block;
-  flex-shrink: 0;
-}
-
-.session-action-feedback-copy {
-  gap: 5px;
-  padding: 0 6px 0 4px;
-  color: var(--color-vscode-muted);
-}
-
-.session-action-feedback-actions .session-action-feedback-toggle:hover,
-.session-action-feedback-actions .session-action-feedback-toggle:focus-visible,
-.session-action-feedback-copy:hover,
-.session-action-feedback-copy:focus-visible {
-  color: var(--color-vscode-fg);
-}
-
-.session-action-feedback-actions .session-action-feedback-dismiss {
-  position: relative;
-  width: 22px;
-  height: 22px;
-  min-height: 22px;
-  flex: 0 0 22px;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, var(--color-vscode-error) 24%, var(--color-vscode-widget-bg));
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--color-vscode-error) 10%, var(--color-vscode-widget-bg));
-  line-height: 0;
-  color: var(--color-vscode-muted) !important;
-}
-
-.session-action-feedback-dismiss .session-action-feedback-dismiss-icon {
-  display: block;
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 13px;
-  height: 13px;
-  transform: translate(-50%, -50%);
+  text-wrap: balance;
 }
 
 @keyframes session-action-feedback-in {

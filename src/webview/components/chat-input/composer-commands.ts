@@ -82,6 +82,7 @@ interface CommandsOptions {
   pendingProblems: Accessor<boolean>;
   setCompletionIndex: Setter<number>;
   setComposerValue: (value: string) => void;
+  readonly richEditorRef: HTMLDivElement | undefined;
 }
 export function createComposerCommands(deps: CommandsOptions) {
   const {

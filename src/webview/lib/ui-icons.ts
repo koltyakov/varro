@@ -92,6 +92,7 @@ import trashIcon from 'iconoir/icons/trash.svg';
 import triangleFlagIcon from 'iconoir/icons/triangle-flag.svg';
 import triangleIcon from 'iconoir/icons/triangle.svg';
 import redoIcon from 'iconoir/icons/redo.svg';
+import refreshIcon from 'iconoir/icons/refresh.svg';
 import undoIcon from 'iconoir/icons/undo.svg';
 import warningCircleIcon from 'iconoir/icons/warning-circle.svg';
 import warningCircleSolidIcon from 'iconoir/icons/warning-circle-solid.svg';
@@ -202,6 +203,7 @@ export {
   triangleFlagIcon,
   triangleIcon,
   redoIcon,
+  refreshIcon,
   undoIcon,
   warningCircleIcon,
   warningCircleSolidIcon,

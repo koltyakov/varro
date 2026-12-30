@@ -2078,7 +2078,7 @@ describe('SessionListView model details', () => {
         await vi.waitFor(() => expect(groupLabels()).toEqual(['feature (0)']));
         applyState(storePath(key, 'Failed to load'));
         expect(groupLabels()).toEqual([]);
-        expect(container.querySelector('.session-load-error-retry')).not.toBeNull();
+        expect(container.querySelector('.session-load-error button')).not.toBeNull();
         applyState(storePath(key, null));
         expect(groupLabels()).toEqual(['feature (0)']);
       }
@@ -5390,9 +5390,7 @@ describe('SessionListView actions', () => {
         const feedback = document.querySelector<HTMLElement>('.session-action-feedback');
         expect(feedback?.textContent?.trim()).toBe('Session unshared');
         expect(feedback?.getAttribute('aria-live')).toBe('polite');
-        expect(feedback?.querySelector('.session-action-feedback-glyph')?.classList).toContain(
-          'ui-icon'
-        );
+        expect(feedback?.classList).toContain('is-success');
       });
       flushSolid();
       expect(appState.sessions[0]?.time.updated).toBe(activityUpdatedAt);
@@ -6249,7 +6247,7 @@ describe('SessionListView load errors', () => {
     expect(errorRow?.textContent).toContain('Failed to load sessions');
     expect(container.textContent).not.toContain('No sessions yet');
 
-    const retry = errorRow?.querySelector<HTMLButtonElement>('.session-load-error-retry');
+    const retry = errorRow?.querySelector<HTMLButtonElement>('button');
     expect(retry).not.toBeNull();
     retry!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();

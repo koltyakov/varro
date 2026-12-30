@@ -7,8 +7,9 @@ import { WindowChatThemeToggle } from './WindowChatThemeToggle';
 import { SessionListView } from './SessionListView';
 import type { SessionIndicatorSets } from './SessionListView';
 import type { SessionListFilter } from '../../lib/session-history';
-import type { SlowApiRequest } from '../../lib/bridge';
+import type { SlowRequest } from '../../../shared/connection-notices';
 import { onMessage } from '../../lib/bridge';
+import { dismissConnectionNotice } from '../../lib/connection-report';
 import { hasExpandedDiffOverlay } from '../../lib/diff-overlay-state';
 import { editingMessage, inlineEditMount } from '../../lib/message-edit-state';
 import { createMessageSnapshots, MessageSnapshotsContext } from '../../lib/message-snapshots';
@@ -22,10 +23,13 @@ import {
   state,
 } from '../../lib/state';
 import { isFunction } from '../../lib/runtime-values';
+import { wifiIcon } from '../../lib/ui-icons';
 import { SideQuestionDialog, type SideQuestionPlacement } from '../SideQuestionDialog';
 import { SideQuestionRow } from '../chat-input/SideQuestionRow';
 import { ManagedSubagentFooter } from './ManagedSubagentFooter';
+import { NoticeIcon } from '../Notice';
 import { SettingsPanelBoundary } from './SettingsPanelBoundary';
+import { SlowRequestsNotice, TransportNotice, TransportNoticeOverlay } from './TransportNotice';
 import {
   closeSideQuestion,
   minimizeSideQuestion,
@@ -146,7 +150,7 @@ export function ChatWorkspace(props: {
   showReconnectBanner: boolean;
   showProviderSetupBanner: boolean;
   onConnectProvider: () => void;
-  slowApiRequests: readonly SlowApiRequest[];
+  slowRequests: readonly SlowRequest[];
   sessionFilter: SessionListFilter | null;
   subagentParentId: string | null;
   sidebarSubagentParentId: string | null;
@@ -447,20 +451,27 @@ export function ChatWorkspace(props: {
         </div>
       </Show>
 
-      <Show when={props.showReconnectBanner}>
-        <div
-          class={`chat-transport-banner ${props.shouldRenderWorkspace ? 'chat-main-column' : ''}`}
-          role="status"
-          aria-live="polite"
-        >
-          <div class="chat-transport-copy">
-            <span class="chat-transport-title">Live updates are reconnecting</span>
-            <span class="chat-transport-message">
-              Chat actions still work, but session status may lag until the event stream recovers.
-            </span>
-          </div>
-        </div>
-      </Show>
+      <TransportNoticeOverlay
+        inChatColumn={props.shouldRenderWorkspace}
+        covered={
+          props.showModels ||
+          props.showPermissionSettings ||
+          props.showSkillSettings ||
+          props.showMcpSettings
+        }
+      >
+        <Show when={props.showReconnectBanner}>
+          <TransportNotice
+            icon={wifiIcon}
+            title="Live updates are reconnecting"
+            message="Chat still works, but statuses may lag."
+            onDismiss={() => dismissConnectionNotice('reconnecting')}
+          />
+        </Show>
+        <Show when={props.slowRequests.length > 0}>
+          <SlowRequestsNotice requests={props.slowRequests} />
+        </Show>
+      </TransportNoticeOverlay>
 
       <Show when={props.showProviderSetupBanner}>
         <div
@@ -468,6 +479,7 @@ export function ChatWorkspace(props: {
           role="status"
           aria-live="polite"
         >
+          <NoticeIcon tone="info" />
           <div class="chat-transport-copy">
             <span class="chat-transport-title">No providers connected</span>
             <span class="chat-transport-message">
@@ -481,27 +493,6 @@ export function ChatWorkspace(props: {
           >
             Connect provider
           </button>
-        </div>
-      </Show>
-
-      <Show when={props.slowApiRequests.length > 0}>
-        <div
-          class={`chat-transport-banner chat-api-warning-banner ${props.shouldRenderWorkspace ? 'chat-main-column' : ''}`}
-          role="status"
-          aria-live="polite"
-        >
-          <div class="chat-transport-copy">
-            <span class="chat-transport-title">Some requests are taking longer than expected</span>
-            <span class="chat-transport-message">
-              {props.slowApiRequests
-                .slice(0, 3)
-                .map((request) => `${request.method} ${request.path}`)
-                .join(' · ')}
-              {props.slowApiRequests.length > 3
-                ? ` · ${props.slowApiRequests.length - 3} more`
-                : ''}
-            </span>
-          </div>
         </div>
       </Show>
 

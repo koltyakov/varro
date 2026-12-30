@@ -87,6 +87,8 @@ export interface SidebarProviderActionDeps {
   openNewEditor(): void | Promise<void>;
   openNewWindow(): void | Promise<void>;
   editorRouteChanged(route: WebviewRoute): void;
+  reportConnection: MessageRouterCallbacks['reportConnection'];
+  dismissConnectionNotice: MessageRouterCallbacks['dismissConnectionNotice'];
   handleRalphMessage: MessageRouterCallbacks['handleRalphMessage'];
   handlePromptCacheMessage: MessageRouterCallbacks['handlePromptCacheMessage'];
   updateQueuedMessages: MessageRouterCallbacks['updateQueuedMessages'];
@@ -368,6 +370,8 @@ export function createSidebarProviderActions(
     openNewEditor: () => deps.openNewEditor(),
     openNewWindow: () => deps.openNewWindow(),
     editorRouteChanged: (route) => deps.editorRouteChanged(route),
+    reportConnection: (report) => deps.reportConnection(report),
+    dismissConnectionNotice: (kind) => deps.dismissConnectionNotice(kind),
     handleRalphMessage: (msg) => deps.handleRalphMessage(msg),
     handlePromptCacheMessage: (msg) => deps.handlePromptCacheMessage(msg),
     updateQueuedMessages: (payload) => deps.updateQueuedMessages(payload),

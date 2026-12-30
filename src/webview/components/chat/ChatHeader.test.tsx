@@ -148,38 +148,6 @@ afterEach(() => {
   flushSolid();
 });
 
-describe('SessionActionFeedback icon state', () => {
-  it('uses an exclamation mark for errors and preserves dismissal behavior', () => {
-    const onDismissError = vi.fn();
-    cleanup = render(
-      () => (
-        <SessionActionFeedback error={() => 'Session failed'} onDismissError={onDismissError} />
-      ),
-      container
-    );
-    flushSolid();
-
-    const feedback = document.body.querySelector<HTMLElement>('.session-action-feedback');
-    expect(feedback?.classList).toContain('is-error');
-    expect(feedback?.getAttribute('role')).toBe('alert');
-
-    expect(feedback?.querySelector('.session-action-feedback-attention-glyph')?.textContent).toBe(
-      '!'
-    );
-    expect(feedback?.querySelector('.session-action-feedback-glyph')).toBeNull();
-
-    const dismissIcon = feedback?.querySelector<HTMLElement>(
-      '.session-action-feedback-dismiss-icon'
-    );
-    expect(dismissIcon?.classList).toContain('ui-icon');
-    expect(dismissIcon?.style.getPropertyValue('--ui-icon-width')).toBe('13px');
-
-    feedback?.querySelector<HTMLButtonElement>('.session-action-feedback-dismiss')?.click();
-    flushSolid();
-    expect(onDismissError).toHaveBeenCalledOnce();
-  });
-});
-
 describe('ActiveChatHeader', () => {
   it.each([false, true])(
     'offers location actions for moved folders and worktrees, worktree=%s',
@@ -1178,9 +1146,7 @@ describe('ActiveChatHeader', () => {
       expect(unshare).toHaveBeenCalledWith('session-1', { directory: '/repo' });
       const feedback = document.body.querySelector<HTMLElement>('.session-action-feedback');
       expect(feedback?.textContent?.trim()).toBe('Session unshared');
-      expect(feedback?.querySelector('.session-action-feedback-glyph')?.classList).toContain(
-        'ui-icon'
-      );
+      expect(feedback?.classList).toContain('is-success');
       expect(container.querySelector('[aria-label="Session is shared"]')).toBeNull();
     });
     flushSolid();

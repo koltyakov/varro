@@ -10,6 +10,7 @@ import {
 } from '../../shared/dropped-content-policy';
 import type { DroppedContentDirectory } from '../../shared/dropped-content-policy';
 import { OPENCODE_TERMINAL_COMMANDS } from '../../shared/opencode-install';
+import { isConnectionNoticeKind, parseConnectionReport } from '../../shared/connection-notices';
 import { parseQuotaContinuation } from '../../shared/quota-continuation';
 import { fileFragmentKind } from '../../shared/file-reference';
 import { isPermissionMode, isSafePersistedSessionId } from '../../shared/protocol';
@@ -544,6 +545,16 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       const directory = getBoundedString(payload?.directory, MAX_PATH_LENGTH);
       if (!sessionId || !/^[A-Za-z0-9_-]+$/.test(sessionId) || !directory) return null;
       return { type, payload: { sessionId, directory } };
+    }
+
+    case 'connection-notices/report': {
+      const payload = parseConnectionReport(message?.payload);
+      return payload ? { type, payload } : null;
+    }
+
+    case 'connection-notices/dismiss': {
+      const kind = asRecord(message?.payload)?.kind;
+      return isConnectionNoticeKind(kind) ? { type, payload: { kind } } : null;
     }
 
     case 'editor/route-changed': {

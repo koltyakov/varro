@@ -18,7 +18,8 @@ import { postMessage } from '../../lib/bridge';
 import { getProviderUsageLink } from '../../lib/provider-usage';
 import { isFunction } from '../../lib/runtime-values';
 import { createProviderLimitDisplay } from '../../lib/provider-limit-display';
-import { navArrowRightIcon, openNewWindowIcon, warningTriangleIcon } from '../../lib/ui-icons';
+import { navArrowRightIcon, openNewWindowIcon } from '../../lib/ui-icons';
+import { Notice } from '../Notice';
 import { UiIcon } from '../UiIcon';
 
 const PROVIDER_LIMIT_WARNING_PERCENT = 75;
@@ -117,20 +118,11 @@ export function ProviderLimitPopup(props: {
         </Show>
         <Show when={failureMessage()}>
           {(message) => (
-            <div class="provider-limit-popup-warning" role="status">
-              <UiIcon
-                source={warningTriangleIcon}
-                class="provider-limit-popup-warning-icon"
-                width={16}
-                height={16}
-              />
-              <div>
-                {message()}
-                <Show when={formatProviderLimitRetry(limit())}>
-                  {(retry) => <div class="provider-limit-popup-retry">{retry()}</div>}
-                </Show>
-              </div>
-            </div>
+            <Notice tone="warning" class="provider-limit-popup-warning" message={message()}>
+              <Show when={formatProviderLimitRetry(limit())}>
+                {(retry) => <div class="provider-limit-popup-retry">{retry()}</div>}
+              </Show>
+            </Notice>
           )}
         </Show>
 

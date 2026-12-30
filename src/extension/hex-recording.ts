@@ -56,6 +56,15 @@ export class HexRecording {
       // From here on, never retry via the CLI: capture may have started.
       this.capture = await startHexCapture(desktop, signal);
       signal.throwIfAborted();
+      if (this.capture.sampleRate === 0) {
+        // Hex reports 0 until its microphone has opened once since launch, and
+        // canceling earlier would keep it from ever learning the rate. Retry
+        // only once: HexPhrases rejects a second 0 like any unsupported rate.
+        await this.openMicrophone(this.capture);
+        signal.throwIfAborted();
+        this.capture = await startHexCapture(desktop, signal);
+        signal.throwIfAborted();
+      }
       this.phrases = new HexPhrases(this.capture.sampleRate, (wav) => {
         this.pendingBytes += wav.length;
         if (this.pendingBytes > 24 * 1024 * 1024)
@@ -88,6 +97,15 @@ export class HexRecording {
       clearTimeout(timeout);
       if (!this.capture) this.lifetime.abort();
     }
+  }
+
+  /** Holds a capture until its first audio, then releases it. */
+  private async openMicrophone(capture: HexCapture): Promise<void> {
+    const { done } = await capture.audio.next();
+    if (done) throw new Error('Hex stopped sending microphone audio.');
+    await this.releaseMicrophone();
+    this.capture = undefined;
+    this.release = undefined;
   }
 
   private async listen(capture: HexCapture, phrases: HexPhrases): Promise<void> {

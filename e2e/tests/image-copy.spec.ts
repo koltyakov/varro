@@ -61,7 +61,7 @@ for (const mime of ['image/png', 'image/jpeg']) {
     await expect(feedback).toBeVisible();
     await expect(feedback).toHaveClass(/session-action-feedback/);
     await expect(feedback).toHaveCSS('position', 'fixed');
-    await expect(feedback.locator('.session-action-feedback-glyph')).toBeVisible();
+    await expect(feedback.locator('.session-action-feedback-icon')).toBeVisible();
     await expect(preview).toBeVisible();
     expect(await preview.boundingBox()).toEqual(initialImageBox);
 

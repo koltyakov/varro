@@ -1,5 +1,6 @@
 import { getHostExtension } from '../host/extensions';
 import { snapshot } from 'solid-js';
+import type { SlowRequest } from '../../shared/connection-notices';
 import type { ExtensionMessage, WebviewMessage } from '../../shared/protocol';
 import type { FileReference } from '../../shared/file-reference';
 import { parseExtensionMessage } from '../../shared/extension-message';
@@ -7,12 +8,7 @@ import { isString, type UnknownRecord, isObject, isRecord } from './runtime-valu
 
 type MessageHandler = (msg: ExtensionMessage) => void;
 type SendResult = { sent: boolean; error?: unknown };
-export type SlowApiRequest = {
-  id: number;
-  method: string;
-  path: string;
-  startedAt: number;
-};
+export type SlowApiRequest = SlowRequest & { id: number };
 export type OpenPathResult = Extract<
   ExtensionMessage,
   { type: 'vscode/open-result' }

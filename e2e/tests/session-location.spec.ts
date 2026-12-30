@@ -55,7 +55,7 @@ for (const from of ['banner', 'picker'])
     const mode = page.getByRole('button', { name: /^Session history:/ });
     await expect(retry).toBeVisible();
     await expect(mode).toHaveCount(0);
-    const banner = page.getByRole('alert').filter({ hasText: 'OpenCode request timed out' });
+    const banner = page.locator('.chat-transport-notice.is-error').filter({ hasText: 'OpenCode request timed out' });
     await expect(banner).toBeVisible();
     // The button stays inside the search field, clear of its placeholder.
     const field = (await page.getByLabel('Search sessions').boundingBox())!;
@@ -92,7 +92,7 @@ for (const width of [170, 300, 480])
     );
     await waitForHarnessStartup(page);
     const retry = page.getByRole('button', { name: 'Retry loading session history mode' });
-    const banner = page.getByRole('alert').filter({ hasText: 'OpenCode request timed out' });
+    const banner = page.locator('.chat-transport-notice.is-error').filter({ hasText: 'OpenCode request timed out' });
     const tooltip = page.getByRole('tooltip').filter({ hasText: 'saved history mode' });
     await expect(banner).toBeVisible();
     const button = (await retry.boundingBox())!;
@@ -159,7 +159,7 @@ test.describe('when startup cannot look up the projects of several folders', () 
       await waitForHarnessStartup(page);
       await selectFolder(page, '/workspace/varro');
       const retry = page.getByRole('button', { name: 'Retry loading session history mode' });
-      const banner = page.getByRole('alert').filter({ hasText: 'Project list unavailable' });
+      const banner = page.locator('.chat-transport-notice.is-error').filter({ hasText: 'Project list unavailable' });
       const mode = page.getByRole('button', { name: /^Session history:/ });
       await expect(retry).toBeVisible();
       await expect(banner).toBeVisible();

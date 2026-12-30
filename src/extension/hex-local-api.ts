@@ -143,7 +143,7 @@ export class HexTranscriber {
 
 export type HexCapture = {
   sampleRate: number;
-  audio: AsyncIterable<Float32Array>;
+  audio: AsyncGenerator<Float32Array, void>;
   cancel(): Promise<void>;
 };
 
@@ -211,6 +211,8 @@ export async function startHexCapture(desktop: Endpoint, signal: AbortSignal): P
   }, 3000);
   const cancel = async () => {
     clearInterval(heartbeat);
+    // Close the audio request too, even when nobody is reading it anymore.
+    lease.abort();
     await control('cancel');
   };
   async function* audio() {

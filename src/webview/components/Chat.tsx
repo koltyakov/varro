@@ -8,7 +8,9 @@ import {
   untrack,
 } from 'solid-js';
 import { Portal } from '@solidjs/web';
-import { modalFocus } from '../lib/modal-focus';
+import { createSlowApiRequests, reportConnection } from '../lib/connection-report';
+import { hasExpandedDiffOverlay } from '../lib/diff-overlay-state';
+import { hasOpenModal, modalFocus } from '../lib/modal-focus';
 import { preparingPrompt } from '../lib/prompt-admission';
 import {
   connectionInitialized,
@@ -78,6 +80,13 @@ import {
   shouldShowSessionHeaderBadge,
 } from './chat/SessionListView';
 import {
+  compactSlowRequests,
+  NO_CONNECTION_REPORT,
+  type ConnectionNoticeKind,
+  type ConnectionReport,
+  type SlowRequest,
+} from '../../shared/connection-notices';
+import {
   type SessionListFilter,
   EMPTY_SESSION_HISTORY,
   canNavigateSessionHistory,
@@ -88,12 +97,7 @@ import {
   type SessionHistoryState,
   type SessionHistoryView,
 } from '../lib/session-history';
-import {
-  onMessage,
-  onSlowApiRequestsChange,
-  postMessage,
-  type SlowApiRequest,
-} from '../lib/bridge';
+import { onMessage, postMessage } from '../lib/bridge';
 import { compareSessionsForDisplay } from '../lib/session-order';
 import {
   consumeProviderConnectionRequest,
@@ -280,10 +284,32 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     if (value === 'chatgpt') requestProviderConnection('openai', 'chatgpt-browser');
     else requestProviderConnection();
   };
-  // Child cleanups that abort a slow request update this list synchronously.
-  const [slowApiRequests, setSlowApiRequests] = createSignal<readonly SlowApiRequest[]>([], {
-    ownedWrite: true,
-  });
+  const slowApiRequests = createSlowApiRequests();
+  // A visible sidebar shows connection trouble for every view, so editor tabs do not repeat it.
+  const isNoticeShownInSidebar = () => isEditorSurface && state.connectionNotices.shownInSidebar;
+  const canShowNotice = (kind: ConnectionNoticeKind) =>
+    !isNoticeShownInSidebar() && !state.connectionNotices.dismissed.includes(kind);
+  const visibleSlowRequests = createMemo((): readonly SlowRequest[] =>
+    canShowNotice('slow') ? [...slowApiRequests(), ...state.connectionNotices.slowRequests] : []
+  );
+  // Connection setup replaces the chat. Settings panels, modals and expanded diffs cover notices.
+  const canShowNotices = () =>
+    !showSetup() &&
+    !showModels() &&
+    !showPermissionSettings() &&
+    !showSkillSettings() &&
+    !showMcpSettings() &&
+    !hasOpenModal() &&
+    !hasExpandedDiffOverlay();
+  createEffect(
+    (): ConnectionReport => ({
+      canShow: canShowNotices(),
+      reconnecting: showReconnectBanner(),
+      slowRequests: compactSlowRequests(slowApiRequests()),
+    }),
+    reportConnection
+  );
+  onCleanup(() => reportConnection(NO_CONNECTION_REPORT));
   const [sessionListNow, setSessionListNow] = createSignal(Date.now());
   const pendingBackgroundIds = createPendingBackgroundSessionIds(() => state.sessionStatus);
   const rawSessionIndicators = createMemo(() =>
@@ -662,17 +688,6 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
   onSettled(() => {
     const cleanups: Array<() => void> = [];
 
-    const unsubscribe = onSlowApiRequestsChange(setSlowApiRequests);
-    cleanups.push(unsubscribe);
-
-    return () => {
-      for (const cleanup of cleanups.toReversed()) cleanup();
-    };
-  });
-
-  onSettled(() => {
-    const cleanups: Array<() => void> = [];
-
     const clock = setInterval(() => setSessionListNow(Date.now()), SESSION_LIST_CLOCK_INTERVAL_MS);
     cleanups.push(() => clearInterval(clock));
 
@@ -681,16 +696,18 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     };
   });
 
+  const showReconnectBannerNow = () => {
+    clearReconnectBannerShowTimer();
+    reconnectBannerVisibleSince = Date.now();
+    setShowReconnectBanner(true);
+  };
+
   createEffect(isEventStreamDegraded, (isDegraded) => {
     if (isDegraded) {
       clearReconnectBannerHideTimer();
       if (untrack(showReconnectBanner) || reconnectBannerShowTimer != null) return;
 
-      reconnectBannerShowTimer = setTimeout(() => {
-        reconnectBannerShowTimer = undefined;
-        reconnectBannerVisibleSince = Date.now();
-        setShowReconnectBanner(true);
-      }, RECONNECT_BANNER_SHOW_DELAY_MS);
+      reconnectBannerShowTimer = setTimeout(showReconnectBannerNow, RECONNECT_BANNER_SHOW_DELAY_MS);
       return;
     }
 
@@ -712,6 +729,15 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
       if (!isEventStreamDegraded()) setShowReconnectBanner(false);
     }, remainingVisibleMs);
   });
+
+  // Another view already waited out the delay. Keep the notice here until the stream recovers,
+  // even if that view closes first.
+  createEffect(
+    () => isEventStreamDegraded() && state.connectionNotices.reconnecting,
+    (isTakenOver) => {
+      if (isTakenOver && !untrack(showReconnectBanner)) showReconnectBannerNow();
+    }
+  );
 
   createEffect(
     () => state.activeSessionId,
@@ -1348,10 +1374,10 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
           showPermissionSettings={showPermissionSettings()}
           showSkillSettings={showSkillSettings()}
           showMcpSettings={showMcpSettings()}
-          showReconnectBanner={showReconnectBanner()}
+          showReconnectBanner={showReconnectBanner() && canShowNotice('reconnecting')}
           showProviderSetupBanner={showProviderSetupBanner()}
           onConnectProvider={openProviderSetup}
-          slowApiRequests={slowApiRequests()}
+          slowRequests={visibleSlowRequests()}
           sessionFilter={sessionFilter()}
           subagentParentId={subagentParentId()}
           sidebarSubagentParentId={sidebarSubagentParentId()}

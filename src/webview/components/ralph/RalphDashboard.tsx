@@ -14,6 +14,7 @@ import { getLeafPathName } from '../../lib/path-display';
 import { getProviderLimit } from '../../lib/state';
 import { ralphStore } from '../../lib/stores/ralph-store';
 import { pauseSolidIcon, playSolidIcon, warningTriangleIcon } from '../../lib/ui-icons';
+import { Notice } from '../Notice';
 import { UiIcon } from '../UiIcon';
 import { filterCompactProviderLimitForModel } from '../chat-input/toolbar-compact';
 import { ralphRunner } from './ralph-runner';
@@ -242,10 +243,7 @@ export function RalphDashboard(props: { sessionId: string }) {
                   </Show>
                   <Show when={globalIssue()}>
                     {(issue) => (
-                      <div class="ralph-dashboard-error" title={issue()}>
-                        <span class="ralph-dashboard-error-label">Error</span>
-                        <span class="ralph-dashboard-error-message">{issue()}</span>
-                      </div>
+                      <Notice tone="error" class="ralph-dashboard-error" message={issue()} />
                     )}
                   </Show>
                 </section>

@@ -207,3 +207,11 @@ export async function installPlaybackCapture(page: Page, capture: unknown) {
     (window as typeof window & { varroPlaybackCapture: unknown }).varroPlaybackCapture = fixture;
   }, capture);
 }
+
+/** Notices move slightly as they appear, so wait before measuring them. */
+export async function waitForNoticeEntrance(page: Page) {
+  await page.locator('.chat-transport-card').evaluateAll(async (cards) => {
+    const animations = cards.flatMap((card) => card.getAnimations({ subtree: true }));
+    await Promise.all(animations.map((animation) => animation.finished));
+  });
+}

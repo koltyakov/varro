@@ -289,15 +289,6 @@
   margin-top: 4px;
 }
 
-.ralph-form-error {
-  background: color-mix(in srgb, var(--color-vscode-error) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-error) 45%, transparent);
-  border-radius: var(--radius-inset);
-  padding: 6px 8px;
-  font-size: 11px;
-  color: var(--color-vscode-error);
-}
-
 .ralph-form-footer {
   display: flex;
   flex: 0 0 auto;
@@ -650,30 +641,8 @@
 }
 
 .ralph-dashboard-error {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  width: fit-content;
   max-width: 100%;
-  padding: var(--space-4) var(--space-5);
-  border-radius: var(--radius-control);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-error) 38%, transparent);
-  background: color-mix(in srgb, var(--color-vscode-error) 10%, transparent);
-  color: color-mix(in srgb, var(--color-vscode-error) 88%, var(--color-vscode-fg));
-}
-
-.ralph-dashboard-error-label {
-  flex: 0 0 auto;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.ralph-dashboard-error-message {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ralph-dashboard-list {

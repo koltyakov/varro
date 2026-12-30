@@ -1257,8 +1257,15 @@ Varro renders OpenCode output as structured UI instead of plain text only.
 - Mermaid diagrams from completed `mermaid` code fences, with source fallback, copy, and expanded-preview controls
 - Navigable `session:<id>` references in assistant output
 - Usage-limit banners when a run is retrying against provider limits
-- A transport banner when the OpenCode event stream is reconnecting and live updates may lag temporarily
-- A slow-request banner when an OpenCode request has been waiting for more than 15 seconds
+- A notice when the OpenCode event stream is reconnecting and live updates may lag temporarily
+- A notice when an OpenCode request has been waiting for more than 15 seconds. It says what is late and for
+  how long; hover over it for the exact requests. A chat tab also shows it while its saved messages load.
+  These two notices float over the view and never move its content. While the sidebar shows chat or sessions,
+  it shows them for every view, so chats open in editor tabs do not repeat them. Closing a notice closes it
+  in every view until new trouble starts
+- App errors and warnings, which join those notices in one card. Copy takes the full message. When some of it
+  does not fit, **Show details** opens the rest, which you can select and scroll. Errors stay until you close
+  them or a later action clears them
 - A jump-to-latest button when you scroll away from the bottom of the chat; clicking it returns to the newest message and re-enables auto-follow
 - Completed turn summaries expose `Copy final response` and `Fork chat from here` actions. Copying uses the final assistant text from that turn.
 

@@ -322,7 +322,8 @@ input:focus-visible {
     display: block;
   }
 
-  .chat-transport-banner.chat-main-column {
+  .chat-transport-banner.chat-main-column,
+  .chat-transport-card.chat-main-column {
     width: max(
       0px,
       calc(

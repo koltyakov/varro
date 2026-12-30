@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import { ImagePreviewOverlay } from './ImagePreview';
 import type { PreviewImage } from './ImagePreview';
-import { checkIcon, navArrowLeftIcon, navArrowRightIcon, xmarkIcon } from '../lib/ui-icons';
+import { navArrowLeftIcon, navArrowRightIcon, xmarkIcon } from '../lib/ui-icons';
 import { toCssUrl } from './UiIcon';
 import { fixture } from '../test-fixtures';
 import { IMAGE_PLACEHOLDER } from '../lib/deferred-content';
@@ -257,9 +257,7 @@ describe('ImagePreviewOverlay image copying', () => {
     expect(feedback?.textContent).toBe('Image copied');
     expect(feedback?.classList.contains('session-action-feedback')).toBe(true);
     expect(feedback?.getAttribute('aria-live')).toBe('polite');
-    expect(
-      feedback?.querySelector<HTMLElement>('.ui-icon')?.style.getPropertyValue('--ui-icon-mask')
-    ).toBe(toCssUrl(checkIcon));
+    expect(feedback?.classList.contains('is-success')).toBe(true);
     expect(figure.contains(feedback)).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
   });

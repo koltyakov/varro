@@ -16,6 +16,7 @@ import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
 import { AddIntegrationDialog } from './AddIntegrationDialog';
 import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
 import { createListVisibility, IntegrationSettingsRow } from './IntegrationSettingsRow';
+import { Notice } from './Notice';
 import { ServerManagedNotice } from './ServerManagedNotice';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
@@ -298,14 +299,18 @@ export function SkillSettingsPanel() {
             <ServerManagedNotice title="Skill settings are managed on the server" />
           </Show>
           <Show when={error()}>
-            <div class="mcp-settings-error" role="alert">
-              <span>{error()}</span>
-              <Show when={!loading() && (!skills() || (!permissions() && !configUnavailable()))}>
-                <button type="button" onClick={() => void load()}>
-                  Retry
-                </button>
-              </Show>
-            </div>
+            <Notice
+              tone="error"
+              action={
+                <Show when={!loading() && (!skills() || (!permissions() && !configUnavailable()))}>
+                  <button type="button" onClick={() => void load()}>
+                    Retry
+                  </button>
+                </Show>
+              }
+            >
+              {error()}
+            </Notice>
           </Show>
           <Show when={loading() && !skills()}>
             <div class="chat-messages-loading" role="status" aria-label="Loading skills">

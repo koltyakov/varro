@@ -38,6 +38,12 @@ import type {
   TerminalSelection,
 } from '../shared/protocol';
 import { isSafePersistedSessionId, parseServerEvent } from '../shared/protocol';
+import { compactSlowRequests, NO_CONNECTION_REPORT } from '../shared/connection-notices';
+import type {
+  ConnectionNoticeKind,
+  ConnectionNotices,
+  ConnectionReport,
+} from '../shared/connection-notices';
 import { isPlaceholderSessionTitle } from '../shared/session-title';
 import { asRecord } from '../shared/type-utils';
 import type { UnknownRecord } from '../shared/type-utils';
@@ -249,6 +255,9 @@ interface WebviewEndpoint {
   route: WebviewRoute;
   workspacePath: string | null;
   siblingAlertsKey: string;
+  connectionNoticesKey: string;
+  /** What the loaded document last said about its own connection trouble. */
+  connectionReport: ConnectionReport;
   schedulesKey: string;
   ready: boolean;
   focused: boolean;
@@ -398,6 +407,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly endpoints = new Set<WebviewEndpoint>();
   private readonly serverMemoryPermissions: ServerMemoryPermissionStore;
   private readonly editorPanels = new Map<string, EditorEndpoint>();
+  private connectionNoticesBroadcast = 0;
+  /** Notices the user closed, until the trouble behind them ends in every view. */
+  private readonly dismissedConnectionNotices = new Set<ConnectionNoticeKind>();
   private lastPostedActiveEditorSessionId: string | undefined;
   private lastFocusedContextViewId: string | null = null;
   private focusedChatSurface: WebviewInstanceContext['surface'] | null = null;
@@ -1070,6 +1082,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const markEndpointNotReady = () => {
       if (endpointRef.endpoint) {
         endpointRef.endpoint.selectedProviderID = undefined;
+        endpointRef.endpoint.connectionReport = NO_CONNECTION_REPORT;
         this.setEndpointReady(endpointRef.endpoint, false);
       }
       this.updateProviderLimitExclusions();
@@ -1099,11 +1112,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           return this.cleanupExpiredRecycleBin();
         },
         handleRecoveryLoadedSideEffects: () => this.reconcilePermissionAutomationOwners(true),
-        handleVisibleSideEffects: () => this.cleanupExpiredRecycleBin(),
+        handleVisibleSideEffects: () => {
+          this.postConnectionNotices();
+          return this.cleanupExpiredRecycleBin();
+        },
         updateStatusBarItem: () => this.updateStatusBarItem(),
         postThemeUpdate: () => webviewSession.postThemeUpdate(),
         onHidden: () => {
           this.dictationIntegration.release(webviewContext.viewId);
+          this.postConnectionNotices();
           const endpoint = endpointRef.endpoint;
           if (endpoint?.webviewSession.isReady)
             endpoint.missedText = { chat: this.openChat(endpoint), text: new MissedStreamText() };
@@ -1699,6 +1716,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         openNewEditor: () => this.openNewEditor(),
         openNewWindow: () => this.openNewWindow(),
         editorRouteChanged: (route) => this.editorRouteChanged(webviewContext.viewId, route),
+        reportConnection: (report) => {
+          if (!endpointRef.endpoint) return;
+          endpointRef.endpoint.connectionReport = report;
+          this.postConnectionNotices();
+        },
+        dismissConnectionNotice: (kind) => {
+          this.dismissedConnectionNotices.add(kind);
+          this.postConnectionNotices();
+        },
         handleRalphMessage: (msg) => this.ralphHost.handleMessage(msg),
         handlePromptCacheMessage: (msg) => {
           if (msg.type === 'promptCache/samples') {
@@ -1915,6 +1941,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       route: webviewContext.initialRoute,
       workspacePath: initialWorkspacePath,
       siblingAlertsKey: '',
+      connectionNoticesKey: '',
+      connectionReport: NO_CONNECTION_REPORT,
       schedulesKey: '',
       ready: false,
       focused: false,
@@ -2467,6 +2495,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         // VS Code restores older tabs with their original, immutable panel options.
         endpoint.webviewSession.resume();
       } else {
+        // The document is gone, and with it the requests it was waiting on.
+        endpoint.connectionReport = NO_CONNECTION_REPORT;
         this.setEndpointReady(endpoint, false);
         endpoint.webviewSession.suspend();
       }
@@ -3364,6 +3394,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (endpoint.ready === ready) return;
     endpoint.ready = ready;
     if (!ready) endpoint.siblingAlertsKey = '';
+    if (!ready) endpoint.connectionNoticesKey = '';
     if (!ready) endpoint.schedulesKey = '';
     if (!ready) {
       for (const [sessionId, viewId] of this.deferredInterruptedRecoveryOwners) {
@@ -3374,6 +3405,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (!this.disposing) this.reconcileQueuedMessageOwners();
     this.reconcilePermissionAutomationOwners();
     this.postSiblingWorkspaceAlerts();
+    this.postConnectionNotices();
     this.postScheduleSummaries();
     if (ready && !this.disposing) this.schedules.wake();
   }
@@ -4473,6 +4505,46 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (key === endpoint.siblingAlertsKey) continue;
       endpoint.siblingAlertsKey = key;
       endpoint.bridge.post({ type: 'sibling-workspace-alerts/update', payload });
+    }
+  }
+
+  /**
+   * While the sidebar can display notices it shows connection trouble for every view, so editor
+   * tabs beside it do not repeat the same notice.
+   */
+  private postConnectionNotices() {
+    const reports = [...this.endpoints].map((endpoint) => endpoint.connectionReport);
+    if (!reports.some((report) => report.reconnecting))
+      this.dismissedConnectionNotices.delete('reconnecting');
+    if (!reports.some((report) => report.slowRequests.length > 0))
+      this.dismissedConnectionNotices.delete('slow');
+    const dismissed = [...this.dismissedConnectionNotices];
+    const onScreen = [...this.endpoints].filter(
+      (endpoint) => endpoint.ready && endpoint.bridge.isVisible()
+    );
+    const shownInSidebar = onScreen.some(
+      (endpoint) => endpoint.surface === 'sidebar' && endpoint.connectionReport.canShow
+    );
+    const reconnecting = onScreen.some((endpoint) => endpoint.connectionReport.reconnecting);
+    const editorRequests = compactSlowRequests(
+      onScreen
+        .filter((endpoint) => endpoint.surface === 'editor')
+        .flatMap((endpoint) => endpoint.connectionReport.slowRequests)
+    );
+    const broadcast = ++this.connectionNoticesBroadcast;
+    for (const endpoint of onScreen) {
+      const payload: ConnectionNotices = {
+        shownInSidebar,
+        reconnecting,
+        slowRequests: endpoint.surface === 'sidebar' ? editorRequests : [],
+        dismissed,
+      };
+      const key = JSON.stringify(payload);
+      if (key === endpoint.connectionNoticesKey) continue;
+      endpoint.connectionNoticesKey = key;
+      endpoint.bridge.post({ type: 'connection-notices/update', payload });
+      // A failed post marks its view not ready, which already sent everyone newer notices.
+      if (broadcast !== this.connectionNoticesBroadcast) return;
     }
   }
 

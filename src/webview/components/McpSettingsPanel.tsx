@@ -19,6 +19,7 @@ import {
 import { AddIntegrationDialog, IntegrationFormActions } from './AddIntegrationDialog';
 import { INTEGRATION_SCOPES, IntegrationSettingsHeader } from './IntegrationSettingsHeader';
 import { createListVisibility, IntegrationSettingsRow } from './IntegrationSettingsRow';
+import { Notice } from './Notice';
 import { McpErrorHint } from './McpErrorHint';
 import { SettingsListSearch } from './SettingsListSearch';
 import { SetupPromptForm } from './SetupPromptForm';
@@ -340,20 +341,21 @@ export function McpSettingsPanel() {
             Checked servers connect at startup. You can still connect the others per session.
           </p>
           <Show when={error()}>
-            <div class="mcp-settings-error" role="alert">
-              <span>
-                {error()}
-                <Show when={!ready() && hasDefaults()}>
-                  {' '}
-                  Showing the last loaded settings. Retry to change them.
+            <Notice
+              tone="error"
+              message={
+                !ready() && hasDefaults()
+                  ? `${error()} Showing the last loaded settings. Retry to change them.`
+                  : error()!
+              }
+              action={
+                <Show when={!ready()}>
+                  <button type="button" onClick={() => void load()}>
+                    Retry
+                  </button>
                 </Show>
-              </span>
-              <Show when={!ready()}>
-                <button type="button" onClick={() => void load()}>
-                  Retry
-                </button>
-              </Show>
-            </div>
+              }
+            />
           </Show>
           <Show when={loading() && !hasDefaults()}>
             <div class="chat-messages-loading" role="status" aria-label="Loading MCP settings">
@@ -364,9 +366,9 @@ export function McpSettingsPanel() {
           </Show>
           <Show when={hasDefaults()}>
             <Show when={!state.mcpDefaults?.editable}>
-              <p class="mcp-settings-notice">
+              <Notice tone="info">
                 This server is managed elsewhere. Edit its MCP defaults on the OpenCode server host.
-              </p>
+              </Notice>
             </Show>
             <Show when={state.mcpDefaults?.editable}>
               <div

@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deferred } from '../test-fixtures';
 import { render } from '@solidjs/web';
 import type { AssistantMessage, MessageEntry, Session } from '../types';
+import { setExpandedDiffOverlay } from '../lib/diff-overlay-state';
+import { trapModalFocus } from '../lib/modal-focus';
+import { NO_CONNECTION_REPORT, type ConnectionNotices } from '../../shared/connection-notices';
 import type { WebviewMessage } from '../../shared/protocol';
 import * as openCodeModule from '../hooks/useOpenCode';
 import {
@@ -57,6 +60,7 @@ import {
   state,
   setSessionFailed,
   setShowModels,
+  setShowPermissionSettings,
   setShowMcpSettings,
   showMcpSettings,
   setShowSkillSettings,
@@ -481,7 +485,7 @@ it.each([false, true])(
     applyState(storePath('selectedModel', { providerID: 'openai', modelID: 'test-model' }));
     try {
       renderChat();
-      expect(container!.querySelector('.chat-transport-banner')).toBeNull();
+      expect(container!.querySelector('.chat-transport-notice')).toBeNull();
       expect(state.activeSessionId).toBe('session-1');
       const send = container!.querySelector<HTMLButtonElement>('button[aria-label="Send (Enter)"]');
       expect(send).not.toBeNull();
@@ -520,7 +524,7 @@ it.each([false, true])(
       publishSessionModel: vi.fn(),
     });
     renderChat();
-    expect(container!.querySelector('.chat-transport-banner')).toBeNull();
+    expect(container!.querySelector('.chat-transport-notice')).toBeNull();
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Send (Enter)"]')?.disabled
     ).toBe(false);
@@ -531,7 +535,7 @@ it.each([false, true])(
     });
     flushSolid();
 
-    expect(container!.querySelector('.chat-transport-banner')).toBeNull();
+    expect(container!.querySelector('.chat-transport-notice')).toBeNull();
     expect(
       container!.querySelector<HTMLButtonElement>('button[aria-label="Send (Enter)"]')?.disabled
     ).toBe(false);
@@ -1672,7 +1676,7 @@ describe('header status badges', () => {
       })
     );
 
-    expect(container?.querySelector('.chat-transport-banner')).toBeNull();
+    expect(container?.querySelector('.chat-transport-notice')).toBeNull();
   });
 
   it('keeps the reconnect banner visible briefly after recovery once shown', () => {
@@ -1696,7 +1700,7 @@ describe('header status badges', () => {
     vi.advanceTimersByTime(10_000);
     flushSolid();
 
-    expect(container?.querySelector('.chat-transport-banner')).toBeInstanceOf(HTMLDivElement);
+    expect(container?.querySelector('.chat-transport-notice')).toBeInstanceOf(HTMLDivElement);
     expect(container?.querySelector('.chat-transport-title')?.textContent).toBe(
       'Live updates are reconnecting'
     );
@@ -1711,12 +1715,12 @@ describe('header status badges', () => {
     vi.advanceTimersByTime(1999);
     flushSolid();
 
-    expect(container?.querySelector('.chat-transport-banner')).toBeInstanceOf(HTMLDivElement);
+    expect(container?.querySelector('.chat-transport-notice')).toBeInstanceOf(HTMLDivElement);
 
     vi.advanceTimersByTime(1);
     flushSolid();
 
-    expect(container?.querySelector('.chat-transport-banner')).toBeNull();
+    expect(container?.querySelector('.chat-transport-notice')).toBeNull();
   });
 
   it.each([false, true])('derives raw indicators once with session picker %s', (picker) => {
@@ -2306,6 +2310,202 @@ describe('header status badges', () => {
         '[data-session-id="plan-1"] .session-item-indicator.is-plan-completed'
       )
     ).toBeNull();
+  });
+
+  describe('connection notices', () => {
+    const slowRequest = (path: string) => ({ method: 'GET', path, startedAt: Date.now() });
+    const notices = (values: Partial<ConnectionNotices>): ConnectionNotices => ({
+      shownInSidebar: false,
+      reconnecting: false,
+      slowRequests: [],
+      dismissed: [],
+      ...values,
+    });
+    const reports = (sent: WebviewMessage[]) =>
+      sent.flatMap((message) =>
+        message.type === 'connection-notices/report' ? [message.payload] : []
+      );
+    const noticeText = () =>
+      trimmedTexts('.chat-transport-title, .chat-transport-message').join(' | ');
+
+    beforeEach(() => {
+      applyState(storePath('connectionNotices', notices({})));
+    });
+
+    it('names requests other views wait on in the sidebar and counts the time', () => {
+      renderChat();
+      applyState(
+        storePath(
+          'connectionNotices',
+          notices({
+            shownInSidebar: true,
+            slowRequests: [slowRequest('/session/status'), slowRequest('/command')],
+          })
+        )
+      );
+
+      expect(noticeText()).toBe(
+        'OpenCode is responding slowly | Waiting for session status and commands'
+      );
+      expect(container?.querySelector('.chat-transport-notice')?.getAttribute('title')).toBe(
+        'GET /session/status\nGET /command'
+      );
+      vi.advanceTimersByTime(18_000);
+      flushSolid();
+      expect(container?.querySelector('.chat-transport-elapsed')?.textContent).toBe('18s');
+    });
+
+    it('closes only the dismissed notice and lets the host tell every view', () => {
+      captureBridgeMessages((sent) => {
+        renderChat();
+        const trouble = { shownInSidebar: true, slowRequests: [slowRequest('/command')] };
+        applyState(storePath('connectionNotices', notices(trouble)));
+        container?.querySelector<HTMLButtonElement>('.chat-transport-dismiss')?.click();
+        expect(sent).toContainEqual({
+          type: 'connection-notices/dismiss',
+          payload: { kind: 'slow' },
+        });
+
+        applyState(
+          storePath('connectionNotices', notices({ ...trouble, dismissed: ['reconnecting'] }))
+        );
+        expect(noticeText()).toContain('OpenCode is responding slowly');
+        applyState(storePath('connectionNotices', notices({ ...trouble, dismissed: ['slow'] })));
+        expect(noticeText()).toBe('');
+      });
+    });
+
+    it('hides editor notices only while the sidebar shows them', () => {
+      hostWindow.__initialWebviewState = {
+        webviewContext: {
+          viewId: 'editor-1',
+          surface: 'editor',
+          initialRoute: { type: 'session', sessionId: 'session-1' },
+        },
+      };
+      const setEventStream = (eventStream: 'healthy' | 'degraded') =>
+        applyState(
+          storePath('serverStatus', {
+            state: 'running',
+            url: 'http://127.0.0.1:4096',
+            eventStream,
+          })
+        );
+      setEventStream('healthy');
+      renderChat();
+      setEventStream('degraded');
+      vi.advanceTimersByTime(10_000);
+      flushSolid();
+      expect(noticeText()).toContain('Live updates are reconnecting');
+
+      applyState(storePath('connectionNotices', notices({ shownInSidebar: true })));
+      expect(container?.querySelector('.chat-transport-notice')).toBeNull();
+
+      applyState(storePath('connectionNotices', notices({})));
+      expect(noticeText()).toContain('Live updates are reconnecting');
+    });
+
+    it('keeps a reconnect notice taken over from another view until recovery', () => {
+      const setEventStream = (eventStream: 'healthy' | 'degraded') => {
+        applyState(
+          storePath('serverStatus', {
+            state: 'running',
+            url: 'http://127.0.0.1:4096',
+            eventStream,
+          })
+        );
+        flushSolid();
+      };
+      setEventStream('healthy');
+      renderChat();
+      setEventStream('degraded');
+      expect(noticeText()).toBe('');
+
+      applyState(storePath('connectionNotices', notices({ reconnecting: true })));
+      flushSolid();
+      expect(noticeText()).toContain('Live updates are reconnecting');
+
+      // The view that raised it closes.
+      applyState(storePath('connectionNotices', notices({})));
+      flushSolid();
+      expect(noticeText()).toContain('Live updates are reconnecting');
+
+      setEventStream('healthy');
+      vi.advanceTimersByTime(2_000);
+      flushSolid();
+      expect(noticeText()).toBe('');
+    });
+
+    it('reports that an open modal covers its notices', () => {
+      captureBridgeMessages((sent) => {
+        renderChat();
+        const dialog = document.createElement('div');
+        document.body.appendChild(dialog);
+        const release = trapModalFocus(dialog);
+        flushSolid();
+        expect(reports(sent).at(-1)?.canShow).toBe(false);
+        release();
+        dialog.remove();
+        flushSolid();
+        expect(reports(sent).at(-1)?.canShow).toBe(true);
+      });
+    });
+
+    it('reports that an expanded diff covers its notices', () => {
+      captureBridgeMessages((sent) => {
+        renderChat();
+        const owner = Symbol('diff');
+        setExpandedDiffOverlay(owner, true);
+        flushSolid();
+        expect(reports(sent).at(-1)?.canShow).toBe(false);
+        setExpandedDiffOverlay(owner, false);
+        flushSolid();
+        expect(reports(sent).at(-1)?.canShow).toBe(true);
+      });
+    });
+
+    it('tells the host when settings cover its notices and when it closes', () => {
+      captureBridgeMessages((sent) => {
+        renderChat();
+        expect(reports(sent).at(-1)?.canShow).toBe(true);
+        setShowPermissionSettings(true);
+        flushSolid();
+        expect(reports(sent).at(-1)?.canShow).toBe(false);
+        setShowPermissionSettings(false);
+        flushSolid();
+        expect(reports(sent).at(-1)?.canShow).toBe(true);
+
+        cleanup?.();
+        cleanup = undefined;
+        flushSolid();
+        expect(reports(sent).at(-1)).toEqual(NO_CONNECTION_REPORT);
+      });
+    });
+
+    it('reports its own slow requests to the host', async () => {
+      const { apiCall } = await import('../lib/bridge');
+      const controller = new AbortController();
+      let failed: Promise<void> | undefined;
+      captureBridgeMessages((sent) => {
+        const lastRequests = () => reports(sent).at(-1)?.slowRequests ?? [];
+        renderChat();
+        failed = expect(
+          apiCall('GET', '/command?directory=secret', undefined, { signal: controller.signal })
+        ).rejects.toThrow();
+        vi.advanceTimersByTime(15_000);
+        flushSolid();
+        expect(lastRequests()).toContainEqual({
+          method: 'GET',
+          path: '/command',
+          startedAt: expect.any(Number),
+        });
+
+        controller.abort();
+        flushSolid();
+        expect(lastRequests().some(({ path }) => path === '/command')).toBe(false);
+      });
+      await failed;
+    });
   });
 
   it('omits the session header in editor panels', () => {

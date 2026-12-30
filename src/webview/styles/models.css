@@ -85,33 +85,11 @@
 }
 
 .models-provider-refresh-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
   width: min(
     calc(100% - 2 * var(--chat-horizontal-padding)),
     calc(var(--chat-content-max-width) - 2 * var(--chat-horizontal-padding))
   );
   margin: 8px auto 0;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--color-vscode-warning) 35%, var(--color-vscode-border));
-  border-radius: var(--radius-inset);
-  background: color-mix(in srgb, var(--color-vscode-warning) 8%, transparent);
-  color: var(--color-vscode-warning-text);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.models-provider-refresh-notice .ui-icon {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  margin-top: 1px;
-}
-
-.models-provider-refresh-notice strong {
-  color: var(--color-vscode-fg);
-  font-weight: 600;
 }
 
 .models-toolbar {
@@ -857,15 +835,6 @@
   background: var(--color-vscode-toolbar-hover);
 }
 
-.provider-connect-error {
-  padding: 7px 8px;
-  color: var(--color-vscode-error);
-  font-size: 11px;
-  background: color-mix(in srgb, var(--color-vscode-error) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-error) 45%, transparent);
-  border-radius: var(--radius-control);
-}
-
 .provider-connect-actions {
   justify-content: flex-end;
   gap: 8px;
@@ -992,32 +961,6 @@
   background: color-mix(in srgb, var(--color-vscode-error) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--color-vscode-error) 30%, var(--color-vscode-border));
   border-radius: var(--radius-control);
-}
-
-.provider-disconnect-config-notice {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 9px 10px;
-  color: var(--color-vscode-muted);
-  font-size: 11px;
-  line-height: 1.45;
-  background: color-mix(in srgb, var(--color-vscode-accent) 7%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-accent) 25%, var(--color-vscode-border));
-  border-radius: var(--radius-control);
-}
-
-.provider-disconnect-config-notice button {
-  padding: 0;
-  color: var(--color-vscode-accent);
-  font-size: inherit;
-  background: none;
-  border: 0;
-}
-
-.provider-disconnect-config-notice button:hover {
-  text-decoration: underline;
 }
 
 .provider-disconnect-options {

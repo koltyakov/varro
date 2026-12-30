@@ -1,213 +1,204 @@
 import { flush as flushSolid, createSignal } from 'solid-js';
 import { render } from '@solidjs/web';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { splitMessage } from '../Notice';
 import { SessionActionFeedback, showSessionActionFeedback } from './SessionActionFeedback';
+import { TransportNotice, TransportNoticeOverlay } from './TransportNotice';
 
 let cleanup: (() => void) | undefined;
+
+const notice = () => document.body.querySelector<HTMLElement>('.chat-transport-notice');
+const text = (selector: string) => document.body.querySelector(selector)?.textContent;
+const button = (label: string) =>
+  document.body.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 
 afterEach(() => {
   cleanup?.();
   flushSolid();
   cleanup = undefined;
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  Reflect.deleteProperty(navigator, 'clipboard');
+  Reflect.deleteProperty(document, 'execCommand');
 });
 
-function stubMessageClipping(clipped: () => boolean): () => void {
-  const scrollWidth = vi
-    .spyOn(HTMLElement.prototype, 'scrollWidth', 'get')
-    .mockImplementation(() => (clipped() ? 400 : 0));
-  const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(200);
-  return () => {
-    scrollWidth.mockRestore();
-    clientWidth.mockRestore();
-  };
+function mount(view: Parameters<typeof render>[0]) {
+  cleanup = render(view, document.body);
+  flushSolid();
 }
 
-describe('SessionActionFeedback compact copy', () => {
+function stubClipboard(writeText = vi.fn(() => Promise.resolve())) {
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  return writeText;
+}
+
+describe('splitMessage', () => {
+  const long = 'x'.repeat(200);
   it.each([
-    ['Permission automation ownership changed', 'Approval handler moved'],
-    ['Failed to respond to permission', 'Permission reply failed'],
-    ['Session renamed', 'Session renamed'],
-    ['Side questions support text only', 'Text-only side questions'],
-    ['Unexpected server error: keep this detail', 'Unexpected server error: keep this detail'],
-  ])('renders %s with the full detail preserved', (original, compact) => {
-    cleanup = render(() => <SessionActionFeedback error={() => original} />, document.body);
-    flushSolid();
-
-    const text = document.body.querySelector('.session-action-feedback-message');
-    expect(text?.textContent).toBe(compact);
-    expect(text?.getAttribute('title')).toBe(original);
-    expect(text?.getAttribute('aria-label')).toBe(original);
-    expect(document.body.querySelector('.session-action-feedback')?.getAttribute('role')).toBe(
-      'alert'
-    );
+    ['Session failed', 'Session failed', ''],
+    ['Could not load: HTTP 500: no reply', 'Could not load', 'HTTP 500: no reply'],
+    ['Server stopped\nat start (a.ts:1)', 'Server stopped', 'at start (a.ts:1)'],
+    ['Could not send. Try again.', 'Could not send.', 'Try again.'],
+    ['Could not open opencode.json for you', 'Could not open opencode.json for you', ''],
+    [long, 'Something went wrong', long],
+  ])('splits %j', (message, title, detail) => {
+    expect(splitMessage(message)).toEqual({ title, detail });
   });
+});
 
-  it('discloses a clipped error, copies it, and resets for the next error', async () => {
-    const original = 'Wait for the permission mode update to finish before forking';
+describe('SessionActionFeedback', () => {
+  it('opens and copies the full error, then resets for the next one', async () => {
+    const original = 'Unexpected server error: HTTP 500\n  at frame 1\n  at frame 2';
     const [error, setError] = createSignal(original);
-    const writeText = vi.fn(() => Promise.resolve());
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    const restoreClipping = stubMessageClipping(() => true);
-    try {
-      cleanup = render(() => <SessionActionFeedback error={error} />, document.body);
-      flushSolid();
+    const writeText = stubClipboard();
+    mount(() => <SessionActionFeedback error={error} />);
 
-      const feedback = document.body.querySelector<HTMLElement>('.session-action-feedback')!;
-      const text = feedback.querySelector<HTMLElement>('.session-action-feedback-message')!;
-      const toggle = () =>
-        feedback.querySelector<HTMLButtonElement>('.session-action-feedback-toggle');
-      const details = () => feedback.querySelector<HTMLElement>('.session-action-feedback-details');
-      expect(text.textContent).toBe('Wait for mode update');
-      expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
-      expect(details()).toBeNull();
+    expect(notice()?.classList).toContain('is-error');
+    expect(notice()?.querySelector('[role="alert"]')?.textContent).toContain('HTTP 500');
+    expect(text('.chat-transport-title')).toMatch(/^Unexpected server error HTTP 500/);
+    expect(document.body.querySelector('.chat-transport-detail')).toBeNull();
+    expect(button('Show details')?.getAttribute('aria-expanded')).toBe('false');
 
-      toggle()!.click();
+    button('Copy error')!.click();
+    await vi.waitFor(() => {
       flushSolid();
-      expect(feedback.classList).toContain('is-expanded');
-      expect(text.textContent).toBe('Wait for mode update');
-      expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
-      expect(toggle()?.getAttribute('aria-controls')).toBe(details()?.id);
-      expect(details()?.getAttribute('aria-live')).toBe('off');
-      expect(details()?.querySelector('.session-action-feedback-detail')?.textContent).toBe(
-        original
-      );
+      expect(button('Copied')).not.toBeNull();
+    });
+    expect(writeText).toHaveBeenCalledWith(original);
 
-      const copy = feedback.querySelector<HTMLButtonElement>('.session-action-feedback-copy')!;
-      expect(copy.textContent).toBe('Copy error');
-      copy.click();
-      await vi.waitFor(() => {
-        flushSolid();
-        expect(copy.textContent).toBe('Copied');
-      });
-      expect(writeText).toHaveBeenCalledWith(original);
+    button('Show details')!.click();
+    flushSolid();
+    expect(notice()?.classList).toContain('is-expanded');
+    const detail = document.body.querySelector('.chat-transport-detail')!;
+    expect(text('.chat-transport-title')).toBe('Error details');
+    // The whole message reads as one text, exactly as it was sent.
+    expect(detail.textContent).toBe(original);
+    expect(button('Hide details')?.getAttribute('aria-controls')).toBe(detail.id);
+    notice()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSolid();
+    expect(notice()?.classList).not.toContain('is-expanded');
+    expect(document.activeElement).toBe(button('Show details'));
 
-      toggle()!.focus();
-      feedback.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      flushSolid();
-      expect(feedback.classList).not.toContain('is-expanded');
-      expect(details()).toBeNull();
-      expect(document.activeElement).toBe(toggle());
-
-      toggle()!.click();
-      flushSolid();
-      setError('Failed to update permissions');
-      flushSolid();
-      expect(text.textContent).toBe('Permission update failed');
-      expect(feedback.classList).not.toContain('is-expanded');
-      expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
-    } finally {
-      restoreClipping();
-      Reflect.deleteProperty(navigator, 'clipboard');
-    }
+    button('Show details')!.click();
+    flushSolid();
+    setError('Failed to fork: busy');
+    flushSolid();
+    expect(text('.chat-transport-title')).toBe('Failed to fork busy');
+    expect(notice()?.classList).not.toContain('is-expanded');
+    expect(button('Copy error')).not.toBeNull();
   });
 
-  it('offers details only when the summary is clipped', () => {
-    const original =
-      'Unexpected server error: keep this detail and show the full message instead of cutting it to one line.';
-    let clipped = false;
-    const restoreClipping = stubMessageClipping(() => clipped);
-    const [error, setError] = createSignal('Failed to update permissions');
-    try {
-      cleanup = render(() => <SessionActionFeedback error={error} />, document.body);
+  it('says when an error could not be copied', async () => {
+    stubClipboard(vi.fn(() => Promise.reject(new Error('denied'))));
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: () => false });
+    mount(() => <SessionActionFeedback error={() => 'Session failed'} />);
+    button('Copy error')!.click();
+    await vi.waitFor(() => {
       flushSolid();
-      const feedback = document.body.querySelector<HTMLElement>('.session-action-feedback')!;
-      expect(feedback.querySelector('.session-action-feedback-toggle')).toBeNull();
-
-      setError(original);
-      flushSolid();
-      expect(feedback.querySelector('.session-action-feedback-toggle')).toBeNull();
-
-      clipped = true;
-      setError(`${original} Again.`);
-      flushSolid();
-      const toggle = feedback.querySelector<HTMLButtonElement>('.session-action-feedback-toggle')!;
-      expect(toggle).not.toBeNull();
-      toggle.click();
-      flushSolid();
-      expect(feedback.querySelector('.session-action-feedback-detail')?.textContent).toBe(
-        `${original} Again.`
-      );
-      const heading = feedback.querySelector('.session-action-feedback-message');
-      expect(heading?.textContent).toBe('Error details');
-
-      // Reopening after collapse re-measures the summary, so the toggle stays available.
-      toggle.click();
-      flushSolid();
-      expect(heading?.textContent).toBe(`${original} Again.`);
-      expect(feedback.querySelector('.session-action-feedback-toggle')).not.toBeNull();
-      expect(
-        feedback.querySelector('.session-action-feedback-message')?.getAttribute('title')
-      ).toBe(`${original} Again.`);
-    } finally {
-      restoreClipping();
-    }
+      expect(button('Copy failed')).not.toBeNull();
+    });
   });
 
-  it('updates compact copy without losing retry or dismissal', () => {
-    const [error, setError] = createSignal('Permission automation ownership changed');
+  it('offers copying for every error, but details only when it has some', () => {
+    mount(() => <SessionActionFeedback error={() => 'Failed to fork session'} />);
+    expect(button('Copy error')).not.toBeNull();
+    expect(button('Show details')).toBeNull();
+  });
+
+  it('retries and dismisses an error', () => {
     const retry = vi.fn();
     const dismiss = vi.fn();
-    cleanup = render(
-      () => (
-        <SessionActionFeedback error={error} errorRetry={() => retry} onDismissError={dismiss} />
-      ),
-      document.body
-    );
-    flushSolid();
-
-    const feedback = document.body.querySelector('.session-action-feedback')!;
-    Array.from(feedback.querySelectorAll<HTMLButtonElement>('button'))
-      .find((button) => button.textContent === 'Retry')!
-      .click();
-    flushSolid();
-    feedback.querySelector<HTMLButtonElement>('.session-action-feedback-dismiss')!.click();
-    flushSolid();
+    mount(() => (
+      <SessionActionFeedback
+        error={() => 'Session failed'}
+        errorRetry={() => retry}
+        onDismissError={dismiss}
+      />
+    ));
+    button('Retry')!.click();
+    button('Dismiss error')!.click();
     expect(retry).toHaveBeenCalledOnce();
     expect(dismiss).toHaveBeenCalledOnce();
-
-    setError('Failed to update permissions');
-    flushSolid();
-    const text = feedback.querySelector('.session-action-feedback-message');
-    expect(text?.textContent).toBe('Permission update failed');
-    expect(text?.getAttribute('title')).toBe('Failed to update permissions');
   });
 
-  it('compacts warning feedback too', () => {
-    cleanup = render(() => <SessionActionFeedback />, document.body);
-    flushSolid();
-    showSessionActionFeedback('Side questions support text only', 'warning');
-    flushSolid();
-
-    const feedback = document.body.querySelector('.session-action-feedback');
-    expect(feedback?.classList).toContain('is-warning');
-    expect(feedback?.getAttribute('role')).toBe('status');
-    expect(feedback?.querySelector('.session-action-feedback-message')?.textContent).toBe(
-      'Text-only side questions'
-    );
+  it('joins the notices on screen and leaves them when something covers them', () => {
+    const [covered, setCovered] = createSignal(false);
+    const [open, setOpen] = createSignal(true);
+    const [reconnecting, setReconnecting] = createSignal(false);
+    mount(() => (
+      <>
+        {open() && (
+          <TransportNoticeOverlay inChatColumn={false} covered={covered()}>
+            <TransportNotice icon="" title="Slow" message="Waiting" onDismiss={() => {}} />
+          </TransportNoticeOverlay>
+        )}
+        <SessionActionFeedback
+          error={() => 'Session failed'}
+          status={() => (reconnecting() ? { message: 'Reconnecting', icon: '' } : null)}
+        />
+      </>
+    ));
+    const cards = () =>
+      [...document.body.querySelectorAll('.chat-transport-card')].map((card) =>
+        [...card.querySelectorAll('.chat-transport-title')].map((title) => title.textContent)
+      );
+    const update = (change: () => void) => {
+      change();
+      flushSolid();
+      return cards();
+    };
+    expect(cards()).toEqual([['Session failed', 'Slow']]);
+    expect(update(() => setCovered(true))).toEqual([['Slow'], ['Session failed']]);
+    expect(update(() => setCovered(false))).toEqual([['Session failed', 'Slow']]);
+    expect(update(() => setReconnecting(true))).toEqual([['Slow'], ['Session failed']]);
+    expect(update(() => setReconnecting(false))).toEqual([['Session failed', 'Slow']]);
+    expect(update(() => setOpen(false))).toEqual([['Session failed']]);
   });
 
-  it('shows a warning anchored to the composer with the full detail preserved', () => {
-    cleanup = render(
-      () => (
-        <>
-          <div class="chat-input-container" />
-          <SessionActionFeedback />
-        </>
-      ),
-      document.body
+  it('keeps a warning on screen once the user copies it', async () => {
+    vi.useFakeTimers();
+    stubClipboard();
+    mount(() => <SessionActionFeedback />);
+    showSessionActionFeedback(
+      'Could not check limits: the connection to the provider was refused after 3 attempts',
+      'warning'
     );
     flushSolid();
+    expect(notice()?.classList).toContain('is-warning');
+    expect(notice()?.querySelector('[role="status"]')?.textContent).toContain('refused');
+    button('Copy warning')!.click();
+    await vi.advanceTimersByTimeAsync(10_000);
+    flushSolid();
+    expect(notice()).not.toBeNull();
+    button('Dismiss warning')!.click();
+    flushSolid();
+    expect(notice()).toBeNull();
+
+    showSessionActionFeedback('Could not open file', 'warning');
+    flushSolid();
+    expect(notice()).toBeNull();
+    const pill = document.body.querySelector('.session-action-feedback');
+    expect(pill?.classList).toContain('is-warning');
+    expect(pill?.textContent).toBe('Could not open file');
+    await vi.advanceTimersByTimeAsync(5_200);
+    flushSolid();
+    expect(document.body.querySelector('.session-action-feedback')).toBeNull();
+  });
+
+  it('shows a warning for the composer above it', () => {
+    mount(() => (
+      <>
+        <div class="chat-input-container" />
+        <SessionActionFeedback />
+      </>
+    ));
     const composer = document.body.querySelector<HTMLDivElement>('.chat-input-container')!;
-    const detail = 'Side questions support text only';
-    showSessionActionFeedback(detail, 'warning', composer);
+    showSessionActionFeedback('Text-only side questions', 'warning', composer);
     flushSolid();
-
     const feedback = composer.querySelector('.session-action-feedback');
     expect(feedback?.classList).toContain('is-input-anchored');
     expect(feedback?.classList).toContain('is-warning');
-    const text = feedback?.querySelector('.session-action-feedback-message');
-    expect(text?.textContent).toBe('Text-only side questions');
-    expect(text?.getAttribute('title')).toBe(detail);
-    expect(text?.getAttribute('aria-label')).toBe(detail);
+    expect(feedback?.textContent).toBe('Text-only side questions');
+    expect(notice()).toBeNull();
   });
 });

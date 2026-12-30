@@ -328,7 +328,7 @@ describe('side-question prompt compatibility and context', () => {
     flushSolid();
     expect(sideQuestionView()).toBeNull();
     expect(notice.showComposerNotice).toHaveBeenCalledExactlyOnceWith(
-      'The question is 8,001 characters; the limit is 8,000. Shorten it.'
+      'Side question is too large: The question is 8,001 characters; the limit is 8,000. Shorten it.'
     );
   });
 

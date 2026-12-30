@@ -592,6 +592,31 @@ describe('parseExtensionMessage', () => {
     });
   });
 
+  it('parses connection notices with a bounded request list', () => {
+    const type = 'connection-notices/update';
+    const request = { method: 'GET', path: '/session/status', startedAt: 1 };
+    const payload = {
+      shownInSidebar: true,
+      reconnecting: false,
+      slowRequests: [request],
+      dismissed: ['slow'],
+    };
+    expectAccepted({ type, payload });
+    expectRejected({ type, payload: { ...payload, dismissed: ['other'] } });
+    expectRejected({ type, payload: { ...payload, dismissed: undefined } });
+    expectRejected({ type, payload: { ...payload, shownInSidebar: 'yes' } });
+    expectRejected({ type, payload: { ...payload, reconnecting: undefined } });
+    expectRejected({ type, payload: { ...payload, slowRequests: undefined } });
+    expectRejected({
+      type,
+      payload: { ...payload, slowRequests: [{ ...request, startedAt: null }] },
+    });
+    expectRejected({
+      type,
+      payload: { ...payload, slowRequests: Array.from({ length: 101 }, () => request) },
+    });
+  });
+
   it('parses permission ownership and recovery updates', () => {
     expectAccepted({
       type: 'permission-automation/update',

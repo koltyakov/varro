@@ -1,3 +1,4 @@
+import type { ConnectionNoticeKind, ConnectionReport } from '../shared/connection-notices';
 import type { SetupAction, WebviewMessage } from '../shared/protocol';
 import type { DroppedContentDirectory } from '../shared/dropped-content-policy';
 import { logger } from './logger';
@@ -96,6 +97,8 @@ export interface MessageRouterCallbacks {
   editorRouteChanged(
     route: Extract<WebviewMessage, { type: 'editor/route-changed' }>['payload']['route']
   ): void;
+  reportConnection(report: ConnectionReport): void;
+  dismissConnectionNotice(kind: ConnectionNoticeKind): void;
   exportSession(sessionId: string, directory?: string): Promise<void>;
   generateUsageReport(includeAllTime: boolean): Promise<void>;
   generateSessionUsageReport(sessionId: string, directory?: string): Promise<void>;
@@ -317,6 +320,12 @@ export class MessageRouter {
           break;
         case 'editor/route-changed':
           this.callbacks.editorRouteChanged(msg.payload.route);
+          break;
+        case 'connection-notices/report':
+          this.callbacks.reportConnection(msg.payload);
+          break;
+        case 'connection-notices/dismiss':
+          this.callbacks.dismissConnectionNotice(msg.payload.kind);
           break;
         case 'session/export':
           await this.handleSessionExportMessage(msg);

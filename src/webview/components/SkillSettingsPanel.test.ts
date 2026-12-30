@@ -454,7 +454,7 @@ describe('SkillSettingsPanel', () => {
 
   describe('when Varro is only attached to the server', () => {
     const NOTICE_TITLE = 'Skill settings are managed on the server';
-    const notice = () => container.querySelector('.settings-notice[role="note"]');
+    const notice = () => container.querySelector('.notice[role="note"]');
     const alert = () => container.querySelector('[role="alert"]');
     const retry = () =>
       [...container.querySelectorAll<HTMLButtonElement>('button')].find(

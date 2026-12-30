@@ -33,6 +33,7 @@ import { CopyIconButton } from './CopyIconButton';
 import type { ConnectionChoice } from './ConnectionSetup';
 import { SetupLink, SetupStep } from './OpenCodeSetup';
 import { DialogCloseButton } from './DialogCloseButton';
+import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
 export function ProviderConnectionDialog(props: {
@@ -527,15 +528,21 @@ export function ProviderConnectionDialog(props: {
                     </div>
                   </Show>
                   <Show when={props.providerLoadError}>
-                    <div class="provider-connect-error" role="alert">
-                      Could not load the full provider catalog. Showing available authentication
-                      plugins only. {props.providerLoadError}
-                      <Show when={props.onRetry}>
-                        <button type="button" class="setup-link" onClick={() => props.onRetry?.()}>
-                          Retry
-                        </button>
-                      </Show>
-                    </div>
+                    <Notice
+                      tone="error"
+                      title="Could not load the full provider catalog"
+                      action={
+                        <Show when={props.onRetry}>
+                          <button type="button" onClick={() => props.onRetry?.()}>
+                            Retry
+                          </button>
+                        </Show>
+                      }
+                    >
+                      <p>
+                        Showing available authentication plugins only. {props.providerLoadError}
+                      </p>
+                    </Notice>
                   </Show>
                 </div>
               }
@@ -806,9 +813,7 @@ export function ProviderConnectionDialog(props: {
                       </Show>
 
                       <Show when={errorMessage()}>
-                        <div class="provider-connect-error" role="alert">
-                          {errorMessage()}
-                        </div>
+                        <Notice tone="error" message={errorMessage()!} />
                       </Show>
 
                       <div class="provider-connect-actions">

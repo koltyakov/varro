@@ -127,6 +127,7 @@ import {
 } from './SessionActionsMenu';
 import { SharedSessionIcon } from './SharedSessionIcon';
 import { isNumber, isString, type UnknownRecord, isObject } from '../../lib/runtime-values';
+import { Notice } from '../Notice';
 import { UiIcon } from '../UiIcon';
 import { PlusIcon } from '../PlusIcon';
 import {
@@ -345,7 +346,7 @@ function SessionHistoryScopePicker(props: {
   const retryLoadScope = () => {
     if (loadFailure() !== 'failed') return;
     // Clearing the error removes the banner, so its focused Retry hands over to the inline one.
-    if (document.activeElement?.closest('.session-action-feedback')) retryElement?.focus();
+    if (document.activeElement?.closest('.chat-transport-notice')) retryElement?.focus();
     clearLoadError();
     setLoadFailure('retrying');
     void loadScope(props.directory);
@@ -1432,12 +1433,16 @@ function SessionListSkeleton(props: { empty: boolean; label: string; debounce?: 
 
 function SessionListPageError(props: { message: string; onRetry: () => void }) {
   return (
-    <div class="session-list-continuation-error" role="alert">
-      <span>{props.message}</span>
-      <button type="button" onClick={props.onRetry}>
-        Retry
-      </button>
-    </div>
+    <Notice
+      tone="error"
+      class="session-list-continuation-error"
+      message={props.message}
+      action={
+        <button type="button" onClick={props.onRetry}>
+          Retry
+        </button>
+      }
+    />
   );
 }
 
@@ -3468,17 +3473,20 @@ export function SessionListView(props: {
           </Match>
           <Match when={loadErrorMessage()}>
             {(message) => (
-              <div class="session-empty session-load-error" role="alert">
-                <span>{message()}</span>
-                <button
-                  type="button"
-                  class="session-load-error-retry"
-                  disabled={isRetryingLoad()}
-                  onClick={() => void retryLoadSessions()}
-                >
-                  {isRetryingLoad() ? 'Retrying…' : 'Retry'}
-                </button>
-              </div>
+              <Notice
+                tone="error"
+                class="session-load-error"
+                message={message()}
+                action={
+                  <button
+                    type="button"
+                    disabled={isRetryingLoad()}
+                    onClick={() => void retryLoadSessions()}
+                  >
+                    {isRetryingLoad() ? 'Retrying…' : 'Retry'}
+                  </button>
+                }
+              />
             )}
           </Match>
           <Match when={isSearchingAllSessions()}>

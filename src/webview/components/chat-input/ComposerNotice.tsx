@@ -1,35 +1,40 @@
 import { Show, createSignal } from 'solid-js';
+import { Portal } from '@solidjs/web';
 import { currentDraftKey } from '../../lib/app-state';
-import { warningTriangleIcon, xmarkIcon } from '../../lib/ui-icons';
-import { UiIcon } from '../UiIcon';
+import { FeedbackPill, splitMessage } from '../Notice';
 
 const VISIBLE_MS = 5_000;
+/* Matches the `session-action-feedback-out` animation. */
+const LEAVE_MS = 160;
 
 interface Notice {
-  title: string;
-  detail: string;
+  message: string;
   draftKey: string;
 }
 
 const [notice, setNotice] = createSignal<Notice | null>(null, { ownedWrite: true });
+const [leaving, setLeaving] = createSignal(false, { ownedWrite: true });
 // Signal reads can still return the last render, so writers compare with this instead.
 let current: Notice | null = null;
+let leaveTimer: ReturnType<typeof setTimeout> | undefined;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
 function replace(next: Notice | null) {
+  clearTimeout(leaveTimer);
   clearTimeout(hideTimer);
   current = next;
+  setLeaving(false);
   setNotice(next);
 }
 
 /**
- * Briefly explains above the composer why something there did not work. The first sentence says
- * what happened and stands out; the rest goes below it and says what to do.
+ * Briefly says above the composer why something there did not work. Only the first sentence shows, so it has to
+ * make sense alone. The rest says what to do, for the tooltip and screen readers.
  */
 export function showComposerNotice(message: string) {
-  const [, title = message, detail = ''] = /^(.+?\.)\s+(?=\p{Lu})(.+)$/su.exec(message) ?? [];
-  replace({ title, detail, draftKey: currentDraftKey() });
-  hideTimer = setTimeout(dismissComposerNotice, VISIBLE_MS);
+  replace({ message, draftKey: currentDraftKey() });
+  leaveTimer = setTimeout(() => setLeaving(true), VISIBLE_MS);
+  hideTimer = setTimeout(dismissComposerNotice, VISIBLE_MS + LEAVE_MS);
 }
 
 export function dismissComposerNotice() {
@@ -41,43 +46,42 @@ export function dismissOtherDraftNotice() {
   if (current && current.draftKey !== currentDraftKey()) replace(null);
 }
 
-export function ComposerNotice(props: { focusComposer: () => void }) {
-  const keepComposerFocus = (event: MouseEvent) => event.preventDefault();
+/** Shows above every row over the composer, or at the top of the view when that has no room. */
+export function ComposerNotice(props: { atTop: boolean }) {
   return (
     <Show when={notice()} keyed>
       {(shown) => (
-        <div class="composer-notice">
-          <div class="composer-notice-row">
-            <UiIcon
-              source={warningTriangleIcon}
-              class="composer-notice-icon"
-              width={14}
-              height={14}
-              aria-hidden="true"
-            />
-            <div class="composer-notice-text" role="status">
-              <span class="composer-notice-title">{shown.title}</span>
-              <Show when={shown.detail}>
-                {' '}
-                <span class="composer-notice-detail">{shown.detail}</span>
-              </Show>
-            </div>
-            <button
-              type="button"
-              class="chat-queue-control composer-notice-dismiss"
-              aria-label="Dismiss message"
-              title="Dismiss"
-              onMouseDown={keepComposerFocus}
-              onClick={() => {
-                dismissComposerNotice();
-                props.focusComposer();
-              }}
-            >
-              <UiIcon source={xmarkIcon} width={13} height={13} />
-            </button>
-          </div>
-        </div>
+        <Show when={props.atTop} fallback={<Pill {...shown} />}>
+          <Portal>
+            <Pill {...shown} />
+          </Portal>
+        </Show>
       )}
     </Show>
+  );
+}
+
+function Pill(props: Notice) {
+  const title = () => splitMessage(props.message).title.replace(/\.$/, '');
+  const rest = () =>
+    props.message.startsWith(title()) ? props.message.slice(title().length) : ` ${props.message}`;
+  return (
+    // Keeps the caret in the composer when the pill is clicked away.
+    <div
+      class="composer-notice"
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={dismissComposerNotice}
+    >
+      <FeedbackPill
+        tone="warning"
+        tooltip={/\w/.test(rest()) ? props.message : undefined}
+        leaving={leaving()}
+      >
+        {title()}
+        <Show when={rest()}>
+          <span class="sr-only">{rest()}</span>
+        </Show>
+      </FeedbackPill>
+    </div>
   );
 }

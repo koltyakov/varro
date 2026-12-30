@@ -688,8 +688,12 @@ export function createComposerCompletions(options: CompletionOptions) {
       setCaretPosition(completion.start + insertion.length);
       setCompletionIndex(0);
     })();
-    if (added.length === 0) showSessionActionFeedback('Problems already added to context');
+    if (added.length === 0) showProblemsAlreadyAdded();
     queueMicrotask(() => options.richEditorRef?.focus());
+  }
+
+  function showProblemsAlreadyAdded() {
+    showSessionActionFeedback('Problems already added');
   }
 
   function attachProblemsFromEditor(added: EditorDiagnostic[]) {
@@ -700,7 +704,7 @@ export function createComposerCompletions(options: CompletionOptions) {
       attachedProblemKeys(inputText(), state.inlineProblems, existing)
     );
     if (additions.length === 0) {
-      showSessionActionFeedback('Problems already added to context');
+      showProblemsAlreadyAdded();
       queueMicrotask(() => options.richEditorRef?.focus());
       return;
     }

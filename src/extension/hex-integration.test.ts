@@ -412,6 +412,9 @@ describe('continuous Hex dictation', () => {
   let audio: ReadableStream<Uint8Array>;
   let integration: DictationIntegration;
   let releaseAudio: () => void;
+  // Dictation 6 is a capture started before Hex has opened its microphone.
+  const cold = { id: 6, ownerToken: 'hex_cold', sampleRate: 0 };
+  let coldAudio: ReadableStreamDefaultController<Uint8Array>;
   let received: Promise<void>;
   const observed = vi.fn();
 
@@ -520,13 +523,33 @@ describe('continuous Hex dictation', () => {
       if (pathname === '/capabilities') return Response.json(capabilities());
       if (pathname === '/dictations' && options.method === 'POST')
         return Response.json(await start(JSON.parse(String(options.body))), { status: 201 });
+      if (pathname.startsWith('/dictations/6/')) {
+        if (headers.get('x-hex-dictation-token') !== 'hex_cold') throw new Error('Wrong capture');
+        if (pathname === '/dictations/6/audio') {
+          options.signal?.addEventListener('abort', () => coldAudio.error(options.signal?.reason), {
+            once: true,
+          });
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                coldAudio = controller;
+              },
+            }),
+            { headers: { 'content-type': 'application/octet-stream' } }
+          );
+        }
+        if (pathname === '/dictations/6/cancel') cancel(6);
+        else if (pathname === '/dictations/6/heartbeat') heartbeat();
+        else throw new Error('Unexpected Hex API request');
+        return new Response(null, { status: 204 });
+      }
       if (headers.get('x-hex-dictation-token') !== 'hex_recording')
         throw new Error('Wrong capture');
       if (pathname === '/dictations/7/audio') {
         options.signal?.addEventListener('abort', releaseAudio, { once: true });
         return new Response(audio, { headers: { 'content-type': 'application/octet-stream' } });
       }
-      if (pathname === '/dictations/7/cancel') cancel();
+      if (pathname === '/dictations/7/cancel') cancel(7);
       else if (pathname === '/dictations/7/heartbeat') heartbeat();
       else throw new Error('Unexpected Hex API request');
       return new Response(null, { status: 204 });
@@ -586,6 +609,101 @@ describe('continuous Hex dictation', () => {
     await integration.request('stop', undefined, 'hex', end);
     expect(mocks.runFile.mock.calls.every(([, args]) => args[0] === 'status')).toBe(true);
   });
+
+  it('waits for the first audio, then restarts once when Hex does not know its sample rate', async () => {
+    start.mockResolvedValueOnce(cold);
+    start.mockResolvedValueOnce({ id: 7, ownerToken: 'hex_recording', sampleRate: 48_000 });
+    transcribe.mockResolvedValueOnce({ transcript: 'Hello.' });
+    microphone(voice);
+    const pending = integration.request('start', observed, undefined, target);
+    await vi.advanceTimersByTimeAsync(3100);
+    // Canceling before audio arrives would leave the rate unknown forever.
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(heartbeat).toHaveBeenCalledTimes(1);
+
+    coldAudio.enqueue(new Uint8Array(new Float32Array([0.5]).buffer));
+    expect(await pending).toMatchObject({ state: 'recording', recordingId: 'start' });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(cancel.mock.calls).toEqual([[6]]);
+    expect(cancel.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[1]!);
+
+    await received;
+    await integration.request('stop', observed, 'hex', end);
+    expect(target.onPhrase.mock.calls).toEqual([['Hello.']]);
+    expect(transcribe).toHaveBeenCalledTimes(1);
+    const wav: Buffer = transcribe.mock.calls[0]![0].audio.data;
+    expect(wav.readUInt32LE(24)).toBe(48_000);
+    expect(wav.length).toBe(44 + voice.length * 2);
+    expect(cancel.mock.calls).toEqual([[6], [7]]);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up when the sample rate is still unknown after one restart', async () => {
+    start.mockResolvedValueOnce(cold);
+    start.mockResolvedValue({ id: 7, ownerToken: 'hex_recording', sampleRate: 0 });
+    const pending = integration.request('start', observed, undefined, target);
+    await vi.advanceTimersByTimeAsync(1);
+    coldAudio.enqueue(new Uint8Array(4));
+    expect((await pending).error).toContain('Unsupported Hex microphone sample rate');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(cancel.mock.calls).toEqual([[6], [7]]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(mocks.runFile.mock.calls.every(([, args]) => args[0] === 'status')).toBe(true);
+  });
+
+  it.each([
+    ['never opens', 'Hex did not respond.'],
+    ['closes without audio', 'Hex stopped sending microphone audio.'],
+  ])('does not restart when the microphone %s', async (reason, message) => {
+    start.mockResolvedValueOnce(cold);
+    const pending = integration.request('start', observed, undefined, target);
+    await vi.advanceTimersByTimeAsync(1);
+    if (reason === 'closes without audio') coldAudio.close();
+    else await vi.advanceTimersByTimeAsync(8000);
+    expect((await pending).error).toContain(message);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.calls).toEqual([[6]]);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restart after the view closes while the microphone opens', async () => {
+    start.mockResolvedValueOnce(cold);
+    const pending = integration.request('start', observed, undefined, target);
+    await vi.advanceTimersByTimeAsync(1);
+    integration.release(target.viewId);
+    expect(await pending).toMatchObject({ state: 'idle' });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(cancel.mock.calls).toEqual([[6]]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(observed).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 7999, 44_100.5, 192_001])(
+    'rejects an unsupported sample rate of %d without restarting',
+    async (sampleRate) => {
+      start.mockResolvedValueOnce({ id: 7, ownerToken: 'hex_recording', sampleRate });
+      const status = await integration.request('start', observed, undefined, target);
+      expect(status.error).toContain('Unsupported Hex microphone sample rate');
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(cancel.mock.calls).toEqual([[7]]);
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([8000, 16_000, 48_000, 192_000])(
+    'records at a supported sample rate of %d without restarting',
+    async (sampleRate) => {
+      start.mockResolvedValueOnce({ id: 7, ownerToken: 'hex_recording', sampleRate });
+      expect(await integration.request('start', observed, undefined, target)).toMatchObject({
+        state: 'recording',
+        recordingId: 'start',
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
+    }
+  );
 
   it('renews the microphone lease only while recording', async () => {
     microphone(silence);

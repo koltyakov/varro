@@ -1,46 +1,16 @@
-import {
-  Show,
-  createEffect,
-  createSignal,
-  createUniqueId,
-  onCleanup,
-  type Accessor,
-} from 'solid-js';
+import { Show, createSignal, onCleanup, type Accessor } from 'solid-js';
 
 import { Portal } from '@solidjs/web';
-import { ariaBoolean } from '../../lib/aria';
-import {
-  checkIcon,
-  copyIcon,
-  navArrowDownIcon,
-  navArrowUpIcon,
-  xmarkIcon,
-} from '../../lib/ui-icons';
-import { writeClipboard } from '../../lib/write-clipboard';
-import { UiIcon } from '../UiIcon';
+import { FeedbackPill } from '../Notice';
+import { MessageNotice } from './MessageNotice';
 
 const SUCCESS_VISIBLE_MS = 1_600;
 const WARNING_VISIBLE_MS = 5_000;
 /* Matches the `session-action-feedback-out` animation duration, so the toast
    finishes fading before it leaves the DOM. */
 const LEAVE_MS = 160;
-
-// Keep toast copy short without changing errors used by recovery logic or losing
-// the original detail in the tooltip and accessible label.
-const COMPACT_MESSAGES = new Map<string, string>([
-  ['Permission automation ownership changed', 'Approval handler moved'],
-  ['Failed to respond to permission', 'Permission reply failed'],
-  ['Failed to update permissions', 'Permission update failed'],
-  ['Wait for the permission mode update to finish before forking', 'Wait for mode update'],
-  ['Select a model before compacting the session', 'Select model to compact'],
-  [
-    'This conversation is unavailable on the connected OpenCode server.',
-    'Conversation unavailable',
-  ],
-  ['Init is only available for blank sessions', 'Init needs a blank chat'],
-  ['Problems already added to context', 'Problems already added'],
-  ['Side questions support text only', 'Text-only side questions'],
-]);
+// Fits one line in a narrow sidebar.
+const LONGEST_PILL = 44;
 
 // The feedback component resets this shared state from cleanup when it unmounts.
 const [message, setMessage] = createSignal<string | null>(null, { ownedWrite: true });
@@ -52,10 +22,16 @@ const [leaving, setLeaving] = createSignal(false, { ownedWrite: true });
 let leaveTimeout: ReturnType<typeof setTimeout> | undefined;
 let clearTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
-function reset() {
+function keepVisible() {
   clearTimeout(leaveTimeout);
   clearTimeout(clearTimeoutHandle);
   setLeaving(false);
+}
+
+function clear() {
+  keepVisible();
+  setMessage(null);
+  setAnchor(undefined);
 }
 
 export function showSessionActionFeedback(
@@ -63,19 +39,13 @@ export function showSessionActionFeedback(
   nextKind: 'success' | 'warning' = 'success',
   nextAnchor?: HTMLElement
 ) {
-  reset();
-  (() => {
-    setKind(nextKind);
-    setAnchor(nextAnchor);
-    setMessage(nextMessage);
-  })();
+  keepVisible();
+  setKind(nextKind);
+  setAnchor(nextAnchor);
+  setMessage(nextMessage);
   const visibleMs = nextKind === 'warning' ? WARNING_VISIBLE_MS : SUCCESS_VISIBLE_MS;
   leaveTimeout = setTimeout(() => setLeaving(true), visibleMs);
-  clearTimeoutHandle = setTimeout(() => {
-    setMessage(null);
-    setAnchor(undefined);
-    setLeaving(false);
-  }, visibleMs + LEAVE_MS);
+  clearTimeoutHandle = setTimeout(clear, visibleMs + LEAVE_MS);
 }
 
 interface SessionActionFeedbackProps {
@@ -85,186 +55,53 @@ interface SessionActionFeedbackProps {
   status?: Accessor<{ message: string; icon: string; tone?: 'warning' } | null>;
 }
 
+/** Errors and long warnings can be read in full and copied. Other messages leave by themselves. */
 export function SessionActionFeedback(props: SessionActionFeedbackProps = {}) {
-  const detailsId = createUniqueId();
-  const [expanded, setExpanded] = createSignal(false);
-  const [clipped, setClipped] = createSignal(false);
-  const [copyState, setCopyState] = createSignal<'idle' | 'copied' | 'failed'>('idle');
-  let messageElement: HTMLElement | undefined;
-  let toggleElement: HTMLButtonElement | undefined;
-  // Mirrors the collapsed state for the observer; the open card shows a fixed heading.
-  let measuresSummary = true;
-  const measureClipping = () => {
-    if (!measuresSummary) return;
-    setClipped(!!messageElement && messageElement.scrollWidth > messageElement.clientWidth);
-  };
-  const resizeObserver =
-    typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measureClipping);
-  const observeMessage = (element: HTMLElement) => {
-    if (messageElement) resizeObserver?.unobserve(messageElement);
-    messageElement = element;
-    resizeObserver?.observe(element);
-  };
   const currentError = () => props.error?.() ?? null;
   const currentStatus = () => props.status?.() ?? null;
-  const currentMessage = () => currentError() ?? message() ?? currentStatus()?.message ?? null;
-  const currentAnchor = () => (currentError() || !message() ? undefined : anchor());
-  const currentStatusIcon = () =>
-    currentError() || message() ? null : (currentStatus()?.icon ?? null);
-  const isWarning = () => !currentError() && message() !== null && kind() === 'warning';
-  const hasWarningTone = () =>
-    isWarning() || (!currentError() && message() === null && currentStatus()?.tone === 'warning');
-  // The open card shows the full error below, so the heading does not repeat it.
-  const summary = (full: string) =>
-    COMPACT_MESSAGES.get(full) ?? (isExpanded() ? 'Error details' : full);
-  // Offer details only when the single summary line is clipped, so compact copy keeps its
-  // width. Keep the toggle while open so it can close.
-  const hasErrorDetails = () => !!currentError() && (expanded() || clipped());
-  const isExpanded = () => !!currentError() && expanded();
-  const collapse = () => {
-    setExpanded(false);
-    setCopyState('idle');
-  };
-  const copyError = async (error: string) => {
-    const copied = await writeClipboard(error);
-    if (currentError() === error) setCopyState(copied ? 'copied' : 'failed');
-  };
+  const isWarning = () => message() !== null && kind() === 'warning';
+  const notice = () =>
+    currentError() ??
+    (isWarning() && !anchor() && message()!.length > LONGEST_PILL ? message() : null);
+  const toast = () => (notice() !== null ? null : (message() ?? currentStatus()?.message ?? null));
 
-  createEffect(currentMessage, () => {
-    collapse();
-  });
-
-  createEffect(
-    () => ({ message: currentMessage(), open: isExpanded() }),
-    ({ open }) => {
-      measuresSummary = !open;
-      measureClipping();
-    }
-  );
+  const tone = () => (message() !== null ? kind() : (currentStatus()?.tone ?? 'progress'));
 
   onCleanup(() => {
-    resizeObserver?.disconnect();
-    reset();
-    setMessage(null);
-    setAnchor(undefined);
+    clear();
     setKind('success');
   });
 
   return (
-    <Show when={currentMessage()}>
-      {(visibleMessage) => (
-        <Portal mount={currentAnchor()}>
-          <div
-            class={`session-action-feedback ${currentAnchor() ? 'is-input-anchored' : ''} ${currentError() ? 'is-error' : hasWarningTone() ? 'is-warning' : ''} ${isExpanded() ? 'is-expanded' : ''} ${!currentError() && leaving() ? 'is-leaving' : ''}`.trim()}
-            role={currentError() ? 'alert' : 'status'}
-            aria-live={currentError() ? 'assertive' : 'polite'}
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape' || !isExpanded()) return;
-              event.preventDefault();
-              event.stopPropagation();
-              collapse();
-              toggleElement?.focus();
+    <>
+      <Show when={notice()}>
+        {(text) => (
+          <MessageNotice
+            tone={currentError() ? 'error' : 'warning'}
+            message={text()}
+            retry={currentError() ? props.errorRetry?.() : null}
+            onDismiss={() => (currentError() ? props.onDismissError?.() : clear())}
+            onEngage={() => {
+              if (!currentError()) keepVisible();
             }}
-          >
-            <span class="session-action-feedback-icon" aria-hidden="true">
-              <Show
-                when={currentError() || isWarning()}
-                fallback={
-                  <UiIcon
-                    source={currentStatusIcon() ?? checkIcon}
-                    class="session-action-feedback-glyph"
-                    width={11}
-                    height={11}
-                  />
-                }
-              >
-                <span class="session-action-feedback-attention-glyph">!</span>
-              </Show>
-            </span>
-            <span
-              ref={observeMessage}
-              class="session-action-feedback-message"
-              title={visibleMessage()}
-              aria-label={visibleMessage()}
+            detached={!!currentStatus()}
+          />
+        )}
+      </Show>
+      <Show when={toast()}>
+        {(text) => (
+          <Portal mount={anchor()}>
+            <FeedbackPill
+              tone={tone()}
+              icon={message() === null ? currentStatus()?.icon : undefined}
+              class={anchor() ? 'is-input-anchored' : ''}
+              leaving={leaving()}
             >
-              {summary(visibleMessage())}
-            </span>
-            <Show when={currentError()}>
-              <span class="session-action-feedback-actions">
-                <Show when={hasErrorDetails()}>
-                  <button
-                    ref={(element) => {
-                      toggleElement = element;
-                    }}
-                    type="button"
-                    class="session-action-feedback-toggle"
-                    aria-expanded={ariaBoolean(isExpanded())}
-                    aria-controls={isExpanded() ? detailsId : undefined}
-                    aria-label={isExpanded() ? 'Hide error details' : 'Show error details'}
-                    title={isExpanded() ? 'Hide details' : 'Show details'}
-                    onClick={() => (isExpanded() ? collapse() : setExpanded(true))}
-                  >
-                    <UiIcon
-                      source={isExpanded() ? navArrowUpIcon : navArrowDownIcon}
-                      class="session-action-feedback-toggle-icon"
-                      width={13}
-                      height={13}
-                    />
-                  </button>
-                </Show>
-                <Show when={props.errorRetry?.()}>
-                  {(retry) => (
-                    <button type="button" onClick={() => retry()()}>
-                      Retry
-                    </button>
-                  )}
-                </Show>
-                <button
-                  type="button"
-                  class="session-action-feedback-dismiss"
-                  onClick={() => props.onDismissError?.()}
-                  aria-label="Dismiss error"
-                  title="Dismiss"
-                >
-                  <UiIcon
-                    source={xmarkIcon}
-                    class="session-action-feedback-dismiss-icon"
-                    width={13}
-                    height={13}
-                  />
-                </button>
-              </span>
-            </Show>
-            <Show when={isExpanded() ? currentError() : null}>
-              {(error) => (
-                // The toast is already announced; opening details must not re-announce it.
-                <div id={detailsId} class="session-action-feedback-details" aria-live="off">
-                  <div class="session-action-feedback-detail">{error()}</div>
-                  <button
-                    type="button"
-                    class="session-action-feedback-copy"
-                    onClick={() => void copyError(error())}
-                  >
-                    <UiIcon
-                      source={copyState() === 'copied' ? checkIcon : copyIcon}
-                      class="session-action-feedback-copy-icon"
-                      width={13}
-                      height={13}
-                    />
-                    <span>
-                      {copyState() === 'copied'
-                        ? 'Copied'
-                        : copyState() === 'failed'
-                          ? 'Copy failed'
-                          : 'Copy error'}
-                    </span>
-                  </button>
-                </div>
-              )}
-            </Show>
-          </div>
-        </Portal>
-      )}
-    </Show>
+              {text()}
+            </FeedbackPill>
+          </Portal>
+        )}
+      </Show>
+    </>
   );
 }

@@ -45,6 +45,8 @@ function createCallbacks(): MessageRouterCallbacks {
     openNewEditor: vi.fn(),
     openNewWindow: vi.fn(),
     editorRouteChanged: vi.fn(),
+    reportConnection: vi.fn(),
+    dismissConnectionNotice: vi.fn(),
     exportSession: vi.fn(() => Promise.resolve()),
     generateUsageReport: vi.fn(() => Promise.resolve()),
     generateSessionUsageReport: vi.fn(() => Promise.resolve()),
@@ -475,6 +477,19 @@ const DISPATCH_EXPECTATIONS = {
   'session/import-v1': [{ callback: 'importLegacySession', args: ['session-1', '/workspace'] }],
   'editor/route-changed': [
     { callback: 'editorRouteChanged', args: [{ type: 'session', sessionId: 'session-1' }] },
+  ],
+  'connection-notices/dismiss': [{ callback: 'dismissConnectionNotice', args: ['slow'] }],
+  'connection-notices/report': [
+    {
+      callback: 'reportConnection',
+      args: [
+        {
+          canShow: true,
+          reconnecting: false,
+          slowRequests: [{ method: 'GET', path: '/session/status', startedAt: 1_700_000_000_000 }],
+        },
+      ],
+    },
   ],
   'session-model/update': [
     {

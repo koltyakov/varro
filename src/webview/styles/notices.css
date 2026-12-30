@@ -1,0 +1,192 @@
+/* One look for messages. A single one floats in a pill. Open or joined ones share a card with the
+   same colours. Inside a panel, dialog or list they are plain rows, because that already has a box. */
+:root {
+  --notice-border: color-mix(in srgb, var(--color-vscode-fg) 15%, var(--color-vscode-widget-bg));
+  --notice-surface: color-mix(in srgb, var(--color-vscode-fg) 5%, var(--color-vscode-widget-bg));
+  --notice-error-border: color-mix(
+    in srgb,
+    var(--color-vscode-error) 45%,
+    var(--color-vscode-widget-bg)
+  );
+  --notice-error-surface: color-mix(
+    in srgb,
+    var(--color-vscode-error) 11%,
+    var(--color-vscode-widget-bg)
+  );
+  --notice-detail: color-mix(in srgb, var(--color-vscode-fg) 74%, transparent);
+}
+
+:is(.notice, .session-action-feedback, .chat-transport-card) {
+  --notice-ink: var(--color-vscode-fg);
+  --notice-paper: var(--color-vscode-widget-bg);
+  --notice-secondary: color-mix(in srgb, var(--notice-ink) 82%, var(--notice-paper));
+  --notice-rule: color-mix(in srgb, var(--notice-ink) 15%, var(--notice-paper));
+  --notice-wash: color-mix(in srgb, var(--notice-ink) 10%, transparent);
+  --notice-glyph: #141414;
+  --notice-ok: var(--color-vscode-success);
+}
+
+:is(.vscode-light, .vscode-high-contrast-light)
+  :is(.notice, .session-action-feedback, .chat-transport-card) {
+  --notice-glyph: #fff;
+  --notice-ok: color-mix(in srgb, var(--color-vscode-success) 90%, var(--notice-ink));
+}
+
+:is(.session-action-feedback, .chat-transport-card, .chat-transport-notice) {
+  --notice-tint: var(--notice-ink);
+  --notice-top: 8%;
+  --notice-bottom: 4%;
+  --notice-edge: 15%;
+  --notice-face: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--notice-tint) var(--notice-top), var(--notice-paper)),
+    color-mix(in srgb, var(--notice-tint) var(--notice-bottom), var(--notice-paper))
+  );
+  --notice-rim: color-mix(in srgb, var(--notice-tint) var(--notice-edge), var(--notice-paper));
+  --notice-lift: 0 5px 14px color-mix(in srgb, var(--color-vscode-widget-shadow) 80%, transparent);
+}
+
+.session-action-feedback.is-warning,
+.chat-transport-notice.is-message {
+  --notice-tint: var(--color-vscode-warning);
+  --notice-top: 13%;
+  --notice-bottom: 8%;
+  --notice-edge: 45%;
+}
+
+.chat-transport-notice.is-message.is-error {
+  --notice-tint: var(--color-vscode-error);
+}
+
+.notice-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--color-vscode-info);
+}
+
+.is-warning > .notice-icon {
+  color: var(--color-vscode-warning);
+}
+
+:is(.notice, .chat-transport-notice) > .notice-disc,
+.session-action-feedback .session-action-feedback-icon {
+  display: inline-flex;
+  flex: 0 0 18px;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--notice-ok);
+  color: var(--notice-glyph);
+  font: 700 12px/1 var(--font-sans);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+:is(.notice, .chat-transport-notice).is-error > .notice-disc {
+  background: var(--color-vscode-error);
+  color: #fff;
+}
+
+:is(.notice, .chat-transport-notice).is-warning > .notice-disc,
+.session-action-feedback.is-warning .session-action-feedback-icon {
+  background: var(--color-vscode-warning);
+  color: #fff;
+}
+
+.notice-disc::before {
+  content: '!';
+}
+
+/* A panel already owns the surface and the outer gutter. */
+.notice {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 5px 7px;
+  align-items: start;
+  min-width: 0;
+  padding-block: 4px;
+  color: var(--notice-ink);
+  font: 400 12px/18px var(--font-sans);
+}
+
+.notice:has(> button) {
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+}
+
+.notice-title,
+.notice-copy {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.notice-title {
+  font-weight: 600;
+}
+
+.notice-title ~ .notice-copy {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  color: var(--notice-secondary);
+  line-height: 17px;
+}
+
+.notice-copy > p {
+  margin: 0;
+}
+
+.notice .provider-limit-popup-retry {
+  color: inherit;
+  font: inherit;
+}
+
+.notice > button {
+  grid-column: 3;
+  grid-row: 1;
+  margin: -3px 0;
+  padding: 0 10px;
+  min-height: 24px;
+  border: 1px solid color-mix(in srgb, var(--notice-ink) 20%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--notice-ink) 6%, transparent);
+  color: var(--notice-ink);
+  font: 500 11px/16px var(--font-sans);
+  cursor: pointer;
+}
+
+.notice > button:hover:enabled {
+  background: var(--notice-wash);
+}
+
+.notice > button:disabled {
+  color: var(--notice-secondary);
+  cursor: default;
+}
+
+.notice-copy button {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: color-mix(in srgb, var(--color-vscode-link) 70%, var(--notice-ink));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notice-copy button:hover {
+  text-decoration: underline;
+}
+
+:is(.notice, .chat-transport-notice) :focus-visible {
+  outline: 1px solid var(--color-vscode-accent);
+  outline-offset: 1px;
+}

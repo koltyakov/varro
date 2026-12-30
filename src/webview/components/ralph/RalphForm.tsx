@@ -22,6 +22,7 @@ import { formatVariantLabel } from '../../lib/format';
 import { getLeafPathName } from '../../lib/path-display';
 import { trapModalFocus } from '../../lib/modal-focus';
 import { xmarkIcon } from '../../lib/ui-icons';
+import { Notice } from '../Notice';
 import { UiIcon } from '../UiIcon';
 import { ModelPicker } from '../ModelPicker';
 
@@ -573,7 +574,7 @@ export function RalphForm() {
               </Show>
 
               <Show when={errorMessage()}>
-                <div class="ralph-form-error">{errorMessage()}</div>
+                <Notice tone="error" message={errorMessage()!} />
               </Show>
             </div>
 

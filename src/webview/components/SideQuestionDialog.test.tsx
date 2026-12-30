@@ -361,7 +361,7 @@ describe('SideQuestionDialog', () => {
         expect(getAsFile).not.toHaveBeenCalled();
         expect(documentPaste).not.toHaveBeenCalled();
         expect(feedback.showSessionActionFeedback).toHaveBeenCalledExactlyOnceWith(
-          'Side questions support text only',
+          'Text-only side questions',
           'warning',
           input.closest('.chat-input-container')
         );

@@ -2,6 +2,11 @@ import { flush as flushSolid, createSignal } from 'solid-js';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderLimitStatus, ProviderLimitWindow } from '../../../shared/protocol';
+import { codexLoginWarningDismissal } from '../../lib/codex-login-warning';
+import {
+  providerConnectionRequest,
+  resetProviderConnectionState,
+} from '../../lib/provider-connection-state';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
 import type { PromptCacheWarningInput } from './prompt-cache-warning';
 import { ProviderQuotaWarning } from './ProviderQuotaWarning';
@@ -30,6 +35,17 @@ function snapshot(
   return { providerID, status: 'available', source: 'provider', checkedAt: Date.now(), windows };
 }
 
+function tokenSharing(): ProviderLimitStatus {
+  return {
+    providerID: 'openai',
+    status: 'unsupported',
+    source: 'provider',
+    checkedAt: NOW,
+    note: 'Token sharing cannot read quotas',
+    codexLoginRequired: { connectionID: 'integration-test-connection' },
+  };
+}
+
 let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
 const sendToExtension = vi.fn();
@@ -44,6 +60,9 @@ beforeEach(() => {
   resetWarningDismissals.reload();
   writeStored(STORAGE_KEYS.v1MigrationWarningDismissal, null);
   v1MigrationDismissal.reload();
+  writeStored(STORAGE_KEYS.codexLoginWarningDismissal, null);
+  codexLoginWarningDismissal.reload();
+  resetProviderConnectionState();
   container = document.createElement('div');
   document.body.append(container);
   sendToExtension.mockClear();
@@ -139,17 +158,86 @@ function dismiss() {
 
 describe('ProviderQuotaWarning', () => {
   it('renders the Codex sign-in notice in the quota warning area for token-sharing connections', () => {
-    mount({
-      providerID: 'openai',
-      status: 'unsupported',
-      source: 'provider',
-      checkedAt: NOW,
-      note: 'Token sharing cannot read quotas',
-      codexLoginRequired: { connectionID: 'integration-test-connection' },
-    });
+    mount(tokenSharing());
     flushSolid();
     expect(banner()?.textContent).toContain('Sign in via Codex to see usage limits');
     expect(container.querySelectorAll('.chat-quota-warning')).toHaveLength(1);
+  });
+
+  const CACHE = 'Prompt cache likely expired';
+  const CODEX = 'Sign in via Codex to see usage limits';
+  const V2 = 'Update to OpenCode v2';
+
+  /** The single visible notice; fails when notices stack instead of sharing the row. */
+  function shown() {
+    const rows = container.querySelectorAll('.chat-quota-warning');
+    expect(rows).toHaveLength(1);
+    return [CACHE, CODEX, V2].filter((text) => rows[0]!.textContent?.includes(text));
+  }
+
+  function nextNotice() {
+    vi.advanceTimersByTime(14_999);
+    flushSolid();
+    const before = shown();
+    vi.advanceTimersByTime(1);
+    flushSolid();
+    return { before, after: shown() };
+  }
+
+  function mountAllNotices() {
+    const view = mount(tokenSharing(), 'gpt-6', expiredCache('ses_codex'));
+    view.setOpenCodeV1(true);
+    flushSolid();
+    return view;
+  }
+
+  it('rotates the cache, Codex and v2 notices in one row, 15 seconds each', () => {
+    mountAllNotices();
+    expect(shown()).toEqual([CACHE]);
+    expect(nextNotice()).toEqual({ before: [CACHE], after: [CODEX] });
+    expect(nextNotice()).toEqual({ before: [CODEX], after: [V2] });
+    expect(nextNotice()).toEqual({ before: [V2], after: [CACHE] });
+  });
+
+  it('keeps the Codex notice in place when it is the only one', () => {
+    mount(tokenSharing());
+    flushSolid();
+    expect(nextNotice()).toEqual({ before: [CODEX], after: [CODEX] });
+  });
+
+  it('opens the Codex sign-in from the rotating row', () => {
+    mountAllNotices();
+    nextNotice();
+    container.querySelector<HTMLButtonElement>('.chat-quota-warning-usage')!.click();
+    flushSolid();
+    expect(providerConnectionRequest()).toMatchObject({
+      providerID: 'openai',
+      methodID: 'chatgpt-browser',
+    });
+    expect(shown()).toEqual([CODEX]);
+  });
+
+  it('closes only the Codex notice and keeps rotating the others', () => {
+    mountAllNotices();
+    nextNotice();
+    dismiss();
+    expect(codexLoginWarningDismissal.read()).toEqual({
+      connectionID: 'integration-test-connection',
+      dismissed: true,
+    });
+    expect(shown()).toEqual([CACHE]);
+    expect(nextNotice().after).toEqual([V2]);
+    expect(nextNotice().after).toEqual([CACHE]);
+  });
+
+  it('keeps the Codex notice when the others are closed', () => {
+    mountAllNotices();
+    dismiss();
+    expect(shown()).toEqual([CODEX]);
+    expect(nextNotice().after).toEqual([V2]);
+    dismiss();
+    expect(shown()).toEqual([CODEX]);
+    expect(codexLoginWarningDismissal.read()?.dismissed).toBe(false);
   });
 
   function withResets(expirations: (number | null)[], providerID = 'openai') {
