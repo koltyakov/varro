@@ -312,7 +312,8 @@ async function activateExtension(context: vscode.ExtensionContext) {
     simulateMissingCli,
     undefined,
     context.secrets,
-    legacyDefaultEndpoint
+    legacyDefaultEndpoint,
+    context.workspaceState
   );
   let scopedWorkspacePath: string | null | undefined;
   contextProvider = new ContextProvider((ctx) => {

@@ -133,6 +133,21 @@ vi.mock('./process-inspection', async (importOriginal) => ({
 
 let serverOwnershipPathSequence = 0;
 const fixtureServers: RealOpenCodeServer[] = [];
+
+function createWorkspaceState(initial: Record<string, unknown> = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    get: vi.fn(<T>(key: string, defaultValue?: T): T | undefined => {
+      if (!values.has(key)) return defaultValue;
+      return values.get(key) as T;
+    }),
+    update: vi.fn(async (key: string, value: unknown) => {
+      if (value === undefined) values.delete(key);
+      else values.set(key, value);
+    }),
+  };
+}
 class OpenCodeServer extends RealOpenCodeServer {
   constructor(
     port: number | 'auto',
@@ -140,7 +155,8 @@ class OpenCodeServer extends RealOpenCodeServer {
     command?: string,
     simulateMissingCli = false,
     secrets?: vscode.SecretStorage,
-    legacyDefaultEndpoint = false
+    legacyDefaultEndpoint = false,
+    workspaceState?: Pick<vscode.Memento, 'get' | 'update'>
   ) {
     super(
       port,
@@ -149,7 +165,8 @@ class OpenCodeServer extends RealOpenCodeServer {
       simulateMissingCli,
       join('/tmp', `varro-server-test-${process.pid}-${++serverOwnershipPathSequence}.json`),
       secrets,
-      legacyDefaultEndpoint
+      legacyDefaultEndpoint,
+      workspaceState
     );
     // Filesystem coordination is exercised with real private files in process tests.
     const { processManager } = this as unknown as { processManager: OpenCodeProcess };
@@ -1763,7 +1780,8 @@ describe('automatic-port migration and admission', () => {
     expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('The listening process belongs to another OS user.'),
       { modal: true },
-      'Connect anyway'
+      'Connect anyway',
+      'Connect and trust'
     );
     const deletion = expect(server.request('DELETE', '/session/foreign')).rejects.toThrow(
       'cancelled'
@@ -1806,8 +1824,210 @@ describe('automatic-port migration and admission', () => {
     vscodeMock.window.showWarningMessage.mockResolvedValue('Start my server on another port');
     const url = await server.start();
     expect(url).toBe(server.url);
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      { modal: true },
+      'Start my server on another port',
+      'Connect anyway',
+      'Connect and trust'
+    );
     expect(children).toHaveLength(1);
     expect(new URL(server.url).port).not.toBe('4096');
+    await server.disconnect();
+  });
+
+  it.each(['different-user', 'unknown'] as const)(
+    'remembers %s consent for the exact workspace URL across server instances',
+    async (kind) => {
+      const workspaceState = createWorkspaceState();
+      const server = new OpenCodeServer(
+        4096,
+        true,
+        undefined,
+        false,
+        undefined,
+        false,
+        workspaceState
+      );
+      const { api } = configureManagedStartup(server);
+      vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+      vi.mocked(inspectLocalServerAccount).mockResolvedValue(
+        kind === 'different-user' ? { kind, identity: 'foreign' } : { kind: 'unknown' }
+      );
+      vscodeMock.window.showWarningMessage.mockResolvedValue('Connect and trust');
+
+      await expect(server.start()).resolves.toBe(server.url);
+      expect(workspaceState.values.get('varro.trustedServerUrls')).toEqual([server.url]);
+
+      const reconnect = new OpenCodeServer(
+        4096,
+        true,
+        undefined,
+        false,
+        undefined,
+        false,
+        workspaceState
+      );
+      const { api: reconnectApi } = configureManagedStartup(reconnect);
+      vi.mocked(reconnectApi.readHealthInfo).mockResolvedValue({
+        healthy: true,
+        version: '1.18.33',
+      });
+      vi.mocked(inspectLocalServerAccount).mockClear();
+      vscodeMock.window.showWarningMessage.mockClear();
+
+      await expect(reconnect.start()).resolves.toBe(reconnect.url);
+      expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
+      expect(inspectLocalServerAccount).toHaveBeenCalled();
+      await server.disconnect();
+      await reconnect.disconnect();
+    }
+  );
+
+  it('does not remember Connect anyway consent', async () => {
+    const workspaceState = createWorkspaceState();
+    const first = new OpenCodeServer(
+      4096,
+      true,
+      undefined,
+      false,
+      undefined,
+      false,
+      workspaceState
+    );
+    const { api } = configureManagedStartup(first);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({
+      kind: 'different-user',
+      identity: 'foreign',
+    });
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect anyway');
+    await expect(first.start()).resolves.toBe(first.url);
+    expect(workspaceState.values.has('varro.trustedServerUrls')).toBe(false);
+
+    const second = new OpenCodeServer(
+      4096,
+      true,
+      undefined,
+      false,
+      undefined,
+      false,
+      workspaceState
+    );
+    const { api: secondApi } = configureManagedStartup(second);
+    vi.mocked(secondApi.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vscodeMock.window.showWarningMessage.mockClear();
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect anyway');
+    await expect(second.start()).resolves.toBe(second.url);
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledOnce();
+    await first.disconnect();
+    await second.disconnect();
+  });
+
+  it('ignores malformed stored trust entries and trusts only the current exact URL', async () => {
+    const workspaceState = createWorkspaceState({
+      'varro.trustedServerUrls': [
+        'not a url',
+        42,
+        'ftp://127.0.0.1:4096',
+        'http://127.0.0.1:50000',
+      ],
+    });
+    const server = new OpenCodeServer(
+      4096,
+      true,
+      undefined,
+      false,
+      undefined,
+      false,
+      workspaceState
+    );
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({
+      kind: 'different-user',
+      identity: 'foreign',
+    });
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect and trust');
+    await expect(server.start()).resolves.toBe(server.url);
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledOnce();
+    expect(workspaceState.values.get('varro.trustedServerUrls')).toEqual([
+      'http://127.0.0.1:50000',
+      server.url,
+    ]);
+    await server.disconnect();
+  });
+
+  it('clears stored trust and invalidates current consent on forget', async () => {
+    const workspaceState = createWorkspaceState();
+    const server = new OpenCodeServer(
+      4096,
+      true,
+      undefined,
+      false,
+      undefined,
+      false,
+      workspaceState
+    );
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({
+      kind: 'different-user',
+      identity: 'foreign',
+    });
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect and trust');
+    await server.start();
+    expect(workspaceState.values.get('varro.trustedServerUrls')).toEqual([server.url]);
+
+    await server.forgetTrustedServers();
+    expect(workspaceState.values.has('varro.trustedServerUrls')).toBe(false);
+    expect(server.status.state).toBe('running');
+
+    vscodeMock.window.showWarningMessage.mockClear();
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect anyway');
+    vi.mocked(fetch).mockResolvedValue(new Response('{}'));
+    await server.request('GET', '/config');
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledWith(
+      expect.stringContaining('The listening process belongs to another OS user.'),
+      { modal: true },
+      'Connect anyway',
+      'Connect and trust'
+    );
+    expect(server.status.state).toBe('running');
+    await server.disconnect();
+  });
+
+  it('still connects once when trust persistence fails and reports the failure', async () => {
+    const workspaceState = createWorkspaceState();
+    workspaceState.update.mockRejectedValue(new Error('workspace state unavailable'));
+    const server = new OpenCodeServer(
+      4096,
+      true,
+      undefined,
+      false,
+      undefined,
+      false,
+      workspaceState
+    );
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({
+      kind: 'different-user',
+      identity: 'foreign',
+    });
+    vscodeMock.window.showWarningMessage
+      .mockResolvedValueOnce('Connect and trust')
+      .mockResolvedValueOnce(undefined);
+    await expect(server.start()).resolves.toBe(server.url);
+    expect(workspaceState.values.has('varro.trustedServerUrls')).toBe(false);
+    expect(loggerMock.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Could not remember trusted server')
+    );
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('could not remember this server')
+    );
+    expect(server.status.state).toBe('running');
     await server.disconnect();
   });
 });

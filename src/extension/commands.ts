@@ -661,6 +661,21 @@ export function registerCommands(
       }
     ),
 
+    vscode.commands.registerCommand('varro.server.forgetTrustedServers', async () => {
+      try {
+        await server.forgetTrustedServers();
+        logger.info('Forgot trusted OpenCode servers');
+      } catch (err) {
+        const message = `Failed to forget trusted servers: ${err instanceof Error ? err.message : String(err)}`;
+        logger.error(message);
+        errorHub.report({
+          code: 'server-start',
+          message,
+          actions: [{ title: 'Show Output', run: () => logger.show() }],
+        });
+      }
+    }),
+
     vscode.commands.registerCommand('varro.chat.addTerminalSelectionToContext', async () => {
       const targetViewId = sidebar.captureContextTarget();
       try {

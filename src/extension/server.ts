@@ -23,6 +23,7 @@ import {
   withStartupDeadline,
 } from '../shared/startup';
 import type { StartupPhase } from '../shared/startup';
+import type { Persistence } from '../shared/persistence';
 import {
   OpenCodeProcess,
   type OpenCodePortSetting,
@@ -62,6 +63,7 @@ import { readLocalServerConnectionInfo } from './server-connection-info';
 import type { ServerConnectionInfo } from './server-connection-info';
 import { ServerConnectionAdmission } from './server-connection-admission';
 import { ServerConnectionMonitor } from './server-connection-monitor';
+import { HostPersistence } from './host-persistence';
 import {
   isSupportedOpenCodeVersion,
   minimumVersion,
@@ -138,6 +140,18 @@ class SeparateAutomaticServerRequested extends Error {
   override readonly name = 'SeparateAutomaticServerRequested';
 }
 
+const TRUSTED_SERVER_URLS_KEY = 'varro.trustedServerUrls';
+
+function isStoredServerUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export class OpenCodeServer extends EventEmitter {
   private static readonly START_DISPOSED_MESSAGE = START_CANCELLED_MESSAGE;
   /** Lets the owning window relaunch first; followers then reuse its new registration. */
@@ -188,6 +202,8 @@ export class OpenCodeServer extends EventEmitter {
   private backgroundJudgeModel: BackgroundJudgeModelResolver | undefined;
   private readonly admission: ServerConnectionAdmission;
   private readonly connectionMonitor: ServerConnectionMonitor;
+  private readonly trustedServers?: Persistence;
+  private trustedServerWrites: Promise<void> = Promise.resolve();
   private preserveExistingProcess = false;
   private registeredEndpoint = false;
   private externalEndpoint = false;
@@ -201,9 +217,11 @@ export class OpenCodeServer extends EventEmitter {
     simulateMissingCli = false,
     ownershipLeasePath?: string,
     private readonly secrets?: vscode.SecretStorage,
-    private readonly legacyDefaultEndpoint = false
+    private readonly legacyDefaultEndpoint = false,
+    workspaceState?: Pick<vscode.Memento, 'get' | 'update'>
   ) {
     super();
+    if (workspaceState) this.trustedServers = new HostPersistence(workspaceState);
     this.processManager = new OpenCodeProcess(
       port,
       autoStart,
@@ -216,7 +234,7 @@ export class OpenCodeServer extends EventEmitter {
       () => inspectLocalServerAccount(this.processManager.port),
       async (account, url) => {
         // Background healing must not interrupt the user. The visible error offers a restart.
-        if (this.recovery.quiet) return false;
+        if (this.recovery.quiet) return 'cancel';
         const description =
           account.kind === 'different-user'
             ? 'The listening process belongs to another OS user.'
@@ -227,12 +245,13 @@ export class OpenCodeServer extends EventEmitter {
           ...(this.processManager.isAutomaticPort &&
           !this.registeredEndpoint &&
           this._status.state !== 'running'
-            ? ['Start my server on another port', 'Connect anyway']
-            : ['Connect anyway'])
+            ? ['Start my server on another port', 'Connect anyway', 'Connect and trust']
+            : ['Connect anyway', 'Connect and trust'])
         );
         if (answer === 'Start my server on another port')
           throw new SeparateAutomaticServerRequested();
-        return answer === 'Connect anyway';
+        if (answer === 'Connect and trust') return 'trust';
+        return answer === 'Connect anyway' ? 'connect' : 'cancel';
       },
       async () => {
         const url = this.url;
@@ -246,6 +265,18 @@ export class OpenCodeServer extends EventEmitter {
         )
           this.registeredEndpoint = true;
         return managed;
+      },
+      () => this.readTrustedServerUrls().includes(this.url),
+      async (url) => {
+        try {
+          await this.rememberTrustedServer(url);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          logger.warn(`Could not remember trusted server: ${message}`);
+          await vscode.window.showWarningMessage(
+            `Varro could not remember this server and will ask again next time: ${message}`
+          );
+        }
       }
     );
     this.connectionMonitor = new ServerConnectionMonitor({
@@ -2299,6 +2330,38 @@ export class OpenCodeServer extends EventEmitter {
 
   async disconnect() {
     await this.disposeResources({ stopProcess: false });
+  }
+
+  async forgetTrustedServers(): Promise<void> {
+    this.admission.invalidateConsent();
+    try {
+      await this.enqueueTrustedServerWrite(async () => {
+        if (this.trustedServers) await this.trustedServers.remove(TRUSTED_SERVER_URLS_KEY);
+      });
+    } finally {
+      this.admission.invalidateConsent();
+    }
+  }
+
+  private readTrustedServerUrls(): string[] {
+    const stored = this.trustedServers?.get<unknown>(TRUSTED_SERVER_URLS_KEY);
+    if (!Array.isArray(stored)) return [];
+    return [...new Set(stored.filter(isStoredServerUrl))];
+  }
+
+  private rememberTrustedServer(url: string): Promise<void> {
+    return this.enqueueTrustedServerWrite(async () => {
+      if (!this.trustedServers) return;
+      const urls = this.readTrustedServerUrls();
+      if (urls.includes(url)) return;
+      await this.trustedServers.set(TRUSTED_SERVER_URLS_KEY, [...urls, url]);
+    });
+  }
+
+  private enqueueTrustedServerWrite(operation: () => Promise<void>): Promise<void> {
+    const next = this.trustedServerWrites.catch(() => {}).then(operation);
+    this.trustedServerWrites = next.catch(() => {});
+    return next;
   }
 
   updateLaunchSettings(options: { autoStart: boolean; command: string }) {

@@ -1949,6 +1949,36 @@ describe('varro.server.restart', () => {
   });
 });
 
+describe('varro.server.forgetTrustedServers', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('clears trusted servers through the server instance', async () => {
+    const forgetTrustedServers = vi.fn().mockResolvedValue(undefined);
+    register('/repo', { forgetTrustedServers });
+
+    await runCommand('varro.server.forgetTrustedServers');
+
+    expect(forgetTrustedServers).toHaveBeenCalledOnce();
+    expect(errorHubMock.report).not.toHaveBeenCalled();
+  });
+
+  it('reports a failure to clear trusted servers', async () => {
+    register('/repo', {
+      forgetTrustedServers: vi.fn().mockRejectedValue(new Error('workspace state unavailable')),
+    });
+
+    await runCommand('varro.server.forgetTrustedServers');
+
+    expect(errorHubMock.report).toHaveBeenCalledWith({
+      code: 'server-start',
+      message: 'Failed to forget trusted servers: workspace state unavailable',
+      actions: [{ title: 'Show Output', run: expect.any(Function) }],
+    });
+  });
+});
+
 describe('varro.showOutput', () => {
   it('shows the extension output channel', async () => {
     vi.clearAllMocks();
