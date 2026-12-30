@@ -361,6 +361,17 @@ For unregistered servers, unknown-owner consent covers only the current connecti
 and requires a new decision on reconnect. Concurrent callers share the decision; disposal invalidates late
 answers. Refusal blocks subsequent requests rather than starting retry prompts.
 
+Both consent warnings offer `Connect and trust`, which stores the exact endpoint URL in
+Varro's per-workspace extension state (`varro.trustedServerUrls`) only after post-dialog
+listener revalidation succeeds. Trust suppresses only the modal for that exact URL in that
+workspace for both account warnings; fresh OS inspection, timeout blocking, managed-verification
+rules, and lifecycle restrictions still apply. `Cancel` refuses, and `Connect anyway`
+grants only the existing connection consent without storing workspace trust.
+`Varro: Forget Trusted Servers` clears the stored URLs and invalidates
+current consent so the next verification asks again without resetting admission or marking
+the running server as errored. If the workspace write fails, the connection proceeds once
+without stored trust and Varro warns that it will ask again.
+
 Once the running connection has a complete same-user PID/birth/account identity,
 routine REST traffic reuses that confirmed connection. A managed lease must identify
 the same PID and birth identity. The request path checks the endpoint, registration,

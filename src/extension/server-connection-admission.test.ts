@@ -1,19 +1,36 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LocalServerAccount } from './process-inspection';
-import { ServerConnectionAdmission } from './server-connection-admission';
+import {
+  ServerConnectionAdmission,
+  type ServerConnectionConsent,
+} from './server-connection-admission';
 import { ProcessInspectionTimeoutError } from './process-inspection-error';
 
-function setup(account: LocalServerAccount = { kind: 'same-user', identity: 'first-process' }) {
+function setup(
+  account: LocalServerAccount = { kind: 'same-user', identity: 'first-process' },
+  trustedUrl?: string
+) {
   let url = 'http://127.0.0.1:4096';
   const inspect = vi.fn(async (): Promise<LocalServerAccount> => account);
-  const confirm = vi.fn(async () => true);
+  const confirm = vi.fn(async (): Promise<ServerConnectionConsent> => 'connect');
   const verifyManaged = vi.fn(async () => false);
-  const admission = new ServerConnectionAdmission(() => url, inspect, confirm, verifyManaged);
+  const isTrusted = vi.fn((candidate: string) => candidate === trustedUrl);
+  const trust = vi.fn(async () => {});
+  const admission = new ServerConnectionAdmission(
+    () => url,
+    inspect,
+    confirm,
+    verifyManaged,
+    isTrusted,
+    trust
+  );
   return {
     admission,
     inspect,
     confirm,
     verifyManaged,
+    isTrusted,
+    trust,
     setUrl: (value: string) => {
       url = value;
     },
@@ -62,7 +79,7 @@ describe('server connection admission', () => {
     expect(verifyManaged).toHaveBeenCalledTimes(2);
     expect(confirm).not.toHaveBeenCalled();
     verifyManaged.mockResolvedValue(false);
-    confirm.mockResolvedValue(false);
+    confirm.mockResolvedValue('cancel');
     vi.advanceTimersByTime(1001);
     await expect(admission.verify()).rejects.toThrow('left untouched');
     expect(confirm).toHaveBeenCalledOnce();
@@ -131,10 +148,10 @@ describe('server connection admission', () => {
       kind: 'different-user',
       identity: 'foreign-process',
     });
-    let answer!: (value: boolean) => void;
+    let answer!: (value: ServerConnectionConsent) => void;
     confirm.mockImplementation(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<ServerConnectionConsent>((resolve) => {
           answer = resolve;
         })
     );
@@ -148,7 +165,7 @@ describe('server connection admission', () => {
     await Promise.resolve();
     expect(used).toBe(false);
     expect(confirm).toHaveBeenCalledOnce();
-    answer(true);
+    answer('connect');
     await Promise.all([first, second, use]);
     expect(inspect).toHaveBeenCalledTimes(2);
     expect(admission.isExternal).toBe(true);
@@ -183,7 +200,7 @@ describe('server connection admission', () => {
     const { admission, inspect, confirm } = setup({ kind: 'unknown' });
     confirm.mockImplementation(async () => {
       inspect.mockResolvedValue({ kind: 'same-user', identity: 'recovered-process' });
-      return true;
+      return 'connect';
     });
     await admission.admit();
     expect(confirm).toHaveBeenCalledOnce();
@@ -197,7 +214,7 @@ describe('server connection admission', () => {
     const { admission, inspect, confirm } = setup({ kind: 'unknown' });
     confirm.mockImplementation(async () => {
       inspect.mockResolvedValue({ kind: 'different-user', identity: 'foreign-process' });
-      return true;
+      return 'connect';
     });
     await expect(admission.admit()).rejects.toThrow('listener changed');
     await expect(admission.verify()).rejects.toThrow('not been approved');
@@ -207,7 +224,7 @@ describe('server connection admission', () => {
     const { admission, inspect, confirm } = setup({ kind: 'unknown', identity: 'old' });
     confirm.mockImplementation(async () => {
       inspect.mockResolvedValue({ kind: 'same-user', identity: 'replacement' });
-      return true;
+      return 'connect';
     });
     await expect(admission.admit()).rejects.toThrow('listener changed');
   });
@@ -258,7 +275,7 @@ describe('server connection admission', () => {
     inspect.mockRejectedValueOnce(new ProcessInspectionTimeoutError('lsof timed out'));
     await expect(admission.verify()).rejects.toThrow('lsof timed out');
     inspect.mockResolvedValue({ kind: 'different-user', identity: 'replacement' });
-    confirm.mockResolvedValue(false);
+    confirm.mockResolvedValue('cancel');
     await expect(admission.verify()).rejects.toThrow('left untouched');
     await expect(admission.verify()).rejects.toThrow('not been approved');
     expect(confirm).toHaveBeenCalledOnce();
@@ -319,7 +336,7 @@ describe('server connection admission', () => {
     'leaves %s connections blocked after dismissal',
     async (kind) => {
       const { admission, confirm } = setup({ kind });
-      confirm.mockResolvedValue(false);
+      confirm.mockResolvedValue('cancel');
       await expect(admission.admit()).rejects.toThrow('left untouched');
       await expect(admission.verify()).rejects.toThrow('not been approved');
       expect(confirm).toHaveBeenCalledOnce();
@@ -368,10 +385,10 @@ describe('server connection admission', () => {
 
   it('invalidates an outstanding answer when disposed', async () => {
     const { admission, confirm } = setup({ kind: 'unknown' });
-    let answer!: (value: boolean) => void;
+    let answer!: (value: ServerConnectionConsent) => void;
     confirm.mockImplementation(
       () =>
-        new Promise<boolean>((resolve) => {
+        new Promise<ServerConnectionConsent>((resolve) => {
           answer = resolve;
         })
     );
@@ -379,9 +396,118 @@ describe('server connection admission', () => {
     const rejected = expect(pending).rejects.toThrow('connection changed');
     await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     admission.reset();
-    answer(true);
+    answer('connect');
     await rejected;
     await expect(admission.verify()).rejects.toThrow('not been approved');
+  });
+
+  it.each(['different-user', 'unknown'] as const)(
+    'trusted %s endpoint skips only the consent dialog, not inspection or managed verification',
+    async (kind) => {
+      const { admission, inspect, confirm, verifyManaged, trust, setUrl } = setup(
+        kind === 'different-user' ? { kind, identity: 'foreign' } : { kind: 'unknown' },
+        'http://127.0.0.1:4096'
+      );
+      await admission.admit();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(trust).not.toHaveBeenCalled();
+      expect(inspect).toHaveBeenCalledTimes(kind === 'unknown' ? 2 : 1);
+      if (kind === 'unknown') expect(verifyManaged).toHaveBeenCalledOnce();
+      await admission.verify(true, true);
+      expect(confirm).not.toHaveBeenCalled();
+
+      setUrl('http://127.0.0.1:50000');
+      admission.reset();
+      await admission.admit();
+      expect(confirm).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('does not let trust bypass managed verification or inspection timeouts', async () => {
+    const trusted = setup({ kind: 'unknown' }, 'http://127.0.0.1:4096');
+    trusted.verifyManaged.mockRejectedValue(new Error('managed listener changed'));
+    await expect(trusted.admission.admit()).rejects.toThrow('managed listener changed');
+    expect(trusted.confirm).not.toHaveBeenCalled();
+
+    const timedOut = setup(
+      { kind: 'different-user', identity: 'foreign' },
+      'http://127.0.0.1:4096'
+    );
+    timedOut.inspect.mockRejectedValue(new ProcessInspectionTimeoutError('lsof timed out'));
+    await expect(timedOut.admission.admit()).rejects.toThrow('lsof timed out');
+    expect(timedOut.confirm).not.toHaveBeenCalled();
+  });
+
+  it.each(['different-user', 'unknown'] as const)(
+    'remembers %s trust only after post-confirm listener validation succeeds',
+    async (kind) => {
+      const initial: LocalServerAccount =
+        kind === 'different-user' ? { kind, identity: 'old' } : { kind: 'unknown' };
+      const { admission, inspect, confirm, trust } = setup(initial);
+      confirm.mockResolvedValue('trust');
+      await admission.admit();
+      expect(trust).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4096');
+
+      const rejected = setup(initial);
+      rejected.confirm.mockImplementation(async () => {
+        rejected.inspect.mockResolvedValue({ kind: 'different-user', identity: 'replacement' });
+        return 'trust';
+      });
+      await expect(rejected.admission.admit()).rejects.toThrow('listener changed');
+      expect(rejected.trust).not.toHaveBeenCalled();
+      expect(inspect).toHaveBeenCalled();
+    }
+  );
+
+  it('does not remember one-shot Connect anyway consent', async () => {
+    const { admission, confirm, trust } = setup({ kind: 'different-user', identity: 'foreign' });
+    confirm.mockResolvedValue('connect');
+    await admission.admit();
+    expect(trust).not.toHaveBeenCalled();
+  });
+
+  it.each(['connect', 'trust'] as const)(
+    'forgets consent answered after invalidation while the dialog is open (%s)',
+    async (answer) => {
+      const { admission, confirm, trust } = setup({ kind: 'unknown' });
+      let resolve!: (value: ServerConnectionConsent) => void;
+      confirm.mockImplementation(
+        () =>
+          new Promise<ServerConnectionConsent>((done) => {
+            resolve = done;
+          })
+      );
+      const pending = admission.admit();
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      admission.invalidateConsent();
+      resolve(answer);
+      await pending;
+      expect(trust).not.toHaveBeenCalled();
+      confirm.mockResolvedValue('connect');
+      await admission.verify();
+      expect(confirm).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('does not let an in-flight trust write override a concurrent forget', async () => {
+    let trusted = new Set<string>();
+    const inspect = vi.fn(async (): Promise<LocalServerAccount> => ({ kind: 'unknown' }));
+    const confirm = vi.fn<() => Promise<ServerConnectionConsent>>().mockResolvedValue('trust');
+    const admission = new ServerConnectionAdmission(
+      () => 'http://127.0.0.1:4096',
+      inspect,
+      confirm,
+      async () => false,
+      (url) => trusted.has(url),
+      async (url) => {
+        trusted.add(url);
+        admission.invalidateConsent();
+        trusted = new Set();
+      }
+    );
+    await admission.admit();
+    await admission.verify();
+    expect(confirm).toHaveBeenCalledTimes(2);
   });
 
   it('never transfers admission across endpoint changes', async () => {

@@ -1403,7 +1403,7 @@ describe('OpenCodeProcess server ownership leases', () => {
         await expect(manager.refreshStartupRegistration()).resolves.toBe(true);
         expect(manager.hasCredentialVerifiedConnection).toBe(true);
         expect(manager.serverAuthorization).toBe(authorization);
-        const confirm = vi.fn(async () => true);
+        const confirm = vi.fn(async () => 'connect' as const);
         const admission = new ServerConnectionAdmission(
           () => manager.url,
           async () => ({ kind: 'unknown' }),
@@ -1952,7 +1952,7 @@ describe('OpenCodeProcess server ownership leases', () => {
       const inspect = vi.fn(async (): Promise<processInspection.LocalServerAccount> => ({
         kind: 'unknown',
       }));
-      const confirm = vi.fn(async () => true);
+      const confirm = vi.fn(async () => 'connect' as const);
       if (record !== 'late-lease') {
         await writeFile(`${path}.managed`, JSON.stringify(marker), { mode: 0o600 });
         if (record === 'lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
@@ -2053,7 +2053,7 @@ describe('OpenCodeProcess server ownership leases', () => {
         });
       }
       vi.spyOn(process, 'kill').mockReturnValue(true);
-      const confirm = vi.fn(async () => true);
+      const confirm = vi.fn(async () => 'connect' as const);
       await mkdir(directory, { recursive: true, mode: 0o700 });
       await writeFile(`${path}.managed`, JSON.stringify(lease), { mode: 0o600 });
       if (record === 'lease') await writeFile(path, JSON.stringify(lease), { mode: 0o600 });
@@ -2234,7 +2234,7 @@ describe('OpenCodeProcess server ownership leases', () => {
         }
         return { executable: marker.executable, birthIdentity: marker.birthIdentity };
       });
-      const confirm = vi.fn(async () => true);
+      const confirm = vi.fn(async () => 'connect' as const);
       await writeFile(`${path}.managed`, JSON.stringify(marker));
       const manager = new OpenCodeProcess('auto', true, '', false, path);
       manager.port = marker.port;
