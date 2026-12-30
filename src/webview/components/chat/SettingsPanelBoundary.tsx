@@ -3,7 +3,7 @@ import { type JSX } from '@solidjs/web';
 import { postMessage } from '../../lib/bridge';
 import { logError } from '../../lib/log';
 import { statusIcons } from '../../lib/status-icons';
-import { UiIcon } from '../UiIcon';
+import { ServiceAction, ServiceDetails, ServiceHeading } from '../ServiceStatus';
 
 export function SettingsPanelBoundary(props: {
   name: string;
@@ -28,38 +28,28 @@ export function SettingsPanelBoundary(props: {
           );
           return (
             <section class={props.panelClass} aria-label={props.name}>
-              <div class="server-status-surface settings-panel-error-surface" role="alert">
-                <div class="settings-panel-error-card">
-                  <h2 class="settings-panel-error-title">
-                    <UiIcon
-                      source={statusIcons.warningCircle}
-                      class="settings-panel-error-icon"
-                      width={20}
-                      height={20}
-                    />
-                    <span>{props.name} could not load</span>
-                  </h2>
-                  <p class="settings-panel-error-description">
-                    {importFailed()
-                      ? 'A required sidebar file is unavailable. This can happen after Varro is updated or reinstalled. Reload the sidebar to load the current files.'
-                      : 'This panel ran into a problem. Reload the sidebar to try again, or return to chat without reloading.'}
-                  </p>
+              <div class="server-status-surface" role="alert">
+                <div class="server-status-content">
+                  <ServiceHeading
+                    icon={statusIcons.warningCircle}
+                    tone="warning"
+                    title={`${props.name} could not load`}
+                    description={
+                      importFailed()
+                        ? 'A required sidebar file is unavailable. This can happen after Varro is updated or reinstalled. Reload the sidebar to load the current files.'
+                        : 'This panel ran into a problem. Reload the sidebar to try again, or return to chat without reloading.'
+                    }
+                  />
                   <Show when={!importFailed()}>
-                    <details class="settings-panel-error-details">
-                      <summary>Error details</summary>
-                      <pre>{error().message}</pre>
-                    </details>
+                    <ServiceDetails label="Error details" message={error().message} />
                   </Show>
                   <div class="settings-panel-error-actions">
-                    <button
-                      class="server-status-action-button"
-                      onClick={() => postMessage({ type: 'webview/reload' })}
-                    >
-                      <span>Reload sidebar</span>
-                    </button>
-                    <button class="server-status-secondary-button" onClick={props.onClose}>
-                      <span>Back to chat</span>
-                    </button>
+                    <ServiceAction onClick={() => postMessage({ type: 'webview/reload' })}>
+                      Reload sidebar
+                    </ServiceAction>
+                    <ServiceAction variant="secondary" onClick={props.onClose}>
+                      Back to chat
+                    </ServiceAction>
                   </div>
                 </div>
               </div>

@@ -58,7 +58,7 @@ describe('SettingsPanelBoundary', () => {
       'updated or reinstalled'
     );
     expect(document.body.querySelector('h2')?.textContent).toBe('Models could not load');
-    const icon = document.body.querySelector('.settings-panel-error-icon');
+    const icon = document.body.querySelector('.service-symbol');
     expect(icon?.parentElement?.tagName).toBe('H2');
     expect(icon?.getAttribute('aria-hidden')).toBe('true');
     expect(document.body.querySelector('details')).toBeNull();
@@ -105,7 +105,7 @@ describe('SettingsPanelBoundary', () => {
     flushSolid();
     expect(document.body.textContent).toContain('Invalid model catalog');
     expect(document.body.textContent).not.toContain('updated or reinstalled');
-    expect(document.body.querySelector('.settings-panel-error-description')?.textContent).toContain(
+    expect(document.body.querySelector('.server-status-heading p')?.textContent).toContain(
       'Reload the sidebar to try again'
     );
     const details = document.body.querySelector('details');

@@ -6,6 +6,7 @@ import { getLeafPathName } from '../../shared/path-display';
 import { postMessage } from '../lib/bridge';
 import { defaultAppState } from '../lib/state';
 import { folderIcon, warningTriangleIcon, xmarkIcon } from '../lib/ui-icons';
+import { ServiceActivity, ServiceHeading } from './ServiceStatus';
 import { UiIcon } from './UiIcon';
 
 const RECHECK_INTERVAL_MS = 3000;
@@ -121,25 +122,27 @@ export function RestartBlocked() {
         }
       }}
     >
-      <div class="restart-content">
-        <div>
-          <div class="restart-heading">
-            <span class="restart-symbol" data-warning={confirming() ? 'true' : undefined}>
-              <UiIcon
-                source={
-                  confirming() ? warningTriangleIcon : restarting() ? restartIcon : clockRestartIcon
-                }
-                width={21}
-                height={21}
-              />
-            </span>
-            <h2 id="restart-title">
-              {confirming()
-                ? 'Force restart OpenCode?'
-                : restarting()
-                  ? 'Restarting OpenCode'
-                  : 'Waiting to restart OpenCode'}
-            </h2>
+      <div class="server-status-content">
+        <ServiceHeading
+          id="restart-title"
+          live
+          icon={confirming() ? warningTriangleIcon : restarting() ? restartIcon : clockRestartIcon}
+          tone={confirming() ? 'error' : 'waiting'}
+          title={
+            confirming()
+              ? 'Force restart OpenCode?'
+              : restarting()
+                ? 'Restarting OpenCode'
+                : 'Waiting to restart OpenCode'
+          }
+          description={
+            confirming()
+              ? `Restarting now may interrupt ${sessions()}. Keep waiting to let ${count() === 1 ? 'it' : 'them'} finish.`
+              : restarting()
+                ? 'Varro will reconnect when OpenCode is ready.'
+                : `Keep this view visible. OpenCode will restart when ${sessions()} ${count() === 1 ? 'finishes' : 'finish'}.`
+          }
+          action={
             <Show when={phase() === 'waiting'}>
               <button
                 type="button"
@@ -151,23 +154,15 @@ export function RestartBlocked() {
                 <UiIcon source={xmarkIcon} width={17} height={17} />
               </button>
             </Show>
-          </div>
-          <p id="restart-description" aria-live="polite" aria-atomic="true">
-            {confirming()
-              ? `Restarting now may interrupt ${sessions()}. Keep waiting to let ${count() === 1 ? 'it' : 'them'} finish.`
-              : restarting()
-                ? 'Varro will reconnect when OpenCode is ready.'
-                : `Keep this view visible. OpenCode will restart when ${sessions()} ${count() === 1 ? 'finishes' : 'finish'}.`}
-          </p>
-        </div>
+          }
+        />
         <Show when={!restarting()}>
           <ActiveProjects />
         </Show>
         <Show when={!confirming()}>
-          <p class="restart-activity" role="status">
-            <span class="restart-spinner motion-safe:animate-spin" aria-hidden="true" />
+          <ServiceActivity>
             {restarting() ? 'Restarting…' : `Checking every ${RECHECK_INTERVAL_MS / 1000} seconds`}
-          </p>
+          </ServiceActivity>
         </Show>
         <Show when={!restarting()}>
           <div class="restart-actions">
@@ -187,7 +182,7 @@ export function RestartBlocked() {
               }}
               type="button"
               class={confirming() ? 'restart-confirm' : 'restart-force'}
-              aria-describedby={confirming() ? 'restart-description' : undefined}
+              aria-describedby={confirming() ? 'restart-title-description' : undefined}
               onClick={requestForceRestart}
             >
               <Show when={confirming()}>

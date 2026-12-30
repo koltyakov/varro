@@ -4,11 +4,14 @@ import {
   checkCircleIcon,
   lockIcon,
   navArrowRightIcon,
+  refreshIcon,
   searchIcon,
+  warningCircleIcon,
   chatBubbleQuestionIcon,
 } from '../lib/ui-icons';
 import type { Provider } from '../types';
 import { SetupLink, SetupStep } from './OpenCodeSetup';
+import { ServiceAction, ServiceHeading } from './ServiceStatus';
 import { UiIcon } from './UiIcon';
 
 export type ConnectionChoice = 'chatgpt' | 'api' | 'all';
@@ -48,22 +51,21 @@ export function ConnectionSetup(props: {
           }
         />
         <Show when={props.checking}>
-          <h2 aria-live="polite">
-            {props.lookupFailed ? 'Couldn’t load models' : 'Checking available models...'}
-          </h2>
-          <p>
-            {props.lookupFailed
-              ? 'OpenCode is running, but the model list didn’t load. Check the connection and try again.'
-              : 'OpenCode is running. We’re checking which models you can use without signing in.'}
-          </p>
+          <ServiceHeading
+            live
+            icon={props.lookupFailed ? warningCircleIcon : searchIcon}
+            tone={props.lookupFailed ? 'warning' : 'waiting'}
+            title={props.lookupFailed ? 'Couldn’t load models' : 'Checking available models...'}
+            description={
+              props.lookupFailed
+                ? 'OpenCode is running, but the model list didn’t load. Check the connection and try again.'
+                : 'OpenCode is running. We’re checking which models you can use without signing in.'
+            }
+          />
           <Show when={props.lookupFailed}>
-            <button
-              class="server-status-action-button"
-              type="button"
-              onClick={() => void props.retry()}
-            >
+            <ServiceAction icon={refreshIcon} onClick={() => void props.retry()}>
               Check again
-            </button>
+            </ServiceAction>
           </Show>
         </Show>
         <Show when={!props.checking}>
@@ -71,32 +73,34 @@ export function ConnectionSetup(props: {
             when={props.freeModel && !accounts()}
             fallback={
               <>
-                <h2>Choose an AI service</h2>
-                <p>
-                  OpenCode is ready. Pick the service that will receive your questions and any code
-                  you share.
-                </p>
-                <Show when={supportsChatGPT()}>
-                  <Choice
-                    icon={chatBubbleQuestionIcon}
-                    label="Sign in with ChatGPT"
-                    description="Via Codex · Your plan limits apply"
-                    onClick={() => props.connect('chatgpt')}
-                  />
-                </Show>
-                <Choice
+                <ServiceHeading
                   icon={lockIcon}
-                  label="Use an API key"
-                  description="Your provider may bill for usage"
-                  onClick={() => props.connect('api')}
+                  title="Choose an AI service"
+                  description="OpenCode is ready. Pick the service that will receive your questions and any code you share."
                 />
-                <Choice
-                  icon={searchIcon}
-                  label="Browse all providers"
-                  description="See other accounts and services"
-                  onClick={() => props.connect('all')}
-                />
-                <p class="text-vscode-muted">
+                <div class="setup-choices">
+                  <Show when={supportsChatGPT()}>
+                    <Choice
+                      icon={chatBubbleQuestionIcon}
+                      label="Sign in with ChatGPT"
+                      description="Via Codex · Your plan limits apply"
+                      onClick={() => props.connect('chatgpt')}
+                    />
+                  </Show>
+                  <Choice
+                    icon={lockIcon}
+                    label="Use an API key"
+                    description="Your provider may bill for usage"
+                    onClick={() => props.connect('api')}
+                  />
+                  <Choice
+                    icon={searchIcon}
+                    label="Browse all providers"
+                    description="See other accounts and services"
+                    onClick={() => props.connect('all')}
+                  />
+                </div>
+                <p class="service-hint">
                   If you use AI at work, check which service your team supports.
                 </p>
                 <SetupLink
@@ -106,29 +110,26 @@ export function ConnectionSetup(props: {
               </>
             }
           >
-            <h2>OpenCode is ready</h2>
-            <p>You can start with a free model now. No sign-in or API key needed.</p>
+            <ServiceHeading
+              icon={checkCircleIcon}
+              tone="success"
+              title="OpenCode is ready"
+              description="You can start with a free model now. No sign-in or API key needed."
+            />
             <div class="setup-card">
               <div class="flex items-start gap-2">
-                <UiIcon
-                  source={checkCircleIcon}
-                  class="text-vscode-success"
-                  width={18}
-                  height={18}
-                />
+                <UiIcon source={chatBubbleQuestionIcon} width={18} height={18} />
                 <div>
                   <strong>{props.freeModel?.name}</strong>
-                  <p>Via OpenCode · Usage limits apply</p>
+                  <p class="service-hint">Via OpenCode · Usage limits apply</p>
                 </div>
               </div>
-              <button type="button" class="server-status-action-button" onClick={start}>
-                Start chatting for free <span aria-hidden="true">→</span>
-              </button>
             </div>
-            <button type="button" class="setup-link" onClick={() => setAccounts(true)}>
+            <ServiceAction onClick={start}>Start chatting for free</ServiceAction>
+            <ServiceAction variant="link" icon={lockIcon} onClick={() => setAccounts(true)}>
               Connect my own account instead
-            </button>
-            <p class="border-t border-vscode-border-soft pt-4 text-vscode-muted">
+            </ServiceAction>
+            <p class="service-hint border-t border-vscode-border-soft pt-4">
               OpenCode sends your messages and shared code to the model provider. You can switch
               models later in Varro.
             </p>
@@ -145,8 +146,8 @@ export function ConnectionSetup(props: {
 
 function Choice(props: { icon: string; label: string; description: string; onClick: () => void }) {
   return (
-    <button type="button" class="setup-card setup-choice" onClick={props.onClick}>
-      <UiIcon source={props.icon} class="text-vscode-accent" width={18} height={18} />
+    <button type="button" class="setup-choice" onClick={props.onClick}>
+      <UiIcon source={props.icon} width={18} height={18} />
       <span class="flex-1">
         <strong class="block">{props.label}</strong>
         {props.description}

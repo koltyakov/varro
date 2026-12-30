@@ -601,24 +601,6 @@
   border-radius: var(--radius-control);
 }
 
-.provider-connect-oauth-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  flex: none;
-  color: var(--color-vscode-accent);
-  background: color-mix(in srgb, var(--color-vscode-accent) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-vscode-accent) 22%, transparent);
-  border-radius: 50%;
-}
-
-.provider-connect-oauth-icon .ui-icon {
-  width: 20px;
-  height: 20px;
-}
-
 .provider-connect-oauth-title {
   font-size: 12px;
   font-weight: 600;
@@ -987,7 +969,82 @@
   }
 }
 
-/* MCP authorization content is short; size to it instead of scrolling a fixed frame. */
+/* Only account dialogs use the service palette. Other modals share the provider shell. */
+.service-dialog {
+  --color-vscode-muted: var(--service-muted);
+  --color-vscode-border: var(--service-line);
+  --color-vscode-input-fg: var(--service-title);
+  --color-vscode-input-bg: var(--service-list);
+  --color-vscode-input-border: var(--service-border);
+  --color-vscode-toolbar-hover: var(--service-button);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.service-dialog .provider-connect-header {
+  gap: 10px;
+  padding-block: 15px;
+}
+
+.service-dialog :is(.provider-connect-footer, .provider-connect-actions) {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.service-dialog
+  :is(
+    .provider-connect-intro,
+    .provider-connect-oauth-copy,
+    .provider-connect-field,
+    .provider-connect-back,
+    .provider-connect-footer,
+    .provider-connect-footer button,
+    .provider-connect-subtitle
+  ) {
+  font-size: 12px;
+}
+
+.service-dialog :is(.provider-connect-back, .provider-connect-footer button) {
+  color: var(--service-accent);
+}
+
+.service-dialog
+  :is(
+    .provider-connect-options,
+    .provider-connect-oauth-handoff,
+    .provider-connect-method:not(:hover)
+  ) {
+  background: var(--service-list);
+  border-color: var(--service-line);
+  box-shadow: none;
+}
+
+.service-dialog
+  :is(
+    .provider-connect-primary,
+    .provider-connect-secondary,
+    .provider-connect-danger,
+    .provider-connect-method
+  ) {
+  height: auto;
+  min-height: var(--provider-connect-control-height);
+  padding-block: 7px;
+  line-height: 17px;
+}
+
+.service-dialog .provider-connect-primary {
+  color: var(--service-on-primary);
+  background: var(--service-primary);
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.service-dialog .provider-connect-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--service-primary) 88%, black);
+}
+
+/* Short sign-in steps fit their content without reserving space for a picker. */
+.service-dialog:has(.provider-connect-body:not(.is-provider-list)),
 .provider-connect-dialog.mcp-auth-dialog {
   height: auto;
 }

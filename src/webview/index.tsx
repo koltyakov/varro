@@ -104,18 +104,20 @@ function trackEditorLayoutSettling() {
 export function showBootstrapFailure(root: HTMLElement) {
   const fallback = document.createElement('div');
   fallback.setAttribute('role', 'alert');
-  fallback.style.cssText =
-    'box-sizing:border-box;display:flex;min-height:100vh;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;font-family:system-ui,sans-serif;color:var(--vscode-errorForeground,#f48771);background:var(--vscode-sideBar-background,#181818)';
-
-  const title = document.createElement('strong');
+  fallback.className = 'server-status-surface varro-startup-error';
+  const content = document.createElement('div');
+  content.className = 'server-status-content';
+  const title = document.createElement('h2');
   title.textContent = 'Something went wrong';
-  const message = document.createElement('span');
+  const message = document.createElement('p');
   message.textContent = 'Varro could not start. Reload the sidebar to try again.';
   const button = document.createElement('button');
   button.type = 'button';
+  button.className = 'server-status-action-button';
   button.textContent = 'Reload sidebar';
   button.addEventListener('click', () => postMessage({ type: 'webview/reload' }));
-  fallback.append(title, message, button);
+  content.append(title, message, button);
+  fallback.append(content);
   root.replaceChildren(fallback);
 }
 

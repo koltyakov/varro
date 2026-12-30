@@ -32,7 +32,8 @@ import { arrowLeftIcon, checkIcon, lockIcon, navArrowDownIcon } from '../lib/ui-
 import { CopyIconButton } from './CopyIconButton';
 import type { ConnectionChoice } from './ConnectionSetup';
 import { SetupLink, SetupStep } from './OpenCodeSetup';
-import { DialogCloseButton } from './DialogCloseButton';
+import { ProviderDialogHeader } from './ProviderDialogHeader';
+import { ServiceAction, ServiceActivity, ServiceHeading } from './ServiceStatus';
 import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
@@ -459,30 +460,28 @@ export function ProviderConnectionDialog(props: {
       <div class="provider-connect-overlay">
         <div
           ref={modalFocus()}
-          class="provider-connect-dialog"
+          class="provider-connect-dialog service-dialog"
           role="dialog"
           aria-modal="true"
           aria-labelledby="provider-connect-title"
         >
-          <div class="provider-connect-header">
-            <div>
-              <div id="provider-connect-title" class="provider-connect-title">
-                {props.setup && authorization()?.method === 'auto'
-                  ? 'Finish in your browser'
-                  : props.setup === 'api'
-                    ? 'Use an API key'
-                    : props.setup === 'chatgpt'
-                      ? 'Sign in with ChatGPT'
-                      : props.reauthentication
-                        ? 'Re-authenticate provider'
-                        : 'Connect provider'}
-              </div>
-              <Show when={selectedProvider()}>
-                {(provider) => <div class="provider-connect-subtitle">{provider().name}</div>}
-              </Show>
-            </div>
-            <DialogCloseButton onClick={close} />
-          </div>
+          <ProviderDialogHeader
+            id="provider-connect-title"
+            icon={lockIcon}
+            title={
+              props.setup && authorization()?.method === 'auto'
+                ? 'Finish in your browser'
+                : props.setup === 'api'
+                  ? 'Use an API key'
+                  : props.setup === 'chatgpt'
+                    ? 'Sign in with ChatGPT'
+                    : props.reauthentication
+                      ? 'Re-authenticate provider'
+                      : 'Connect provider'
+            }
+            provider={selectedProvider()?.name}
+            onClose={close}
+          />
 
           <div class={['provider-connect-body', { 'is-provider-list': !providerID() }]}>
             <Show
@@ -658,9 +657,6 @@ export function ProviderConnectionDialog(props: {
                         </Show>
                         <Show when={method().type === 'oauth' && visiblePrompts().length === 0}>
                           <div class="provider-connect-oauth-handoff">
-                            <div class="provider-connect-oauth-icon" aria-hidden="true">
-                              <UiIcon source={lockIcon} width={20} height={20} />
-                            </div>
                             <div>
                               <div class="provider-connect-oauth-title">
                                 Continue with {selectedProvider()?.name}
@@ -893,25 +889,32 @@ export function ProviderConnectionDialog(props: {
           >
             <div class="server-status-content">
               <SetupStep connect back={close} />
-              <UiIcon source={lockIcon} width={24} height={24} class="text-vscode-accent" />
-              <h2 id="setup-handoff-title">Finish in your browser</h2>
-              <p>
-                Sign in with ChatGPT, then come back to Varro. We’ll check for your connection here.
-              </p>
-              <div class="setup-card" role="status">
-                <span class="flex items-center gap-2 text-vscode-success">
+              <ServiceHeading
+                icon={lockIcon}
+                id="setup-handoff-title"
+                title="Finish in your browser"
+                description="Sign in with ChatGPT, then come back to Varro. We’ll check for your connection here."
+              />
+              <div class="setup-card setup-progress">
+                <span class="flex items-center gap-2">
                   <UiIcon source={checkIcon} /> OpenCode is running
                 </span>
-                <span class="border-t border-vscode-border-soft pt-2">Waiting for sign-in</span>
+                <ServiceActivity>Waiting for sign-in</ServiceActivity>
               </div>
               <SetupLink primary label="Reopen sign-in page" url={authorization()?.url ?? ''} />
-              <button type="button" class="setup-link" onClick={close}>
-                Choose another service
-              </button>
-              <button type="button" class="setup-link" onClick={() => setShowSignInDetails(true)}>
-                {canPasteRedirect() ? 'Paste a redirect URL' : 'Show sign-in details'}
-              </button>
-              <p class="text-vscode-muted">
+              <div class="server-status-recovery-actions">
+                <ServiceAction icon={arrowLeftIcon} variant="link" onClick={close}>
+                  Choose another service
+                </ServiceAction>
+                <ServiceAction
+                  icon={navArrowDownIcon}
+                  variant="link"
+                  onClick={() => setShowSignInDetails(true)}
+                >
+                  {canPasteRedirect() ? 'Paste a redirect URL' : 'Show sign-in details'}
+                </ServiceAction>
+              </div>
+              <p class="service-hint">
                 You can cancel and come back later. You won’t need to install OpenCode again.
               </p>
             </div>

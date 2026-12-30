@@ -27,7 +27,7 @@ import { routingStore } from './lib/stores/routing-store';
 import { observeSurfaceContrast } from './lib/theme';
 import { statusIcons } from './lib/status-icons';
 import { wifiIcon } from './lib/ui-icons';
-import { UiIcon } from './components/UiIcon';
+import { ServiceAction, ServiceHeading, ServiceLoading } from './components/ServiceStatus';
 import { RalphForm } from './components/ralph/RalphForm';
 
 function renderAppError(error: Accessor<unknown>) {
@@ -190,19 +190,21 @@ function WorkspaceLoading() {
       <Show when={isChatTab}>
         <LoadingChatTabNotice />
       </Show>
-      <div class="server-status-surface" role="status" aria-label="Loading workspace">
-        <div class="flex items-center gap-[8px]" aria-hidden="true">
-          <span class="loading-dot" />
-          <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
-          <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
-        </div>
-        <Show when={defaultAppState.startupWaitingForPlugins()}>
-          <p class="text-[12px] text-vscode-muted">Waiting for OpenCode plugins to activate</p>
-          <p class="max-w-[420px] px-4 text-center text-[12px] text-vscode-muted">
-            {defaultAppState.startupAddonWarning() ??
-              'OpenCode has not identified which addon is delaying activation. Check its server log for details.'}
-          </p>
-        </Show>
+      <div class="server-status-surface">
+        <ServiceLoading ariaLabel="Loading workspace">
+          <Show when={defaultAppState.startupWaitingForPlugins()}>
+            <div class="server-status-content">
+              <ServiceHeading
+                icon={statusIcons.clock}
+                title="Waiting for OpenCode plugins to activate"
+                description={
+                  defaultAppState.startupAddonWarning() ??
+                  'OpenCode has not identified which addon is delaying activation. Check its server log for details.'
+                }
+              />
+            </div>
+          </Show>
+        </ServiceLoading>
       </div>
     </>
   );
@@ -212,20 +214,15 @@ function ErrorFallback(props: { err: Error }) {
   return (
     <div class="server-status-surface h-full">
       <div class="server-status-content">
-        <UiIcon
-          source={statusIcons.warningCircle}
-          class="h-8 w-8 text-vscode-error"
-          width={32}
-          height={32}
+        <ServiceHeading
+          icon={statusIcons.warningCircle}
+          tone="error"
+          title="Something went wrong"
+          description={getErrorMessage(props.err)}
         />
-        <p class="text-sm text-vscode-error">Something went wrong</p>
-        <p class="text-xs text-vscode-muted">{getErrorMessage(props.err)}</p>
-        <button
-          class="server-status-action-button"
-          onClick={() => postMessage({ type: 'webview/reload' })}
-        >
+        <ServiceAction onClick={() => postMessage({ type: 'webview/reload' })}>
           Reload sidebar
-        </button>
+        </ServiceAction>
       </div>
     </div>
   );

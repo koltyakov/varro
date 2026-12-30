@@ -1,3 +1,6 @@
+import arrowRightIcon from 'iconoir/icons/arrow-right.svg';
+import serverIcon from 'iconoir/icons/server.svg';
+import windowsIcon from 'iconoir/icons/windows.svg';
 import { Match, Show, Switch, createSignal, onCleanup } from 'solid-js';
 import {
   OPENCODE_INSTALL_COMMAND,
@@ -13,10 +16,12 @@ import {
   folderIcon,
   navArrowLeftIcon,
   openNewWindowIcon,
+  refreshIcon,
   searchIcon,
   terminalIcon,
 } from '../lib/ui-icons';
 import { CopyIconButton } from './CopyIconButton';
+import { ServiceAction, ServiceActivity, ServiceDetails, ServiceHeading } from './ServiceStatus';
 import { UiIcon } from './UiIcon';
 
 export function setupAction(action: SetupAction) {
@@ -25,20 +30,22 @@ export function setupAction(action: SetupAction) {
 
 export function SetupLink(props: { url: string; label: string; primary?: boolean }) {
   return (
-    <button
-      type="button"
-      class={props.primary ? 'server-status-action-button' : 'setup-link'}
+    <ServiceAction
+      icon={openNewWindowIcon}
+      variant={props.primary ? 'primary' : 'link'}
       onClick={() => postMessage({ type: 'vscode/open-external', payload: { url: props.url } })}
     >
-      {props.label} <UiIcon source={openNewWindowIcon} width={13} height={13} />
-    </button>
+      {props.label}
+    </ServiceAction>
   );
 }
 
 export function SetupStep(props: { connect?: boolean; back?: () => void }) {
   return (
-    <div class="setup-step" data-step={props.connect ? 'connect' : 'install'}>
-      <span>{props.connect ? '2 of 2 / Connect' : '1 of 2 / Install'}</span>
+    <div class="setup-step">
+      <span>
+        <b>{props.connect ? '2 of 2' : '1 of 2'}</b> {props.connect ? 'Connect' : 'Install'}
+      </span>
       <Show when={props.back}>
         <button type="button" onClick={() => props.back?.()}>
           <UiIcon source={navArrowLeftIcon} width={12} height={12} /> Back
@@ -55,7 +62,7 @@ export function SetupCommand(props: {
   hint?: string;
 }) {
   return (
-    <div class="server-status-command setup-card">
+    <div class="server-status-command">
       <strong class="flex items-center gap-2">
         <UiIcon source={props.path ? folderIcon : terminalIcon} width={16} height={16} />
         {props.label}
@@ -71,7 +78,7 @@ export function SetupCommand(props: {
         <CopyIconButton text={props.text} label={props.path ? 'path' : 'command'} />
       </div>
       <Show when={props.hint}>
-        <p>{props.hint}</p>
+        <p class="service-hint">{props.hint}</p>
       </Show>
     </div>
   );
@@ -90,35 +97,39 @@ function CheckingInstall(props: { locate: () => void }) {
   onCleanup(() => clearInterval(timer));
   return (
     <>
-      <UiIcon source={searchIcon} width={24} height={24} class="text-vscode-accent" />
-      <h2>{checking() ? 'Looking for OpenCode...' : 'Still can’t find OpenCode'}</h2>
-      <p>
-        Watch the install in the <strong>OpenCode Install</strong> terminal. You can keep working
-        while it runs.
-      </p>
-      <div class="setup-card" role="status">
-        <strong>
-          {checking() ? 'Checking for OpenCode here' : 'Automatic checks have stopped'}
-        </strong>
-        <p>
-          {checking()
-            ? 'Next, we’ll check which models are ready.'
-            : 'When the install finishes, check again or choose the installed file.'}
-        </p>
-      </div>
-      <button
-        type="button"
-        class="server-status-action-button"
-        onClick={() => setupAction('show-terminal')}
+      <ServiceHeading
+        icon={searchIcon}
+        tone={checking() ? 'waiting' : 'warning'}
+        title={checking() ? 'Looking for OpenCode...' : 'Still can’t find OpenCode'}
+        description={
+          <>
+            Watch the install in the <strong>OpenCode Install</strong> terminal. You can keep
+            working while it runs.
+          </>
+        }
+      />
+      <Show
+        when={checking()}
+        fallback={
+          <p class="service-hint" role="status">
+            Automatic checks have stopped. When the install finishes, check again or choose the
+            installed file.
+          </p>
+        }
       >
-        Show terminal <UiIcon source={terminalIcon} />
-      </button>
-      <button type="button" class="setup-link" onClick={() => setupAction('check')}>
-        Check again
-      </button>
-      <button type="button" class="setup-link" onClick={props.locate}>
-        Choose an installed copy
-      </button>
+        <ServiceActivity>Checking for OpenCode every 3 seconds</ServiceActivity>
+      </Show>
+      <ServiceAction icon={terminalIcon} onClick={() => setupAction('show-terminal')}>
+        Show terminal
+      </ServiceAction>
+      <div class="server-status-recovery-actions">
+        <ServiceAction variant="link" icon={refreshIcon} onClick={() => setupAction('check')}>
+          Check again
+        </ServiceAction>
+        <ServiceAction variant="link" icon={folderIcon} onClick={props.locate}>
+          Choose an installed copy
+        </ServiceAction>
+      </div>
     </>
   );
 }
@@ -162,18 +173,17 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
         when={!host()?.attachOnly}
         fallback={
           <>
-            <h2>Connect to OpenCode</h2>
-            <p>
-              This window connects to a server you manage. Install and start OpenCode on the server
-              host or inside its container.
-            </p>
-            <button
-              type="button"
-              class="server-status-action-button"
+            <ServiceHeading
+              icon={serverIcon}
+              title="Connect to OpenCode"
+              description="This window connects to a server you manage. Install and start OpenCode on the server host or inside its container."
+            />
+            <ServiceAction
+              icon={refreshIcon}
               onClick={() => postMessage({ type: 'server/restart' })}
             >
               Try connecting again
-            </button>
+            </ServiceAction>
             <SetupLink label="Install instructions" url={OPENCODE_INSTALL_DOCS_URL} />
           </>
         }
@@ -184,12 +194,11 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
         <Switch>
           <Match when={step() === 'welcome'}>
             <img src={flight} alt="" class="setup-flight" />
-            <h2>Ask about your code</h2>
-            <p>
-              Find where a feature starts or get help making sense of an unfamiliar file in VS Code.
-            </p>
-            <div class="setup-card">
-              <span class="setup-label">Example chat</span>
+            <ServiceHeading
+              title="Ask about your code"
+              description="Find where a feature starts or get help making sense of an unfamiliar file in VS Code."
+            />
+            <div class="setup-chat" role="group" aria-label="Example chat">
               <p class="setup-example">Where does this app start?</p>
               <div class="flex items-start gap-2">
                 <Show when={state.emptyStateLogoUri}>
@@ -205,24 +214,19 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
               <strong>OpenCode</strong> is the coding assistant behind this chat. Install it here,
               then try a free model if one is available.
             </p>
-            <button
-              type="button"
-              class="server-status-action-button"
-              onClick={() => setStep('install')}
-            >
-              Set up OpenCode <span aria-hidden="true">→</span>
-            </button>
-            <button type="button" class="setup-link" onClick={() => setStep('locate')}>
+            <ServiceAction icon={arrowRightIcon} onClick={() => setStep('install')}>
+              Set up OpenCode
+            </ServiceAction>
+            <ServiceAction icon={folderIcon} variant="link" onClick={() => setStep('locate')}>
               I already have OpenCode
-            </button>
+            </ServiceAction>
           </Match>
           <Match when={step() === 'locate'}>
-            <UiIcon source={folderIcon} width={24} height={24} class="text-vscode-accent" />
-            <h2>Help Varro find OpenCode</h2>
-            <p>
-              Varro couldn’t find OpenCode in this window. If you already installed it, point Varro
-              to the file.
-            </p>
+            <ServiceHeading
+              icon={folderIcon}
+              title="Help Varro find OpenCode"
+              description="Varro couldn’t find OpenCode in this window. If you already installed it, point Varro to the file."
+            />
             <div class="setup-card">
               <strong>{location()}</strong>
               <p>
@@ -232,38 +236,41 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
                   : 'Varro will save its location in Settings.'}
               </p>
             </div>
-            <button type="button" class="server-status-action-button" onClick={choose}>
-              {windows() ? 'Choose opencode.exe' : 'Choose OpenCode file'}{' '}
-              <UiIcon source={folderIcon} />
-            </button>
-            <button type="button" class="setup-link" onClick={() => setupAction('check')}>
-              Check again
-            </button>
-            <Show when={props.detail.searchedPaths?.length}>
-              <details>
-                <summary>Show search details</summary>
-                <pre class="server-status-reason">{props.detail.searchedPaths?.join('\n')}</pre>
-              </details>
-            </Show>
+            <ServiceAction icon={folderIcon} onClick={choose}>
+              {windows() ? 'Choose opencode.exe' : 'Choose OpenCode file'}
+            </ServiceAction>
+            <div class="server-status-recovery-actions">
+              <ServiceAction variant="link" icon={refreshIcon} onClick={() => setupAction('check')}>
+                Check again
+              </ServiceAction>
+              <Show when={props.detail.searchedPaths?.length}>
+                <ServiceDetails
+                  label="Show search details"
+                  message={props.detail.searchedPaths?.join('\n') ?? ''}
+                />
+              </Show>
+            </div>
           </Match>
           <Match when={step() === 'checking'}>
             <CheckingInstall locate={() => setStep('locate')} />
           </Match>
           <Match when={windows()}>
-            <h2>Get OpenCode for Windows</h2>
-            <p>
-              You need the command-line tool.{' '}
-              {host()?.remote
-                ? 'Download and unzip it on the remote Windows host.'
-                : 'Download and unzip it on this computer.'}
-            </p>
+            <ServiceHeading
+              icon={windowsIcon}
+              title="Get OpenCode for Windows"
+              description={
+                host()?.remote
+                  ? 'Download and unzip the command-line tool on the remote Windows host.'
+                  : 'Download and unzip the command-line tool on this computer.'
+              }
+            />
             <div class="setup-card">
               <strong>
                 OpenCode v2 · Windows {host()?.arch === 'arm64' ? 'ARM64' : host()?.arch}
               </strong>
               <p>ZIP file from opencode.ai</p>
-              <SetupLink label="Download OpenCode" primary url={download()} />
             </div>
+            <SetupLink label="Download OpenCode" primary url={download()} />
             <ol class="list-decimal space-y-2 pl-5">
               <li>Unzip the download into a folder you want to keep.</li>
               <li>
@@ -271,22 +278,27 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
                 {host()?.remote ? 'use it in this window' : 'save its location in Settings'}.
               </li>
             </ol>
-            <button type="button" class="setup-link" onClick={choose}>
-              <UiIcon source={folderIcon} /> Choose opencode.exe
-            </button>
-            <SetupLink label="Other Windows downloads" url={OPENCODE_INSTALL_DOCS_URL} />
+            <div class="server-status-recovery-actions">
+              <ServiceAction variant="link" icon={folderIcon} onClick={choose}>
+                Choose opencode.exe
+              </ServiceAction>
+              <SetupLink label="Other Windows downloads" url={OPENCODE_INSTALL_DOCS_URL} />
+            </div>
           </Match>
           <Match when={step() === 'install'}>
-            <h2>Install OpenCode</h2>
-            <p>
-              {wsl()
-                ? 'Install OpenCode inside WSL, even if you have it on Windows.'
-                : !supportsTerminals()
-                  ? 'Run this command in a terminal on the computer that hosts this project.'
-                  : host()?.remote
-                    ? 'Install OpenCode on the remote host using this window’s terminal.'
-                    : 'Use the VS Code terminal to install OpenCode on this computer.'}
-            </p>
+            <ServiceHeading
+              icon={terminalIcon}
+              title="Install OpenCode"
+              description={
+                wsl()
+                  ? 'Install OpenCode inside WSL, even if you have it on Windows.'
+                  : !supportsTerminals()
+                    ? 'Run this command in a terminal on the computer that hosts this project.'
+                    : host()?.remote
+                      ? 'Install OpenCode on the remote host using this window’s terminal.'
+                      : 'Use the VS Code terminal to install OpenCode on this computer.'
+              }
+            />
             <SetupCommand
               label={location()}
               text={command()}
@@ -297,19 +309,21 @@ export function OpenCodeSetup(props: { detail: ServerErrorDetail }) {
               }
             />
             <Show when={supportsTerminals()}>
-              <button type="button" class="server-status-action-button" onClick={install}>
-                Run install in terminal <UiIcon source={terminalIcon} />
-              </button>
+              <ServiceAction icon={terminalIcon} onClick={install}>
+                Run install in terminal
+              </ServiceAction>
             </Show>
-            <SetupLink label="Other ways to install" url={OPENCODE_INSTALL_DOCS_URL} />
-            <p class="text-vscode-muted">
+            <p class="service-hint">
               {supportsTerminals()
                 ? 'When the command finishes, come back here. Varro will check for OpenCode.'
                 : 'When the command finishes, come back here and choose Check again.'}
             </p>
-            <button type="button" class="setup-link" onClick={() => setupAction('check')}>
-              Check again
-            </button>
+            <div class="server-status-recovery-actions">
+              <SetupLink label="Other ways to install" url={OPENCODE_INSTALL_DOCS_URL} />
+              <ServiceAction variant="link" icon={refreshIcon} onClick={() => setupAction('check')}>
+                Check again
+              </ServiceAction>
+            </div>
           </Match>
         </Switch>
       </Show>

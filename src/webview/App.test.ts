@@ -507,8 +507,10 @@ describe('AppRoot', () => {
       expect.stringContaining('Error: initialization failed')
     );
     expect(appMocks.cleanupBridge).not.toHaveBeenCalled();
-    const errorIcon = container?.querySelector<HTMLElement>('.ui-icon.text-vscode-error');
-    expect(errorIcon?.style.getPropertyValue('--ui-icon-width')).toBe('32px');
+    const errorIcon = container?.querySelector<HTMLElement>(
+      '.service-symbol[data-tone="error"] .ui-icon'
+    );
+    expect(errorIcon?.style.getPropertyValue('--ui-icon-width')).toBe('21px');
     expect(errorIcon?.getAttribute('aria-hidden')).toBe('true');
     expect(errorIcon?.style.getPropertyValue('--ui-icon-mask')).toBe(
       toCssUrl(statusIcons.warningCircle)

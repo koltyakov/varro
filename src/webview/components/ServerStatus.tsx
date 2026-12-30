@@ -1,3 +1,14 @@
+import folderWarningIcon from 'iconoir/icons/folder-warning.svg';
+import driveIcon from 'iconoir/icons/hard-drive.svg';
+import journalIcon from 'iconoir/icons/journal-page.svg';
+import linkErrorIcon from 'iconoir/icons/link-xmark.svg';
+import windowIcon from 'iconoir/icons/multi-window.svg';
+import networkIcon from 'iconoir/icons/network-left.svg';
+import restartIcon from 'iconoir/icons/restart.svg';
+import serverIcon from 'iconoir/icons/server-connection.svg';
+import powerIcon from 'iconoir/icons/system-shut.svg';
+import wifiOffIcon from 'iconoir/icons/wifi-off.svg';
+import wifiWarningIcon from 'iconoir/icons/wifi-warning.svg';
 import { Match, Show, Switch, createMemo, createSignal, onCleanup } from 'solid-js';
 import { OPENCODE_UPDATE_REQUIRED_PREFIX } from '../../shared/opencode-compatibility';
 import { describeInstallMethod, OPENCODE_UPGRADE_COMMAND } from '../../shared/opencode-install';
@@ -5,10 +16,24 @@ import type { ServerErrorDetail } from '../../shared/protocol';
 import { supportsTerminals } from '../host/extensions';
 import { postMessage } from '../lib/bridge';
 import { defaultAppState } from '../lib/state';
-import { statusIcons } from '../lib/status-icons';
-import { folderIcon, terminalIcon } from '../lib/ui-icons';
+import {
+  clockIcon,
+  downloadIcon,
+  folderIcon,
+  refreshIcon,
+  searchIcon,
+  settingsIcon,
+  terminalIcon,
+  warningCircleIcon,
+} from '../lib/ui-icons';
 import { OpenCodeSetup, SetupCommand, setupAction } from './OpenCodeSetup';
-import { UiIcon } from './UiIcon';
+import {
+  ServiceAction,
+  ServiceActivity,
+  ServiceDetails,
+  ServiceHeading,
+  ServiceLoading,
+} from './ServiceStatus';
 
 function restartServer() {
   postMessage({ type: 'server/restart' });
@@ -22,38 +47,39 @@ function openSettings(query: string) {
   postMessage({ type: 'vscode/open-settings', payload: { query } });
 }
 
-function ServiceHeading(props: {
-  icon: string;
-  tone: 'warning' | 'error' | 'waiting';
-  title: string;
-  description: string;
+function RecoveryActions(props: {
+  settings?: string;
+  restart?: string;
+  log?: string;
+  details?: string;
 }) {
   return (
-    <div class="server-status-heading">
-      <UiIcon
-        source={props.icon}
-        class={
-          props.tone === 'error'
-            ? 'text-vscode-error'
-            : props.tone === 'warning'
-              ? 'text-vscode-warning'
-              : 'text-vscode-accent'
-        }
-        width={24}
-        height={24}
-      />
-      <h2>{props.title}</h2>
-      <p class="whitespace-pre-line">{props.description}</p>
+    <div class="server-status-recovery-actions">
+      <Show when={props.restart}>
+        <ServiceAction variant="link" icon={restartIcon} onClick={restartServer}>
+          {props.restart}
+        </ServiceAction>
+      </Show>
+      <Show when={props.settings}>
+        {(setting) => (
+          <ServiceAction variant="link" icon={settingsIcon} onClick={() => openSettings(setting())}>
+            Open Settings
+          </ServiceAction>
+        )}
+      </Show>
+      <Show when={props.log}>
+        <ServiceAction
+          variant="link"
+          icon={props.log === 'Show Output' ? terminalIcon : journalIcon}
+          onClick={showOutput}
+        >
+          {props.log}
+        </ServiceAction>
+      </Show>
+      <Show when={props.details !== undefined}>
+        <ServiceDetails message={props.details ?? ''} />
+      </Show>
     </div>
-  );
-}
-
-function Details(props: { message: string }) {
-  return (
-    <details>
-      <summary>Technical details</summary>
-      <pre class="server-status-reason">{props.message}</pre>
-    </details>
   );
 }
 
@@ -66,19 +92,14 @@ function Connecting(props: { waiting: boolean }) {
     <Show
       when={props.waiting || elapsed() >= 5}
       fallback={
-        <>
-          <div class="flex items-center gap-2" aria-hidden="true">
-            <span class="loading-dot" />
-            <span class="loading-dot" style={{ 'animation-delay': '0.3s' }} />
-            <span class="loading-dot" style={{ 'animation-delay': '0.6s' }} />
-          </div>
-          <p role="status">Connecting to OpenCode...</p>
-        </>
+        <ServiceLoading>
+          <span>Connecting to OpenCode...</span>
+        </ServiceLoading>
       }
     >
       <div class="server-status-content">
         <ServiceHeading
-          icon={statusIcons.clock}
+          icon={props.waiting ? windowIcon : serverIcon}
           tone="waiting"
           title={props.waiting ? 'Waiting for another window' : 'Connecting to OpenCode...'}
           description={
@@ -89,16 +110,14 @@ function Connecting(props: { waiting: boolean }) {
         />
         <Show
           when={props.waiting}
-          fallback={<p class="text-vscode-muted">Still connecting · {elapsed()} seconds</p>}
+          fallback={<ServiceActivity quiet>Still connecting · {elapsed()} seconds</ServiceActivity>}
         >
           <div class="setup-card">
             <strong>If startup seems stuck</strong>
             <p>Check the other window for a prompt. Save your work there before reloading it.</p>
           </div>
         </Show>
-        <button type="button" class="setup-link" onClick={showOutput}>
-          Show connection log
-        </button>
+        <RecoveryActions log="Show connection log" />
       </div>
     </Show>
   );
@@ -158,7 +177,7 @@ export function ServerStatus() {
           <Match when={detail().kind === 'cli-path-invalid'}>
             <div class="server-status-content">
               <ServiceHeading
-                icon={folderIcon}
+                icon={folderWarningIcon}
                 tone="warning"
                 title="Can’t find OpenCode"
                 description="The saved path no longer points to an OpenCode file. If you moved it, choose its new location."
@@ -166,25 +185,21 @@ export function ServerStatus() {
               <Show when={detail().configuredCommand}>
                 <SetupCommand label="Saved path" text={detail().configuredCommand ?? ''} path />
               </Show>
-              <button
-                type="button"
-                class="server-status-action-button"
-                onClick={() => setupAction('choose')}
+              <ServiceAction icon={folderIcon} onClick={() => setupAction('choose')}>
+                Choose OpenCode file
+              </ServiceAction>
+              <ServiceAction
+                variant="link"
+                icon={searchIcon}
+                onClick={() => setupAction('automatic')}
               >
-                Choose OpenCode file <UiIcon source={folderIcon} />
-              </button>
-              <button type="button" class="setup-link" onClick={() => setupAction('automatic')}>
                 Use automatic detection
-              </button>
-              <div class="server-status-recovery-actions">
-                <button type="button" onClick={() => openSettings('varro.server.command')}>
-                  Open Settings
-                </button>
-                <button type="button" onClick={showOutput}>
-                  Show Output
-                </button>
-              </div>
-              <Details message={message()} />
+              </ServiceAction>
+              <RecoveryActions
+                settings="varro.server.command"
+                log="Show Output"
+                details={message()}
+              />
             </div>
           </Match>
           <Match
@@ -246,8 +261,8 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
   return (
     <div class="server-status-content">
       <ServiceHeading
-        icon={waiting() ? statusIcons.clock : statusIcons.download}
-        tone={waiting() ? 'waiting' : 'warning'}
+        icon={waiting() ? clockIcon : failed() ? warningCircleIcon : downloadIcon}
+        tone={waiting() ? 'waiting' : failed() && !locked() ? 'error' : 'warning'}
         title={
           waiting()
             ? 'Update on hold'
@@ -264,9 +279,9 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
           <strong>When the sessions finish</strong>
           <p>Choose Check again to retry the update. Varro checks for running sessions first.</p>
         </div>
-        <button type="button" class="server-status-action-button" onClick={restartServer}>
+        <ServiceAction icon={refreshIcon} onClick={restartServer}>
           Check again
-        </button>
+        </ServiceAction>
       </Show>
       <Show when={command()}>
         {(text) => (
@@ -280,9 +295,8 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
               text={text()}
             />
             <Show when={supportsTerminals()}>
-              <button
-                type="button"
-                class="server-status-action-button"
+              <ServiceAction
+                icon={terminalIcon}
                 onClick={() =>
                   postMessage({
                     type: 'terminal/run',
@@ -290,10 +304,10 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
                   })
                 }
               >
-                Run update in terminal <UiIcon source={terminalIcon} />
-              </button>
+                Run update in terminal
+              </ServiceAction>
             </Show>
-            <p class="text-vscode-muted">
+            <p class="service-hint">
               {locked()
                 ? supportsTerminals()
                   ? 'Close the update terminal when it finishes so Varro can start OpenCode again.'
@@ -303,27 +317,12 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
           </>
         )}
       </Show>
-      <div class="server-status-recovery-actions">
-        <Show when={!waiting()}>
-          <button type="button" onClick={restartServer}>
-            Restart OpenCode
-          </button>
-        </Show>
-        <Show when={!waiting() && props.detail.settingId}>
-          <button
-            type="button"
-            onClick={() => openSettings(props.detail.settingId ?? 'varro.server')}
-          >
-            Open Settings
-          </button>
-        </Show>
-        <button type="button" onClick={showOutput}>
-          Show update log
-        </button>
-      </div>
-      <Show when={!waiting()}>
-        <Details message={props.message} />
-      </Show>
+      <RecoveryActions
+        restart={waiting() ? undefined : 'Restart OpenCode'}
+        settings={waiting() ? undefined : props.detail.settingId}
+        log="Show update log"
+        details={waiting() ? undefined : props.message}
+      />
     </div>
   );
 }
@@ -331,17 +330,23 @@ function UpdateState(props: { message: string; detail: ServerErrorDetail }) {
 function FailureState(props: { message: string; detail: ServerErrorDetail }) {
   const port = () => /failed to bind (?:local server )?port|EADDRINUSE/i.test(props.message);
   const disk = () => /disk is full|no space left on device/i.test(props.message);
-  const title = () => {
-    if (port()) return 'OpenCode couldn’t start';
+  const heading = () => {
+    if (port()) return { title: 'OpenCode couldn’t start', icon: networkIcon };
     switch (props.detail.kind) {
       case 'server-crashed':
-        return 'OpenCode stopped';
+        return {
+          title: 'OpenCode stopped',
+          icon: props.detail.retrying ? restartIcon : warningCircleIcon,
+        };
       case 'server-unresponsive':
-        return 'OpenCode is not responding';
+        return {
+          title: 'OpenCode is not responding',
+          icon: props.detail.retrying ? wifiWarningIcon : wifiOffIcon,
+        };
       case 'server-not-starting':
-        return 'OpenCode is not starting';
+        return { title: 'OpenCode is not starting', icon: powerIcon };
       default:
-        return 'OpenCode is unavailable';
+        return { title: 'OpenCode is unavailable', icon: linkErrorIcon };
     }
   };
   const description = () => {
@@ -354,9 +359,9 @@ function FailureState(props: { message: string; detail: ServerErrorDetail }) {
   return (
     <div class="server-status-content">
       <ServiceHeading
-        icon={statusIcons.warningCircle}
-        tone="error"
-        title={title()}
+        icon={disk() ? driveIcon : heading().icon}
+        tone={props.detail.retrying ? 'warning' : 'error'}
+        title={heading().title}
         description={description()}
       />
       <Show when={port()}>
@@ -367,50 +372,31 @@ function FailureState(props: { message: string; detail: ServerErrorDetail }) {
             Reload the window after changing it.
           </p>
         </div>
-        <button
-          type="button"
-          class="server-status-action-button"
-          onClick={() => openSettings('varro.server.port')}
-        >
+        <ServiceAction icon={settingsIcon} onClick={() => openSettings('varro.server.port')}>
           Open port setting
-        </button>
+        </ServiceAction>
       </Show>
       <Show when={props.detail.retrying}>
-        <div class="setup-card" role="status">
+        <ServiceActivity>
           {props.detail.kind === 'server-unresponsive'
             ? 'Waiting for OpenCode to respond. Varro will reconnect automatically.'
             : 'Trying to restart automatically'}
-        </div>
+        </ServiceActivity>
       </Show>
       <Show when={!port()}>
-        <button
-          type="button"
-          class="server-status-action-button"
+        <ServiceAction
+          icon={props.detail.retrying ? terminalIcon : restartIcon}
           onClick={() => (props.detail.retrying ? showOutput() : restartServer())}
         >
           {props.detail.retrying ? 'Show Output' : 'Restart OpenCode'}
-        </button>
+        </ServiceAction>
       </Show>
-      <div class="server-status-recovery-actions">
-        <Show when={port() && !props.detail.retrying}>
-          <button type="button" onClick={restartServer}>
-            Retry startup
-          </button>
-        </Show>
-        <Show when={!port()}>
-          <button type="button" onClick={() => openSettings('varro.server')}>
-            Open Settings
-          </button>
-        </Show>
-        <Show when={port() || !props.detail.retrying}>
-          <button type="button" onClick={showOutput}>
-            Show Output
-          </button>
-        </Show>
-      </div>
-      <Show when={port() || disk()}>
-        <Details message={props.message} />
-      </Show>
+      <RecoveryActions
+        restart={port() && !props.detail.retrying ? 'Retry startup' : undefined}
+        settings={port() ? undefined : 'varro.server'}
+        log={port() || !props.detail.retrying ? 'Show Output' : undefined}
+        details={port() || disk() ? props.message : undefined}
+      />
     </div>
   );
 }

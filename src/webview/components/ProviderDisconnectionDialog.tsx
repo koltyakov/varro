@@ -6,8 +6,8 @@ import { postMessage } from '../lib/bridge';
 import { client } from '../lib/client';
 import { modalFocus } from '../lib/modal-focus';
 import { openProviderLogout } from '../lib/provider-setup';
-import { arrowLeftIcon } from '../lib/ui-icons';
-import { DialogCloseButton } from './DialogCloseButton';
+import { arrowLeftIcon, lockIcon } from '../lib/ui-icons';
+import { ProviderDialogHeader } from './ProviderDialogHeader';
 import { Notice } from './Notice';
 import { UiIcon } from './UiIcon';
 
@@ -122,22 +122,18 @@ export function ProviderDisconnectionDialog(props: {
       <div class="provider-connect-overlay">
         <div
           ref={modalFocus()}
-          class="provider-connect-dialog"
+          class="provider-connect-dialog service-dialog"
           role="dialog"
           aria-modal="true"
           aria-labelledby="provider-disconnect-title"
         >
-          <div class="provider-connect-header">
-            <div>
-              <div id="provider-disconnect-title" class="provider-connect-title">
-                Disconnect provider
-              </div>
-              <Show when={selectedProvider()}>
-                {(provider) => <div class="provider-connect-subtitle">{provider().name}</div>}
-              </Show>
-            </div>
-            <DialogCloseButton onClick={props.onClose} />
-          </div>
+          <ProviderDialogHeader
+            id="provider-disconnect-title"
+            title="Disconnect provider"
+            icon={lockIcon}
+            provider={selectedProvider()?.name}
+            onClose={props.onClose}
+          />
 
           <div class={['provider-connect-body', { 'is-provider-list': !selectedProviderID() }]}>
             <Show

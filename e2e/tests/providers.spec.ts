@@ -435,15 +435,15 @@ test('returns to the same draft when the Models module cannot load', async ({ pa
     );
     for (const offset of labelOffsets) expect(offset).toBeLessThanOrEqual(0.5);
     const heading = errorPanel.getByRole('heading', { name: 'Models could not load' });
-    const icon = await heading.locator('.settings-panel-error-icon').boundingBox();
-    const title = await heading.locator('span:not(.ui-icon)').boundingBox();
+    const icon = await heading.locator('.service-symbol').boundingBox();
+    const title = await heading.locator('.service-title').boundingBox();
     expect(icon).not.toBeNull();
     expect(title).not.toBeNull();
     expect(icon!.x + icon!.width).toBeLessThan(title!.x);
     expect(
       Math.abs(icon!.y + icon!.height / 2 - (title!.y + title!.height / 2))
     ).toBeLessThanOrEqual(0.5);
-    const card = errorPanel.locator('.settings-panel-error-card');
+    const card = errorPanel.locator('.server-status-content');
     const bounds = await card.boundingBox();
     expect(bounds).not.toBeNull();
     expect(bounds!.x).toBeGreaterThanOrEqual(0);
