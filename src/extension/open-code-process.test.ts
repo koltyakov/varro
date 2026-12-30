@@ -6162,6 +6162,7 @@ describe('OpenCodeProcess config ownership', () => {
         grep: 'allow',
         webfetch: 'allow',
         execute: 'allow',
+        opencode_models: 'allow',
       },
     });
   });

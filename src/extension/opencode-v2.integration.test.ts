@@ -3105,6 +3105,8 @@ describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn 
       return;
     }
     expect(offered).toContain('execute');
+    // The fixture model ignores instructions, but real ones obey this and never fetch the page.
+    expect(JSON.stringify(request?.messages)).not.toContain('Do not call `execute`');
     const tool = messages
       .flatMap((message) => message.parts)
       .find((part) => part.type === 'tool' && part.tool === 'execute');

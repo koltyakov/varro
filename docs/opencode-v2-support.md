@@ -238,6 +238,10 @@ agent denied it and lost web access, so it now allows `execute`. A regression te
 runs that agent on the released server: it can read a page, while shell, file
 writes, and OpenCode API calls from the same script stay blocked.
 
+OpenCode tells the model not to call `execute` when no Code Mode tool is permitted,
+even though `fetch()` would work. Ask therefore also allows `opencode_models`, a
+read-only search of the model catalog, and its prompt points URLs at `fetch()`.
+
 Code Mode can also call the OpenCode API under the new `opencode_api` permission,
 and session tools now ask for `opencode_session_*`. Auto approve treats these as
 built-in actions, so a broad grant such as `opencode_*` does not skip review.
