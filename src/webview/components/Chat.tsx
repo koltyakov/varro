@@ -49,6 +49,7 @@ import { closeSettingsPanels, leaveSettingsPanel } from '../lib/settings-panels'
 import { selectSession, deleteSessionImmediately, refreshRoutingState } from '../hooks/useOpenCode';
 import { normalizeSessionTitle } from '../../shared/session-title';
 import { ChatWorkspace } from './chat/ChatWorkspace';
+import { countStatusSessions, getStatusSessions } from './chat/status-sessions';
 import { openSessionAsEditor, openSessionInSidebar } from './chat/SessionActionsMenu';
 import { hasComposerAttachments } from './chat-input/interrupted-sends';
 import { ConnectionSetup, type ConnectionChoice } from './ConnectionSetup';
@@ -128,19 +129,6 @@ import {
 } from '../lib/subagent-sessions-view';
 import { readWebviewInstanceContext } from '../lib/state-stored-values';
 import { isSessionTransferHidden } from '../lib/session-transfer';
-
-type HeaderSessionCounts = {
-  running: number;
-  attention: number;
-  failed: number;
-  planReady: number;
-  completed: number;
-  sidebarRunning: number;
-  sidebarAttention: number;
-  sidebarFailed: number;
-  sidebarPlanReady: number;
-  sidebarCompleted: number;
-};
 
 type PublishedUnreadState = {
   kind: 'completed' | 'plan-ready';
@@ -810,45 +798,37 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     const session = sessionsById().get(sessionId);
     return normalizeSessionTitle(session?.title) || 'New Chat';
   };
-  const headerSessionCounts = createMemo(() => {
+  // The badge counts and the badge menu share this list, so they always agree.
+  const sidebarStatusSessions = createMemo(() => {
     const indicators = sessionIndicators();
-    return getHeaderSessionCounts(
-      recentSessions(),
-      state.activeSessionId,
-      isEditorSurface ? false : showSessionPicker(),
-      (sessionId) =>
-        isStablyDirectlyRunningSession(sessionId) && !indicators.pendingIds.has(sessionId),
-      (sessionId) => indicators.attentionIds.has(sessionId),
-      (sessionId) => indicators.failedIds.has(sessionId) && isSessionFailureUnread(sessionId),
-      (session) =>
-        indicators.planReadyIds.has(session.id) &&
-        isSessionUnread(session.id, getSessionPlanUpdatedAt(session.id, session.time.updated)),
-      (session) => indicators.newlyCompletedIds.has(session.id)
-    );
+    return getStatusSessions(recentSessions(), (session, status) => {
+      switch (status) {
+        case 'running':
+          return (
+            isStablyDirectlyRunningSession(session.id) && !indicators.pendingIds.has(session.id)
+          );
+        case 'pending':
+          return indicators.pendingIds.has(session.id);
+        case 'attention':
+          return indicators.attentionIds.has(session.id);
+        case 'failed':
+          return indicators.failedIds.has(session.id) && isSessionFailureUnread(session.id);
+        case 'plan-ready':
+          return (
+            indicators.planReadyIds.has(session.id) &&
+            isSessionUnread(session.id, getSessionPlanUpdatedAt(session.id, session.time.updated))
+          );
+        case 'completed':
+          return indicators.newlyCompletedIds.has(session.id);
+      }
+    });
   });
-  const runningSessionsCount = () => headerSessionCounts().running;
-  const pendingSessionCounts = createMemo(() => {
-    const indicators = sessionIndicators();
-    return getHeaderSessionCounts(
-      recentSessions(),
-      state.activeSessionId,
-      isEditorSurface ? false : showSessionPicker(),
-      (sessionId) => indicators.pendingIds.has(sessionId),
-      () => false,
-      () => false,
-      () => false,
-      () => false
-    );
+  const headerStatusSessions = createMemo(() => {
+    const entries = sidebarStatusSessions();
+    if (!isEditorSurface && showSessionPicker()) return entries;
+    return entries.filter((entry) => entry.session.id !== state.activeSessionId);
   });
-  const attentionSessionsCount = () => headerSessionCounts().attention;
-  const failedSessionsCount = () => headerSessionCounts().failed;
-  const planReadySessionsCount = () => headerSessionCounts().planReady;
-  const completedSessionsCount = () => headerSessionCounts().completed;
-  const sessionSidebarRunningCount = () => headerSessionCounts().sidebarRunning;
-  const sessionSidebarAttentionCount = () => headerSessionCounts().sidebarAttention;
-  const sessionSidebarFailedCount = () => headerSessionCounts().sidebarFailed;
-  const sessionSidebarPlanReadyCount = () => headerSessionCounts().sidebarPlanReady;
-  const sessionSidebarCompletedCount = () => headerSessionCounts().sidebarCompleted;
+  const failedSessionsCount = () => countStatusSessions(headerStatusSessions(), 'failed');
   const primarySessionsCount = () => primarySessions().length;
 
   const openParentSession = async (parentSessionId: string) => {
@@ -1394,18 +1374,20 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
           shouldShowRunningBadge={shouldShowHeaderBadge('running')}
           shouldShowPendingBadge={shouldShowHeaderBadge('pending')}
           failedSessionsCount={failedSessionsCount()}
-          attentionSessionsCount={attentionSessionsCount()}
-          planReadySessionsCount={planReadySessionsCount()}
-          completedSessionsCount={completedSessionsCount()}
-          runningSessionsCount={runningSessionsCount()}
-          pendingSessionsCount={pendingSessionCounts().running}
+          attentionSessionsCount={countStatusSessions(headerStatusSessions(), 'attention')}
+          planReadySessionsCount={countStatusSessions(headerStatusSessions(), 'plan-ready')}
+          completedSessionsCount={countStatusSessions(headerStatusSessions(), 'completed')}
+          runningSessionsCount={countStatusSessions(headerStatusSessions(), 'running')}
+          pendingSessionsCount={countStatusSessions(headerStatusSessions(), 'pending')}
+          statusSessions={headerStatusSessions()}
+          sessionSidebarStatusSessions={sidebarStatusSessions()}
           activePending={sessionIndicators().pendingIds.has(state.activeSessionId ?? '')}
-          sessionSidebarFailedCount={sessionSidebarFailedCount()}
-          sessionSidebarAttentionCount={sessionSidebarAttentionCount()}
-          sessionSidebarPlanReadyCount={sessionSidebarPlanReadyCount()}
-          sessionSidebarCompletedCount={sessionSidebarCompletedCount()}
-          sessionSidebarRunningCount={sessionSidebarRunningCount()}
-          sessionSidebarPendingCount={pendingSessionCounts().sidebarRunning}
+          sessionSidebarFailedCount={countStatusSessions(sidebarStatusSessions(), 'failed')}
+          sessionSidebarAttentionCount={countStatusSessions(sidebarStatusSessions(), 'attention')}
+          sessionSidebarPlanReadyCount={countStatusSessions(sidebarStatusSessions(), 'plan-ready')}
+          sessionSidebarCompletedCount={countStatusSessions(sidebarStatusSessions(), 'completed')}
+          sessionSidebarRunningCount={countStatusSessions(sidebarStatusSessions(), 'running')}
+          sessionSidebarPendingCount={countStatusSessions(sidebarStatusSessions(), 'pending')}
           activeTitle={activeTitle()}
           activeBackTitle={activeBackTitle()}
           showDesktopBackButton={
@@ -1703,58 +1685,6 @@ export function getHeaderCompletedCount(
     if (!isSessionPickerOpen && session.id === activeSessionId) return count;
     return count + 1;
   }, 0);
-}
-
-function getHeaderSessionCounts(
-  sessions: typeof state.sessions,
-  activeSessionId: string | null,
-  isSessionPickerOpen: boolean,
-  isRunning: (sessionId: string) => boolean,
-  isNeedingAttention: (sessionId: string) => boolean,
-  isFailed: (sessionId: string) => boolean,
-  isPlanReady: (session: (typeof state.sessions)[number]) => boolean,
-  isCompleted: (session: (typeof state.sessions)[number]) => boolean
-): HeaderSessionCounts {
-  const counts: HeaderSessionCounts = {
-    running: 0,
-    attention: 0,
-    failed: 0,
-    planReady: 0,
-    completed: 0,
-    sidebarRunning: 0,
-    sidebarAttention: 0,
-    sidebarFailed: 0,
-    sidebarPlanReady: 0,
-    sidebarCompleted: 0,
-  };
-
-  for (const session of sessions) {
-    if (!isPrimarySession(session)) continue;
-
-    const includeHeader = isSessionPickerOpen || session.id !== activeSessionId;
-    if (isFailed(session.id)) {
-      counts.sidebarFailed += 1;
-      if (includeHeader) counts.failed += 1;
-    }
-    if (isPlanReady(session)) {
-      counts.sidebarPlanReady += 1;
-      if (includeHeader) counts.planReady += 1;
-    }
-    if (isCompleted(session)) {
-      counts.sidebarCompleted += 1;
-      if (includeHeader) counts.completed += 1;
-    }
-    if (isNeedingAttention(session.id)) {
-      counts.sidebarAttention += 1;
-      if (includeHeader) counts.attention += 1;
-    }
-    if (isRunning(session.id)) {
-      counts.sidebarRunning += 1;
-      if (includeHeader) counts.running += 1;
-    }
-  }
-
-  return counts;
 }
 
 export function getArchiveSessionGroupConfirmationMessage(label: string, count: number) {

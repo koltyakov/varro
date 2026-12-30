@@ -4,8 +4,9 @@ import { MessageList } from '../MessageList';
 import { ChatInput, type QuotaResetSection } from '../ChatInput';
 import { ActiveChatHeader, SessionPickerHeader } from './ChatHeader';
 import { WindowChatThemeToggle } from './WindowChatThemeToggle';
-import { SessionListView } from './SessionListView';
+import { activateSessionRow, SessionListView } from './SessionListView';
 import type { SessionIndicatorSets } from './SessionListView';
+import type { StatusSession } from './status-sessions';
 import type { SessionListFilter } from '../../lib/session-history';
 import type { SlowRequest } from '../../../shared/connection-notices';
 import { onMessage } from '../../lib/bridge';
@@ -172,6 +173,7 @@ export function ChatWorkspace(props: {
   completedSessionsCount: number;
   runningSessionsCount: number;
   pendingSessionsCount: number;
+  statusSessions: readonly StatusSession[];
   activePending: boolean;
   sessionSidebarFailedCount: number;
   sessionSidebarAttentionCount: number;
@@ -179,6 +181,7 @@ export function ChatWorkspace(props: {
   sessionSidebarCompletedCount: number;
   sessionSidebarRunningCount: number;
   sessionSidebarPendingCount: number;
+  sessionSidebarStatusSessions: readonly StatusSession[];
   activeTitle: string;
   activeBackTitle: string;
   showDesktopBackButton: boolean;
@@ -306,6 +309,13 @@ export function ChatWorkspace(props: {
       pendingCount={
         useSidebarCounts ? props.sessionSidebarPendingCount : props.pendingSessionsCount
       }
+      statusSessions={useSidebarCounts ? props.sessionSidebarStatusSessions : props.statusSessions}
+      onOpenStatusSession={(session) =>
+        activateSessionRow(session, null, {
+          embedded: useSidebarCounts,
+          onActiveSessionReselect: showActiveSessionCue,
+        })
+      }
       showNewChatButton
       onMarkAllRead={markAllReadAction()}
       onBack={useSidebarCounts ? props.onOpenTopLevelSidebarSessions : props.onOpenParentSession}
@@ -337,6 +347,8 @@ export function ChatWorkspace(props: {
       completedCount={props.completedSessionsCount}
       runningCount={props.runningSessionsCount}
       pendingCount={props.pendingSessionsCount}
+      statusSessions={props.statusSessions}
+      onOpenStatusSession={(session) => activateSessionRow(session, null, {})}
       activePending={props.activePending}
       onBack={props.onOpenAllSessions}
       onOpenSubagents={props.onOpenSubagentSessions}

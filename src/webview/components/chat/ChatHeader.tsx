@@ -5,6 +5,7 @@ import { supportsDetachedEditors, supportsEditors } from '../../host/extensions'
 import { HostActions } from '../HostActions';
 import { Portal } from '@solidjs/web';
 import { getLeafPathName } from '../../../shared/path-display';
+import type { Session } from '../../types';
 import type { SessionDiffSummary, SiblingWorkspaceAlertKind } from '../../../shared/protocol';
 import { readSessionPauses } from '../../../shared/session-pauses';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
@@ -40,14 +41,8 @@ import {
   setState,
   state,
 } from '../../lib/state';
-import {
-  AttentionSessionsBadge,
-  CompletedSessionsBadge,
-  FailedSessionsBadge,
-  PlanReadyBadge,
-  RunningSessionsBadge,
-  PendingSessionsBadge,
-} from './HeaderBadges';
+import { SessionStatusBadges } from './HeaderBadges';
+import type { StatusSession } from './status-sessions';
 import type { SessionListFilter } from '../../lib/session-history';
 import { SessionActionsMenu, createSessionActionsState } from './SessionActionsMenu';
 import { SharedSessionIcon } from './SharedSessionIcon';
@@ -454,6 +449,9 @@ export function SessionPickerHeader(props: {
   completedCount: number;
   runningCount: number;
   pendingCount?: number;
+  /** Sessions behind the status badges, in menu order. */
+  statusSessions: readonly StatusSession[];
+  onOpenStatusSession: (session: Session) => void;
   showNewChatButton?: boolean;
   /** Sub-agent list shown under this header; offers the tree/flat toggle when nested. */
   subagentParentId?: string | null;
@@ -529,33 +527,22 @@ export function SessionPickerHeader(props: {
       </div>
       <div class="chat-header-actions">
         <SiblingWorkspaceAlertsButton />
-        <Show when={props.showFailedBadge}>
-          <FailedSessionsBadge count={props.failedCount} onClick={props.onOpenFailedSessions} />
-        </Show>
-        <Show when={props.showAttentionBadge}>
-          <AttentionSessionsBadge
-            count={props.attentionCount}
-            onClick={props.onOpenAttentionSessions}
-          />
-        </Show>
-        <Show when={props.showPlanReadyBadge}>
-          <PlanReadyBadge count={props.planReadyCount} onClick={props.onOpenPlanReadySessions} />
-        </Show>
-        <Show when={props.showCompletedBadge}>
-          <CompletedSessionsBadge
-            count={props.completedCount}
-            onClick={props.onOpenCompletedSessions}
-          />
-        </Show>
-        <Show when={props.showRunningBadge}>
-          <RunningSessionsBadge count={props.runningCount} onClick={props.onOpenRunningSessions} />
-        </Show>
-        <Show when={props.showPendingBadge !== false}>
-          <PendingSessionsBadge
-            count={props.pendingCount ?? 0}
-            onClick={props.onOpenPendingSessions}
-          />
-        </Show>
+        <SessionStatusBadges
+          failedCount={props.showFailedBadge ? props.failedCount : 0}
+          attentionCount={props.showAttentionBadge ? props.attentionCount : 0}
+          planReadyCount={props.showPlanReadyBadge ? props.planReadyCount : 0}
+          completedCount={props.showCompletedBadge ? props.completedCount : 0}
+          runningCount={props.showRunningBadge ? props.runningCount : 0}
+          pendingCount={props.showPendingBadge === false ? 0 : (props.pendingCount ?? 0)}
+          sessions={props.statusSessions}
+          onOpenSession={props.onOpenStatusSession}
+          onOpenFailedSessions={props.onOpenFailedSessions}
+          onOpenAttentionSessions={props.onOpenAttentionSessions}
+          onOpenPlanReadySessions={props.onOpenPlanReadySessions}
+          onOpenCompletedSessions={props.onOpenCompletedSessions}
+          onOpenRunningSessions={props.onOpenRunningSessions}
+          onOpenPendingSessions={props.onOpenPendingSessions}
+        />
         <Show when={hasNestedSubagents(props.subagentParentId)}>
           <SubagentLayoutToggle />
         </Show>
@@ -581,6 +568,9 @@ export function ActiveChatHeader(props: {
   completedCount: number;
   runningCount: number;
   pendingCount?: number;
+  /** Sessions behind the status badges, in menu order. */
+  statusSessions: readonly StatusSession[];
+  onOpenStatusSession: (session: Session) => void;
   activePending?: boolean;
   onBack: () => void;
   onOpenSubagents: (rootSessionId: string) => void;
@@ -806,20 +796,21 @@ export function ActiveChatHeader(props: {
       <Show when={props.showActions}>
         <div class="chat-header-actions">
           <SiblingWorkspaceAlertsButton />
-          <FailedSessionsBadge count={props.failedCount} onClick={props.onOpenFailedSessions} />
-          <AttentionSessionsBadge
-            count={props.attentionCount}
-            onClick={props.onOpenAttentionSessions}
-          />
-          <PlanReadyBadge count={props.planReadyCount} onClick={props.onOpenPlanReadySessions} />
-          <CompletedSessionsBadge
-            count={props.completedCount}
-            onClick={props.onOpenCompletedSessions}
-          />
-          <RunningSessionsBadge count={props.runningCount} onClick={props.onOpenRunningSessions} />
-          <PendingSessionsBadge
-            count={props.pendingCount ?? 0}
-            onClick={props.onOpenPendingSessions}
+          <SessionStatusBadges
+            failedCount={props.failedCount}
+            attentionCount={props.attentionCount}
+            planReadyCount={props.planReadyCount}
+            completedCount={props.completedCount}
+            runningCount={props.runningCount}
+            pendingCount={props.pendingCount ?? 0}
+            sessions={props.statusSessions}
+            onOpenSession={props.onOpenStatusSession}
+            onOpenFailedSessions={props.onOpenFailedSessions}
+            onOpenAttentionSessions={props.onOpenAttentionSessions}
+            onOpenPlanReadySessions={props.onOpenPlanReadySessions}
+            onOpenCompletedSessions={props.onOpenCompletedSessions}
+            onOpenRunningSessions={props.onOpenRunningSessions}
+            onOpenPendingSessions={props.onOpenPendingSessions}
           />
           <NewChatButton onCreateSession={props.onCreateSession} />
         </div>

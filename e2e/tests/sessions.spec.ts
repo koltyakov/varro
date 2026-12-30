@@ -331,6 +331,45 @@ test('shows an unseen plan in the narrow header after switching to another chat'
   await expect(planRow.locator('.is-plan-completed')).toHaveCount(0);
 });
 
+test('right-clicking a header status badge lists every session with a status', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 640 });
+  await page.goto('/e2e/harness/index.html?scenario=status-filters');
+  const header = page.locator('.interactive-session > .chat-header');
+  const badges = header.locator('button[class$="-badge"]');
+  await expect(header.locator('.chat-header-plan-badge')).toBeVisible();
+  const menu = page.getByRole('menu', { name: 'Sessions by status' });
+  const focused = menu.locator('[role="menuitem"]:focus');
+
+  await header.locator('.chat-header-plan-badge').click({ button: 'right' });
+  await expect(menu).toBeVisible();
+  await expect(focused.getByRole('img')).toHaveAttribute('aria-label', 'Plan ready');
+  await expect(focused).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // One menu covers every badge, not only the clicked one.
+  await expect(badges).toHaveCount(4);
+  const statuses = await menu
+    .getByRole('img')
+    .evaluateAll((icons) => new Set(icons.map((icon) => icon.getAttribute('aria-label'))).size);
+  expect(statuses).toBe(4);
+  const box = (await menu.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(8);
+  expect(box.x + box.width).toBeLessThanOrEqual(392);
+
+  // Pointing at a row moves the only highlight.
+  const running = menu.getByRole('menuitem').filter({ has: page.getByLabel('Running') });
+  await running.first().hover();
+  await expect(running.first()).toBeFocused();
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(header.locator('.chat-header-plan-badge')).toBeFocused();
+
+  await header.locator('.chat-header-running-badge').click({ button: 'right' });
+  const title = await running.first().locator('.session-status-menu-title').innerText();
+  await running.first().click();
+  await expect(menu).toHaveCount(0);
+  await expect(header.locator('.chat-header-title-text')).toHaveText(title);
+});
+
 test('keeps large-list search, status filtering, and session switching working', async ({
   page,
 }) => {

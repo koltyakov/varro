@@ -1810,6 +1810,39 @@ describe('header status badges', () => {
     expect(container?.querySelector('.chat-header-completed-badge')?.textContent).toBe('');
   });
 
+  it('lists the sessions behind every badge when one is right-clicked, except the open chat', () => {
+    applyState(
+      storePath('sessions', [
+        session('running-1', 500),
+        session('completed-1', 400),
+        session('attention-1', 300),
+        session('active', 200),
+        session('quiet', 100),
+      ])
+    );
+    applyState(storePath('activeSessionId', 'active'));
+    applyState(
+      storePath('sessionStatus', { 'running-1': { type: 'busy' }, active: { type: 'busy' } })
+    );
+    applyState(
+      storePath('questions', [{ id: 'question-1', sessionID: 'attention-1', questions: [] }])
+    );
+    applyState(storePath('completedSessionResponses', { 'completed-1': 400 }));
+    renderChat();
+
+    container
+      ?.querySelector('.chat-header-completed-badge')
+      ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+
+    const rows = document.querySelectorAll<HTMLElement>('.session-status-menu [role="menuitem"]');
+    expect([...rows].map((row) => row.dataset.sessionId)).toEqual([
+      'attention-1',
+      'completed-1',
+      'running-1',
+    ]);
+  });
+
   it('switches the running badge to unread completion without a settle-window gap', () => {
     applyState(storePath('sessions', [session('finishing', 500)]));
     applyState(storePath('sessionStatus', { finishing: { type: 'busy' } }));

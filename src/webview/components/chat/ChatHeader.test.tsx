@@ -77,6 +77,8 @@ function renderHeader(
           runningCount={0}
           onBack={vi.fn()}
           onOpenSubagents={vi.fn()}
+          statusSessions={[]}
+          onOpenStatusSession={vi.fn()}
           onOpenFailedSessions={vi.fn()}
           onOpenAttentionSessions={vi.fn()}
           onOpenPlanReadySessions={vi.fn()}
@@ -954,6 +956,8 @@ describe('ActiveChatHeader', () => {
           runningCount={0}
           showNewChatButton
           onClearFilter={vi.fn()}
+          statusSessions={[]}
+          onOpenStatusSession={vi.fn()}
           onOpenFailedSessions={vi.fn()}
           onOpenAttentionSessions={vi.fn()}
           onOpenPlanReadySessions={vi.fn()}
@@ -989,6 +993,8 @@ describe('ActiveChatHeader', () => {
       completedCount: 1,
       runningCount: 1,
       pendingCount: 1,
+      statusSessions: [],
+      onOpenStatusSession: vi.fn(),
       onOpenFailedSessions: vi.fn(),
       onOpenAttentionSessions: vi.fn(),
       onOpenPlanReadySessions: vi.fn(),
@@ -1059,6 +1065,8 @@ describe('ActiveChatHeader', () => {
           showNewChatButton
           subagentParentId="parent"
           onClearFilter={vi.fn()}
+          statusSessions={[]}
+          onOpenStatusSession={vi.fn()}
           onOpenFailedSessions={vi.fn()}
           onOpenAttentionSessions={vi.fn()}
           onOpenPlanReadySessions={vi.fn()}

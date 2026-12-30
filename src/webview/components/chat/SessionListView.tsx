@@ -673,7 +673,7 @@ function openSessionWithDisplayedModel(session: Session, diffSummary: SessionDif
   }
 }
 
-function activateSessionRow(
+export function activateSessionRow(
   session: Session,
   diffSummary: SessionDiffSummary | null,
   props: { embedded?: boolean; onActiveSessionReselect?: () => void }
@@ -988,7 +988,7 @@ export function getSessionStatusIndicatorKind(input: {
   return null;
 }
 
-function getSessionStatusIndicatorClass(kind: SessionStatusIndicatorKind) {
+export function getSessionStatusIndicatorClass(kind: SessionStatusIndicatorKind) {
   switch (kind) {
     case 'failed':
       return 'is-failed';
@@ -1034,7 +1034,7 @@ function getSessionGroupIndicatorIcon(indicator: SessionGroupIndicator) {
   }
 }
 
-function getSessionStatusIndicatorTitle(
+export function getSessionStatusIndicatorTitle(
   kind: SessionStatusIndicatorKind,
   options?: { retrying?: boolean }
 ) {
