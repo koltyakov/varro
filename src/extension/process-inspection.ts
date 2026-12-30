@@ -49,6 +49,8 @@ export type LocalServerAccount = {
   identity?: string;
   pid?: number;
   birthIdentity?: string;
+  /** UID or SID of another user. Unlike `identity`, it survives a server restart. */
+  accountId?: string;
 };
 
 /** Inspect the listener in the extension host's namespace, not the desktop login. */
@@ -74,11 +76,13 @@ export async function inspectLocalServerAccount(port: number): Promise<LocalServ
         );
         return { kind: 'unknown' };
       }
+      const sameUser = details.listenerSid === details.hostSid;
       return {
-        kind: details.listenerSid === details.hostSid ? 'same-user' : 'different-user',
+        kind: sameUser ? 'same-user' : 'different-user',
         identity: `${pid}:${details.birthIdentity}:${details.listenerSid}`,
         pid,
         birthIdentity: details.birthIdentity,
+        ...(!sameUser && { accountId: details.listenerSid }),
       };
     }
     const birth = await readProcessBirthIdentity(pid);
@@ -92,11 +96,13 @@ export async function inspectLocalServerAccount(port: number): Promise<LocalServ
     listenerAccount = String(Number(listenerAccount));
     // Inspect again to avoid consenting to a PID replaced while commands ran.
     if ((await readProcessBirthIdentity(pid)) !== birth) return { kind: 'unknown' };
+    const sameUser = listenerAccount === hostAccount;
     return {
-      kind: listenerAccount === hostAccount ? 'same-user' : 'different-user',
+      kind: sameUser ? 'same-user' : 'different-user',
       identity: `${pid}:${birth}:${listenerAccount}`,
       pid,
       birthIdentity: birth,
+      ...(!sameUser && { accountId: listenerAccount }),
     };
   } catch (error) {
     // A timeout blocks traffic, but must not turn a quiet existing connection

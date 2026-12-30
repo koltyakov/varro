@@ -59,7 +59,7 @@ Registers the VS Code command surface that surrounds the chat UI.
 - `varro.chat.showFileDiffs` and `varro.chat.hideFileDiffs`
 - `varro.chat.openStats` and `varro.chat.exportUsageCsv`
 - `varro.chat.deleteOldSessions` and `varro.database.compact`
-- `varro.server.restart`
+- `varro.server.restart` and `varro.server.forgetTrustedServers`
 - `varro.about` and `varro.openGitHub`
 - `varro.showOutput`
 - `varro.openSourceControl`

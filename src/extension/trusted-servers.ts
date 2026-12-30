@@ -1,0 +1,41 @@
+/* oxlint-disable anti-slop/no-runtime-typeof -- Workspace state is untyped; only string entries are accepted. */
+import type { Memento } from 'vscode';
+import type { LocalServerAccount } from './process-inspection';
+
+const STORAGE_KEY = 'varro.trustedServers';
+
+/** Omits process identity, so restarts stay trusted but a different owner does not. */
+function trustEntry(url: string, account: LocalServerAccount): string | undefined {
+  if (account.kind === 'unknown') return `${url} unknown`;
+  if (account.kind === 'different-user' && account.accountId)
+    return `${url} account:${account.accountId}`;
+  return undefined;
+}
+
+/** Servers the user chose to always connect to in this workspace. Grants no lifecycle rights. */
+export class TrustedServers {
+  constructor(private readonly storage: Pick<Memento, 'get' | 'update'>) {}
+
+  has(url: string, account: LocalServerAccount): boolean {
+    const entry = trustEntry(url, account);
+    return entry !== undefined && this.read().includes(entry);
+  }
+
+  async remember(url: string, account: LocalServerAccount): Promise<void> {
+    const entry = trustEntry(url, account);
+    const entries = this.read();
+    if (!entry || entries.includes(entry)) return;
+    await this.storage.update(STORAGE_KEY, [...entries, entry]);
+  }
+
+  async clear(): Promise<void> {
+    await this.storage.update(STORAGE_KEY, undefined);
+  }
+
+  private read(): string[] {
+    const stored = this.storage.get<unknown>(STORAGE_KEY);
+    return Array.isArray(stored)
+      ? stored.filter((entry): entry is string => typeof entry === 'string')
+      : [];
+  }
+}

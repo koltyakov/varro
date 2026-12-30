@@ -684,6 +684,9 @@ export function registerCommands(
       try {
         await server.forgetTrustedServers();
         logger.info('Forgot trusted OpenCode servers');
+        void vscode.window.showInformationMessage(
+          'Varro forgot the trusted servers of this workspace. It will ask again when a connection needs approval.'
+        );
       } catch (err) {
         const message = `Failed to forget trusted servers: ${err instanceof Error ? err.message : String(err)}`;
         logger.error(message);

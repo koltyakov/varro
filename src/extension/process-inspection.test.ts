@@ -153,6 +153,7 @@ describe('local listener account inspection', () => {
       await expect(inspectLocalServerAccount(4096)).resolves.toMatchObject({
         kind: 'different-user',
         identity: expect.any(String),
+        accountId: platform === 'win32' ? 'S-1-5-21-2' : String(hostUid + 1),
       });
     }
   );

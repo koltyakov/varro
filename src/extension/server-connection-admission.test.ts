@@ -14,8 +14,10 @@ function setup(
   const inspect = vi.fn(async (): Promise<LocalServerAccount> => account);
   const confirm = vi.fn(async (): Promise<ServerConnectionConsent> => 'connect');
   const verifyManaged = vi.fn(async () => false);
-  const isTrusted = vi.fn((candidate: string) => candidate === trustedUrl);
-  const trust = vi.fn(async () => {});
+  const isTrusted = vi.fn(
+    (candidate: string, _account: LocalServerAccount) => candidate === trustedUrl
+  );
+  const trust = vi.fn();
   const admission = new ServerConnectionAdmission(
     () => url,
     inspect,
@@ -423,6 +425,17 @@ describe('server connection admission', () => {
     }
   );
 
+  it('asks again when a trusted unknown listener is identified as another user', async () => {
+    const { admission, inspect, confirm, isTrusted } = setup({ kind: 'unknown' });
+    isTrusted.mockImplementation((_url, account) => account.kind === 'unknown');
+    await admission.admit();
+    expect(confirm).not.toHaveBeenCalled();
+    inspect.mockResolvedValue({ kind: 'different-user', identity: 'foreign' });
+    confirm.mockResolvedValue('cancel');
+    await expect(admission.verify(false, true)).rejects.toThrow('left untouched');
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+
   it('does not let trust bypass managed verification or inspection timeouts', async () => {
     const trusted = setup({ kind: 'unknown' }, 'http://127.0.0.1:4096');
     trusted.verifyManaged.mockRejectedValue(new Error('managed listener changed'));
@@ -446,7 +459,7 @@ describe('server connection admission', () => {
       const { admission, inspect, confirm, trust } = setup(initial);
       confirm.mockResolvedValue('trust');
       await admission.admit();
-      expect(trust).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4096');
+      expect(trust).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:4096', initial);
 
       const rejected = setup(initial);
       rejected.confirm.mockImplementation(async () => {
@@ -489,7 +502,20 @@ describe('server connection admission', () => {
     }
   );
 
-  it('does not let an in-flight trust write override a concurrent forget', async () => {
+  it('keeps a choice made in a prompt that opened after forgetting', async () => {
+    const { admission, inspect, confirm, trust } = setup({ kind: 'unknown' });
+    inspect.mockImplementationOnce(async () => {
+      admission.invalidateConsent();
+      return { kind: 'unknown' };
+    });
+    confirm.mockResolvedValue('trust');
+    await admission.admit();
+    expect(trust).toHaveBeenCalledOnce();
+    await admission.verify();
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+
+  it('asks again when consent is invalidated while trust is stored', async () => {
     let trusted = new Set<string>();
     const inspect = vi.fn(async (): Promise<LocalServerAccount> => ({ kind: 'unknown' }));
     const confirm = vi.fn<() => Promise<ServerConnectionConsent>>().mockResolvedValue('trust');
@@ -499,7 +525,7 @@ describe('server connection admission', () => {
       confirm,
       async () => false,
       (url) => trusted.has(url),
-      async (url) => {
+      (url) => {
         trusted.add(url);
         admission.invalidateConsent();
         trusted = new Set();

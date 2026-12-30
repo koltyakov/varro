@@ -361,16 +361,20 @@ For unregistered servers, unknown-owner consent covers only the current connecti
 and requires a new decision on reconnect. Concurrent callers share the decision; disposal invalidates late
 answers. Refusal blocks subsequent requests rather than starting retry prompts.
 
-Both consent warnings offer `Connect and trust`, which stores the exact endpoint URL in
-Varro's per-workspace extension state (`varro.trustedServerUrls`) only after post-dialog
-listener revalidation succeeds. Trust suppresses only the modal for that exact URL in that
-workspace for both account warnings; fresh OS inspection, timeout blocking, managed-verification
-rules, and lifecycle restrictions still apply. `Cancel` refuses, and `Connect anyway`
-grants only the existing connection consent without storing workspace trust.
-`Varro: Forget Trusted Servers` clears the stored URLs and invalidates
-current consent so the next verification asks again without resetting admission or marking
-the running server as errored. If the workspace write fails, the connection proceeds once
-without stored trust and Varro warns that it will ask again.
+With an explicit integer port, both consent warnings also offer `Always connect in this
+workspace`. After the listener is verified again, `TrustedServers` stores the exact URL with
+the owner's UID or SID, or with an explicit unknown owner, in workspace state. PID and birth
+identity are left out so a restarted server stays trusted. Trust replaces only the prompt:
+fresh inspection, timeout blocking, managed verification, and lifecycle restrictions still
+apply. A different account, or an identified account after trust in an unknown one, asks
+again. Unknown trust cannot tell apart owners that inspection cannot see, which the prompt
+states. An account lookup that fails or times out after the listener scan also counts as
+unknown; the next strict check inspects again. Automatic ports never use stored trust.
+Saving is not awaited, so a failed write warns without delaying the connection.
+
+`Varro: Forget Trusted Servers` clears the entries and invalidates current consent, so the
+next verification asks again without resetting admission or marking the server as errored.
+An answer to a prompt that was already open then approves that one check and is not stored.
 
 Once the running connection has a complete same-user PID/birth/account identity,
 routine REST traffic reuses that confirmed connection. A managed lease must identify

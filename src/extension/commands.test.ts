@@ -1975,6 +1975,9 @@ describe('varro.server.forgetTrustedServers', () => {
     await runCommand('varro.server.forgetTrustedServers');
 
     expect(forgetTrustedServers).toHaveBeenCalledOnce();
+    expect(vscodeMock.window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining('ask again')
+    );
     expect(errorHubMock.report).not.toHaveBeenCalled();
   });
 
@@ -1990,6 +1993,7 @@ describe('varro.server.forgetTrustedServers', () => {
       message: 'Failed to forget trusted servers: workspace state unavailable',
       actions: [{ title: 'Show Output', run: expect.any(Function) }],
     });
+    expect(vscodeMock.window.showInformationMessage).not.toHaveBeenCalled();
   });
 });
 

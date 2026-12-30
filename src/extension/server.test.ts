@@ -1785,8 +1785,7 @@ describe('automatic-port migration and admission', () => {
     expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('The listening process belongs to another OS user.'),
       { modal: true },
-      'Connect anyway',
-      'Connect and trust'
+      'Connect anyway'
     );
     const deletion = expect(server.request('DELETE', '/session/foreign')).rejects.toThrow(
       'cancelled'
@@ -1819,12 +1818,24 @@ describe('automatic-port migration and admission', () => {
   });
 
   it('allows a migrated default-port user to choose a separate automatic server', async () => {
-    const server = new OpenCodeServer('auto', true, '', false, undefined, true);
+    const server = new OpenCodeServer(
+      'auto',
+      true,
+      '',
+      false,
+      undefined,
+      true,
+      createWorkspaceState({
+        // Trust saved while this port was configured explicitly.
+        'varro.trustedServers': ['http://127.0.0.1:4096 account:501'],
+      })
+    );
     const { api, children } = configureManagedStartup(server);
     vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
     vi.mocked(inspectLocalServerAccount).mockResolvedValue({
       kind: 'different-user',
       identity: 'foreign',
+      accountId: '501',
     });
     vscodeMock.window.showWarningMessage.mockResolvedValue('Start my server on another port');
     const url = await server.start();
@@ -1833,8 +1844,7 @@ describe('automatic-port migration and admission', () => {
       expect.any(String),
       { modal: true },
       'Start my server on another port',
-      'Connect anyway',
-      'Connect and trust'
+      'Connect anyway'
     );
     expect(children).toHaveLength(1);
     expect(new URL(server.url).port).not.toBe('4096');
@@ -1842,50 +1852,57 @@ describe('automatic-port migration and admission', () => {
   });
 
   it.each(['different-user', 'unknown'] as const)(
-    'remembers %s consent for the exact workspace URL across server instances',
+    'remembers %s consent for the same URL and owner across server instances',
     async (kind) => {
       const workspaceState = createWorkspaceState();
-      const server = new OpenCodeServer(
-        4096,
-        true,
-        undefined,
-        false,
-        undefined,
-        false,
-        workspaceState
-      );
-      const { api } = configureManagedStartup(server);
-      vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
-      vi.mocked(inspectLocalServerAccount).mockResolvedValue(
-        kind === 'different-user' ? { kind, identity: 'foreign' } : { kind: 'unknown' }
-      );
-      vscodeMock.window.showWarningMessage.mockResolvedValue('Connect and trust');
+      const prompt = vscodeMock.window.showWarningMessage;
+      const listener = (identity: string, accountId: string) =>
+        vi
+          .mocked(inspectLocalServerAccount)
+          .mockResolvedValue({ kind: 'different-user', identity, accountId });
+      const connect = async () => {
+        prompt.mockClear();
+        const server = new OpenCodeServer(4096, true, '', false, undefined, false, workspaceState);
+        const { api } = configureManagedStartup(server);
+        vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+        try {
+          return await server.start();
+        } finally {
+          await server.disconnect();
+        }
+      };
+      if (kind === 'unknown') vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind });
+      else listener('foreign', '501');
 
-      await expect(server.start()).resolves.toBe(server.url);
-      expect(workspaceState.values.get('varro.trustedServerUrls')).toEqual([server.url]);
-
-      const reconnect = new OpenCodeServer(
-        4096,
-        true,
-        undefined,
-        false,
-        undefined,
-        false,
-        workspaceState
+      prompt.mockResolvedValue('Always connect in this workspace');
+      const url = await connect();
+      expect(prompt).toHaveBeenCalledExactlyOnceWith(
+        expect.any(String),
+        {
+          modal: true,
+          detail: expect.stringContaining(
+            kind === 'unknown' ? 'can include other users' : 'same OS user'
+          ),
+        },
+        'Connect anyway',
+        'Always connect in this workspace'
       );
-      const { api: reconnectApi } = configureManagedStartup(reconnect);
-      vi.mocked(reconnectApi.readHealthInfo).mockResolvedValue({
-        healthy: true,
-        version: '1.18.33',
-      });
+      expect(workspaceState.values.get('varro.trustedServers')).toEqual([
+        `${url} ${kind === 'unknown' ? 'unknown' : 'account:501'}`,
+      ]);
+
+      // The same owner restarted the server.
+      if (kind === 'different-user') listener('restarted', '501');
       vi.mocked(inspectLocalServerAccount).mockClear();
-      vscodeMock.window.showWarningMessage.mockClear();
-
-      await expect(reconnect.start()).resolves.toBe(reconnect.url);
-      expect(vscodeMock.window.showWarningMessage).not.toHaveBeenCalled();
+      await connect();
+      expect(prompt).not.toHaveBeenCalled();
       expect(inspectLocalServerAccount).toHaveBeenCalled();
-      await server.disconnect();
-      await reconnect.disconnect();
+
+      // Another user now listens on the trusted port.
+      listener('other', '502');
+      prompt.mockResolvedValue(undefined);
+      await expect(connect()).rejects.toThrow('left untouched');
+      expect(prompt).toHaveBeenCalledOnce();
     }
   );
 
@@ -1905,10 +1922,11 @@ describe('automatic-port migration and admission', () => {
     vi.mocked(inspectLocalServerAccount).mockResolvedValue({
       kind: 'different-user',
       identity: 'foreign',
+      accountId: '501',
     });
     vscodeMock.window.showWarningMessage.mockResolvedValue('Connect anyway');
     await expect(first.start()).resolves.toBe(first.url);
-    expect(workspaceState.values.has('varro.trustedServerUrls')).toBe(false);
+    expect(workspaceState.values.has('varro.trustedServers')).toBe(false);
 
     const second = new OpenCodeServer(
       4096,
@@ -1931,12 +1949,7 @@ describe('automatic-port migration and admission', () => {
 
   it('ignores malformed stored trust entries and trusts only the current exact URL', async () => {
     const workspaceState = createWorkspaceState({
-      'varro.trustedServerUrls': [
-        'not a url',
-        42,
-        'ftp://127.0.0.1:4096',
-        'http://127.0.0.1:50000',
-      ],
+      'varro.trustedServers': [42, 'http://127.0.0.1:4096', 'http://127.0.0.1:50000 account:501'],
     });
     const server = new OpenCodeServer(
       4096,
@@ -1952,13 +1965,15 @@ describe('automatic-port migration and admission', () => {
     vi.mocked(inspectLocalServerAccount).mockResolvedValue({
       kind: 'different-user',
       identity: 'foreign',
+      accountId: '501',
     });
-    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect and trust');
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Always connect in this workspace');
     await expect(server.start()).resolves.toBe(server.url);
     expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledOnce();
-    expect(workspaceState.values.get('varro.trustedServerUrls')).toEqual([
-      'http://127.0.0.1:50000',
-      server.url,
+    expect(workspaceState.values.get('varro.trustedServers')).toEqual([
+      'http://127.0.0.1:4096',
+      'http://127.0.0.1:50000 account:501',
+      `${server.url} account:501`,
     ]);
     await server.disconnect();
   });
@@ -1979,13 +1994,16 @@ describe('automatic-port migration and admission', () => {
     vi.mocked(inspectLocalServerAccount).mockResolvedValue({
       kind: 'different-user',
       identity: 'foreign',
+      accountId: '501',
     });
-    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect and trust');
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Always connect in this workspace');
     await server.start();
-    expect(workspaceState.values.get('varro.trustedServerUrls')).toEqual([server.url]);
+    expect(workspaceState.values.get('varro.trustedServers')).toEqual([
+      `${server.url} account:501`,
+    ]);
 
     await server.forgetTrustedServers();
-    expect(workspaceState.values.has('varro.trustedServerUrls')).toBe(false);
+    expect(workspaceState.values.get('varro.trustedServers')).toBeUndefined();
     expect(server.status.state).toBe('running');
 
     vscodeMock.window.showWarningMessage.mockClear();
@@ -1994,15 +2012,28 @@ describe('automatic-port migration and admission', () => {
     await server.request('GET', '/config');
     expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledWith(
       expect.stringContaining('The listening process belongs to another OS user.'),
-      { modal: true },
+      { modal: true, detail: expect.stringContaining('same OS user') },
       'Connect anyway',
-      'Connect and trust'
+      'Always connect in this workspace'
     );
     expect(server.status.state).toBe('running');
     await server.disconnect();
   });
 
-  it('still connects once when trust persistence fails and reports the failure', async () => {
+  it('connects while the trust write is still pending', async () => {
+    const workspaceState = createWorkspaceState();
+    workspaceState.update.mockReturnValue(new Promise(() => {}));
+    const server = new OpenCodeServer(4096, true, '', false, undefined, false, workspaceState);
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind: 'unknown' });
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Always connect in this workspace');
+    await expect(server.start()).resolves.toBe(server.url);
+    expect(workspaceState.update).toHaveBeenCalledOnce();
+    await server.disconnect();
+  });
+
+  it('connects without waiting for a failed trust write or its notification', async () => {
     const workspaceState = createWorkspaceState();
     workspaceState.update.mockRejectedValue(new Error('workspace state unavailable'));
     const server = new OpenCodeServer(
@@ -2019,18 +2050,21 @@ describe('automatic-port migration and admission', () => {
     vi.mocked(inspectLocalServerAccount).mockResolvedValue({
       kind: 'different-user',
       identity: 'foreign',
+      accountId: '501',
     });
     vscodeMock.window.showWarningMessage
-      .mockResolvedValueOnce('Connect and trust')
-      .mockResolvedValueOnce(undefined);
+      .mockResolvedValueOnce('Always connect in this workspace')
+      // VS Code settles this only when the user closes the notification.
+      .mockReturnValueOnce(new Promise(() => {}));
     await expect(server.start()).resolves.toBe(server.url);
-    expect(workspaceState.values.has('varro.trustedServerUrls')).toBe(false);
+    expect(workspaceState.values.has('varro.trustedServers')).toBe(false);
+    await flushMicrotasks();
     expect(loggerMock.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Could not remember trusted server')
+      expect.stringContaining('could not save this server as trusted')
     );
     expect(vscodeMock.window.showWarningMessage).toHaveBeenNthCalledWith(
       2,
-      expect.stringContaining('could not remember this server')
+      expect.stringContaining('workspace state unavailable')
     );
     expect(server.status.state).toBe('running');
     await server.disconnect();

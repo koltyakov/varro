@@ -1,6 +1,7 @@
 import type { LocalServerAccount } from './process-inspection';
 import { ProcessInspectionTimeoutError } from './process-inspection-error';
 
+/** `trust` also accepts later listeners with the same owner at this endpoint. */
 export type ServerConnectionConsent = 'cancel' | 'connect' | 'trust';
 
 /** Coordinates consent; process management remains governed by the ownership lease. */
@@ -22,8 +23,8 @@ export class ServerConnectionAdmission {
       url: string
     ) => Promise<ServerConnectionConsent>,
     private readonly verifyManagedConnection: () => Promise<boolean> = async () => false,
-    private readonly isTrusted: (url: string) => boolean = () => false,
-    private readonly trust: (url: string) => Promise<void> | void = () => {}
+    private readonly isTrusted: (url: string, account: LocalServerAccount) => boolean = () => false,
+    private readonly trust: (url: string, account: LocalServerAccount) => void = () => {}
   ) {}
 
   get isExternal(): boolean {
@@ -59,7 +60,7 @@ export class ServerConnectionAdmission {
   async admit() {
     if (this.operation) return this.operation;
     const generation = this.generation;
-    const consentVersion = this.consentVersion;
+    let consentVersion = this.consentVersion;
     const url = this.getUrl();
     const assertCurrent = () => {
       if (generation !== this.generation || url !== this.getUrl())
@@ -91,8 +92,15 @@ export class ServerConnectionAdmission {
         account.identity === approvedAccount.identity;
       // Explicit uncertainty consent covers this connection only. verify(true)
       // requires a new decision on reconnect; fresh observations detect known changes.
-      // A URL trusted in workspace state suppresses only this dialog.
-      if (account.kind !== 'same-user' && !managed && !consentApplies && !this.isTrusted(url)) {
+      // Stored trust suppresses only this dialog, for the owner that was just inspected.
+      if (
+        account.kind !== 'same-user' &&
+        !managed &&
+        !consentApplies &&
+        !this.isTrusted(url, account)
+      ) {
+        // An answer given after an earlier invalidation is a new decision.
+        consentVersion = this.consentVersion;
         const confirmed = await this.confirm(account, url);
         assertCurrent();
         if (confirmed === 'cancel')
@@ -112,9 +120,8 @@ export class ServerConnectionAdmission {
             'OpenCode listener changed while confirmation was open; reconnect to verify it'
           );
         account = verified;
-        if (confirmed === 'trust' && consentVersion === this.consentVersion) {
-          await this.trust(url);
-        }
+        if (confirmed === 'trust' && consentVersion === this.consentVersion)
+          this.trust(url, account);
       }
       assertCurrent();
       this.admitted = { url, account, managed };
