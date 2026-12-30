@@ -1,6 +1,7 @@
 // One Varro window: a separate process hosting the real server lifecycle and implicit-start code.
 import { OpenCodeServer } from '../../src/extension/server';
 import { SidebarProviderRuntime } from '../../src/extension/sidebar-provider-runtime';
+import { isSameWorkspacePath } from '../../src/shared/workspace-path';
 import { editor } from './vscode-stub.mjs';
 
 const send = (message) => {
@@ -40,12 +41,38 @@ async function poll() {
 
 const operations = {
   start: () => runtime.ensureServerStarted(),
-  restart: () => server.restart(),
+  restart: (options) => server.restart(options ?? {}),
   disconnect: () => server.disconnect(),
   poll: async (enabled) => {
     const start = enabled && !requests.enabled;
     requests.enabled = enabled;
     if (start) void poll();
+  },
+  // Windows reads every project's sessions and narrows them by path, as the session list does.
+  sessions: async () =>
+    (await server.request('GET', '/session'))
+      .map(({ id, directory }) => ({ id, directory }))
+      .filter(({ directory }) => isSameWorkspacePath(directory, process.cwd())),
+  chat: async (text) => {
+    const session = await server.request('POST', '/session', { title: 'Shared server fixture' });
+    await server.request('POST', `/session/${session.id}/prompt_async`, {
+      model: { providerID: 'fixture', modelID: 'fixture' },
+      parts: [{ type: 'text', text }],
+    });
+    return { id: session.id, directory: session.directory };
+  },
+  reply: async ({ id, directory }) => {
+    const [statuses, messages] = await Promise.all([
+      server.request('GET', '/session/status', undefined, { directory }),
+      server.request('GET', `/session/${id}/message`, undefined, { directory }),
+    ]);
+    const { info, parts } = messages.find((message) => message.info.role === 'assistant') ?? {};
+    return {
+      busy: ['busy', 'retry'].includes(statuses[id]?.type),
+      error: info?.error?.name ?? null,
+      finish: info?.finish ?? null,
+      text: (parts ?? []).map((part) => (part.type === 'text' ? part.text : '')).join(''),
+    };
   },
   setting: async ({ key, value }) => {
     editor.settings[key] = value;

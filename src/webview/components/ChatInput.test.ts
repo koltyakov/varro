@@ -13112,6 +13112,32 @@ describe('ChatInput', () => {
     expect(state.droppedFiles[0]?.path).toBe('/repo/README.md');
   });
 
+  it('attaches the exact large paste when a file-like mention does not resolve', async () => {
+    renderChatInput();
+    const editor = focusComposerAtStart();
+    const text = 'Use @scope/package\r\n' + 'More details\r\n'.repeat(25);
+    dispatchPlainTextOnlyPaste(editor, text);
+    await settle();
+    expect(state.droppedFiles).toHaveLength(1);
+    expect(state.droppedFiles[0]?.pastedText).toBe(text);
+    expect(inputText()).toBe(`@${state.droppedFiles[0]?.relativePath}`);
+    pressKey(editor, { key: 'z', metaKey: true });
+    await settle();
+    expect(inputText()).toBe('');
+    expect(state.droppedFiles).toHaveLength(0);
+  });
+
+  it('keeps a large paste inline when it references a workspace file', async () => {
+    setStateAndFlush('editorContext', idleEditorContext('/repo'));
+    renderChatInput();
+    const text = 'Review @README.md\n' + 'More details\n'.repeat(25);
+    dispatchPlainTextOnlyPaste(focusComposerAtStart(), text);
+    await settle();
+    expect(state.droppedFiles).toHaveLength(1);
+    expect(state.droppedFiles[0]?.path).toBe('/repo/README.md');
+    expect(inputText()).toBe(text);
+  });
+
   it('turns a large paste into one undoable immutable attachment', async () => {
     renderChatInput();
     const editor = focusComposerAtStart();

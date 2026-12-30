@@ -169,14 +169,35 @@ describe('spawnOpenCodeServer', () => {
     expect(mocks.spawn).toHaveBeenCalledWith(command, ARGS, { cwd });
   });
 
-  it('spawns directly for a UNC working directory, which cmd.exe cannot use', () => {
+  it.each([
+    ['a share root', '\\\\server\\share'],
+    ['a project folder', '\\\\server\\share\\team project'],
+    ['forward slashes', '//server/share/project'],
+    ['a WSL folder', '\\\\wsl.localhost\\Ubuntu\\home\\dev\\project'],
+    ['an extended network path', '\\\\?\\UNC\\server\\share\\project'],
+  ])('keeps %s as the working directory, which cmd.exe cannot use', (_case, cwd) => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    const options = { cwd: '\\\\server\\share' };
 
-    spawnOpenCodeServer(executable, ARGS, options);
+    spawnOpenCodeServer(executable, ARGS, { cwd });
 
-    expect(mocks.spawn).toHaveBeenCalledWith(executable, ARGS, options);
+    expect(mocks.spawn).toHaveBeenCalledWith(executable, ARGS, { cwd });
   });
+
+  it.each(['P:\\project', 'C:\\server\\share', 'C:/repo'])(
+    'uses the hidden cmd.exe for the drive path %s',
+    (cwd) => {
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      vi.stubEnv('comspec', 'C:\\Windows\\System32\\cmd.exe');
+
+      spawnOpenCodeServer(executable, ARGS, { cwd });
+
+      expect(mocks.spawn).toHaveBeenCalledWith(
+        'C:\\Windows\\System32\\cmd.exe',
+        expect.any(Array),
+        { cwd, windowsVerbatimArguments: true }
+      );
+    }
+  );
 
   it('names the OpenCode executable when Windows rejects the launch', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });

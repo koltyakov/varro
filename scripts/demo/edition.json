@@ -1,5 +1,5 @@
 {
-  "edition": "which-browser-4",
+  "edition": "which-browser-5",
   "repositories": {
     "control": "f94bc8b4e3a9b8f3827c0185f71e4b9cf38595cf",
     "browser-bridge": "6991c2f90df8b407c161f8ca6839904a02aa3886"

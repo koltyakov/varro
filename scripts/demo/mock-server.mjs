@@ -206,9 +206,7 @@ export class OpenCodeServer extends EventEmitter {
         { type: 'text', text: '[Active file: README.md]' },
         { type: 'text', text: '[Attached file: compose.yaml]' },
         image(path.join(this.directory, '.demo/which-browser.png')),
-        image(
-          path.resolve(this.directory, '../browser-bridge/packages/extension/assets/icon-128.png')
-        ),
+        image(path.join(this.directory, '.demo/open-tab.png')),
       ]
     );
     const answer = this.message(featuresID, {
@@ -356,8 +354,9 @@ export class OpenCodeServer extends EventEmitter {
   getWorkspaceCwd() {
     return this.directory;
   }
-  // The scripted replay has no background processes to judge.
+  // The scripted replay has no background processes to judge or retries to stop.
   setBackgroundJudgeModelResolver() {}
+  setStopCheck() {}
   rescopeEventStream() {
     return { state: 'active' };
   }
@@ -728,7 +727,7 @@ export class OpenCodeServer extends EventEmitter {
         case '/skill':
           return [{ name: 'release-note', description: 'Write a customer-facing release note.' }];
         case '/project/current':
-          return { id: 'control', worktree: this.directory };
+          return { id: 'control', worktree: this.directory, vcs: 'git' };
         case '/session':
         case '/experimental/session':
           return page(

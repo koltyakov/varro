@@ -692,6 +692,40 @@ test('turns a terminal paste into a chip without painting the raw output first',
   expect(Math.max(...samples.map((sample) => sample.height)) - samples[0]!.height).toBeLessThan(8);
 });
 
+test('collapses a long rich-text paste with an @name into one text chip', async ({ page }) => {
+  await page.setViewportSize({ width: 460, height: 650 });
+  await page.goto('/e2e/harness/index.html?scenario=blank');
+  const composer = page.locator('.rich-composer').first();
+  await composer.focus();
+  await composer.evaluate((editor) => {
+    const clipboardData = new DataTransfer();
+    const text =
+      'Hello @Alex,\nFrom: Review Team <reviews@example.org>\nSubject: Follow-up\n\n' +
+      'Meeting notes and action items\nOwner: @Project_Team\nDue: 1/11\n\n'.repeat(24) +
+      'Join at https://example.org/meeting\nContact: team@example.org\n';
+    clipboardData.setData('text/plain', text);
+    clipboardData.setData('text/html', `<pre>${text}</pre>`);
+    editor.dispatchEvent(
+      new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData })
+    );
+  });
+  const chip = composer.locator('[data-chip-type="mention-file"]');
+  await expect(chip).toHaveCount(1);
+  await expect(composer).not.toContainText('Meeting notes');
+  await chip.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Expand to Text' }).click();
+  await expect(composer).toContainText('Contact: team@example.org');
+  const start = process.platform === 'darwin' ? 'Meta+ArrowUp' : 'Control+Home';
+  await composer.press(start);
+  await composer.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End');
+  await expect.poll(() => composer.evaluate((editor) => editor.scrollTop)).toBeGreaterThan(0);
+  await composer.press(start);
+  await waitForAnimationFrames(page, 4);
+  expect(await composer.evaluate((editor) => editor.scrollTop)).toBe(0);
+  await page.keyboard.type('Start: ');
+  await expect(composer).toContainText('Start: Hello @Alex');
+});
+
 test('scrolls a multiline inline paste to keep the caret visible', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=blank');
 

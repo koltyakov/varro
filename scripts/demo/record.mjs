@@ -13,6 +13,7 @@ import {
   resizeVscodeSidebar,
   resolveVscodeExecutable,
 } from '../vscode-launch-process.mjs';
+import { prepareTestWindow } from '../vscode-test-window.mjs';
 import edition from './edition.json' with { type: 'json' };
 import { prepareWorkspace } from './workspace.mjs';
 import { playTour } from './tour.mjs';
@@ -306,9 +307,11 @@ try {
     XDG_CACHE_HOME: path.join(scratch, 'cache'),
     OPENCODE_DB: path.join(scratch, 'unused.db'),
   });
+  const testWindow = await prepareTestWindow();
   host = spawn(
     executable,
     [
+      ...testWindow.args,
       `--user-data-dir=${profile}`,
       `--extensions-dir=${path.join(scratch, 'empty-extensions')}`,
       `--extensionDevelopmentPath=${extension}`,
@@ -335,6 +338,7 @@ try {
     host.once('exit', resolve);
     host.once('error', resolve);
   });
+  await testWindow.start();
   let port;
   for (let i = 0; i < 200 && !port; i++) {
     if (host.exitCode !== null || host.signalCode)

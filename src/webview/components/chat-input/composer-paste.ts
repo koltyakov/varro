@@ -58,6 +58,8 @@ const PASTED_IMAGE_READ_TIMEOUT_MS = 10_000;
 // The host answers from memory in a few milliseconds; this only bounds a stalled host.
 const COPIED_SELECTION_MATCH_TIMEOUT_MS = 150;
 
+const POSSIBLE_MENTION = /(^|[\s(])@\S+/;
+
 const MAX_PENDING_PASTE_TRANSACTIONS = 16;
 
 const MAX_PENDING_PASTE_IMAGE_BYTES = MAX_CLIPBOARD_IMAGES * MAX_CLIPBOARD_IMAGE_SIZE;
@@ -449,7 +451,7 @@ export function createComposerPaste(options: ClipboardOptions) {
       pdfFiles.length === 0 &&
       pastedText.trim() &&
       pastedContextFiles.length === 0 &&
-      !/(^|[\s(])@\S+/.test(pastedText)
+      (!POSSIBLE_MENTION.test(pastedText) || isLargeTextPaste(pastedText))
     ) {
       // SAFETY: handlePasteInsertion reads this flag from the same paste event
       // after RichComposerArea inserts the text synchronously.
@@ -648,8 +650,9 @@ export function createComposerPaste(options: ClipboardOptions) {
         options.history.applyingComposerHistory = false;
         if (pendingCopiedSelectionPaste() === owner) setPendingCopiedSelectionPaste(null);
       }
-      resolvePastedMentions(pastedText, insertion);
-      if (!match) attachLargePaste(pastedText, insertion);
+      if (match) return;
+      if (POSSIBLE_MENTION.test(pastedText)) resolvePastedMentions(pastedText, insertion, true);
+      else attachLargePaste(pastedText, insertion);
     };
     const timeout = setTimeout(() => settle(null), COPIED_SELECTION_MATCH_TIMEOUT_MS);
     // Let the native insertion publish its undo entry even when no lookup is needed.
@@ -724,7 +727,11 @@ export function createComposerPaste(options: ClipboardOptions) {
     }
   }
 
-  function resolvePastedMentions(pastedText: string, insertion: RichComposerPasteInsertion | null) {
+  function resolvePastedMentions(
+    pastedText: string,
+    insertion: RichComposerPasteInsertion | null,
+    attachIfUnresolved = false
+  ) {
     const owner = {
       sessionId: composerSessionId(),
       mutationVersion: inputTextMutationVersion(),
@@ -739,6 +746,11 @@ export function createComposerPaste(options: ClipboardOptions) {
     void resolvePastedMentionContextFiles(pastedText)
       .then((mentions) => {
         if (!ownsActiveComposer()) return;
+        // Names and package references can look like @file mentions in a long paste.
+        if (attachIfUnresolved && insertion && mentions.resolvedCount === 0) {
+          attachLargePaste(pastedText, insertion);
+          return;
+        }
         for (const file of mentions.files) {
           addContextFile(file);
         }

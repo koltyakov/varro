@@ -291,6 +291,41 @@ describe('RichComposerArea', () => {
     expect(highlights.size).toBe(0);
   });
 
+  it('moves on macOS Command+Up keydown and leaves Shift selection to the browser', () => {
+    vi.stubGlobal('navigator', { userAgent: 'Macintosh' });
+    const value = 'First\nLast';
+    renderComposer({ value, cursorOffset: value.length, chips: [] });
+    const editor = container!.querySelector<HTMLElement>('.rich-composer')!;
+    editor.focus();
+    setCollapsedSelection(editor.lastChild!, 4);
+    editor.scrollTop = 200;
+    const up = { key: 'ArrowUp', metaKey: true };
+    expect(pressKey(editor, { ...up, shiftKey: true }).defaultPrevented).toBe(false);
+    expect(pressKey(editor, up).defaultPrevented).toBe(true);
+    expect(editor.scrollTop).toBe(0);
+    expect(window.getSelection()?.focusNode).toBe(editor.firstChild);
+    expect(window.getSelection()?.focusOffset).toBe(0);
+  });
+
+  it('keeps a native jump to the start before selectionchange reports the new caret', () => {
+    const [chips, setChips] = createSignal<RichComposerChip[]>([]);
+    const value = 'First line\n' + 'Next line\n'.repeat(40) + 'Last line';
+    renderComposer({
+      value,
+      cursorOffset: value.length,
+      get chips() {
+        return chips();
+      },
+    });
+    const editor = container!.querySelector<HTMLElement>('[contenteditable="true"]')!;
+    editor.focus();
+    setCollapsedSelection(editor.firstChild!, 0);
+    setChips([]);
+    flushSolid();
+    expect(window.getSelection()?.focusNode).toBe(editor.firstChild);
+    expect(window.getSelection()?.focusOffset).toBe(0);
+  });
+
   it('preserves a native selection on unrelated updates but applies a changed controlled cursor', () => {
     const [chips, setChips] = createSignal<RichComposerChip[]>([]);
     const [cursor, setCursor] = createSignal(12);

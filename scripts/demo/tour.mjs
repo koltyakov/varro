@@ -123,11 +123,9 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
   // Hides the transcript in stills, so popups show over a plain background and
   // their rounded corners pick up no stray pixels.
   const hideTranscript = '.interactive-list-shell { visibility: hidden !important; }';
-  // Pastes the Browser Bridge icon into the composer as an image attachment.
+  // Paste the Browser Bridge access panel as an image attachment.
   async function pasteImage() {
-    const bytes = await readFile(
-      path.resolve(workspace, '../browser-bridge/packages/extension/assets/icon-128.png')
-    );
+    const bytes = await readFile(path.join(workspace, '.demo/browser-bridge.png'));
     await composer().evaluate((editor, image) => {
       const transfer = new DataTransfer();
       transfer.items.add(
@@ -491,6 +489,7 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
     // Show a row's hover state, which adds its model details.
     await view.locator('.session-item').filter({ hasText: edition.richTitle }).hover();
     await wait(300);
+    await expect(view.getByText(/Unsupported demo request/)).toHaveCount(0);
     const list = await view.locator('body').boundingBox();
     await still('sessions', { clip: { ...list, height: 386 } });
     await hold(1700);

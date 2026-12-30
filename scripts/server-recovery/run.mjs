@@ -2,6 +2,7 @@
 import { execFile, fork } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import {
+  access,
   chmod,
   constants,
   copyFile,
@@ -12,6 +13,7 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
+import http from 'node:http';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -81,11 +83,11 @@ class Window {
   nextId = 0;
   exited = false;
 
-  constructor(world, name) {
+  constructor(world, name, folder) {
     this.world = world;
     this.name = name;
     this.child = fork(bundle, [], {
-      cwd: path.join(world.root, 'workspace'),
+      cwd: folder,
       env: world.env,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
@@ -178,11 +180,8 @@ class World {
       'local',
     ])
       await mkdir(directory(value), { recursive: true, mode: 0o700 });
-    await execute('git', ['init', '--quiet'], { cwd: directory('workspace') });
-    await writeFile(
-      path.join(directory('workspace'), 'opencode.json'),
-      JSON.stringify({ enabled_providers: [] })
-    );
+    if (options.chats) await world.provideChats();
+    world.workspace = await world.project('workspace');
     world.binary = directory(`bin/oc-recovery${windows ? '.exe' : ''}`);
     // Never hard-link it. macOS can report any of a file's links as the executable of every
     // process that runs it, including a production server on this machine.
@@ -197,6 +196,8 @@ class World {
         : `#!/bin/sh\n"${process.execPath}" "${fault}" "$@" || exit $?\nexec "${world.binary}" "$@"\n`
     );
     if (!windows) await chmod(world.command, 0o755);
+    // A native executable takes a different launch path from a script. It records no launches.
+    if (options.executable) world.command = world.binary;
     const environment = Object.fromEntries(
       Object.entries(process.env).filter(
         ([key]) =>
@@ -228,6 +229,62 @@ class World {
     return world;
   }
 
+  /** Creates an empty Git project inside this world. */
+  async project(name) {
+    const folder = path.join(this.root, name);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    await execute('git', ['init', '--quiet'], { cwd: folder });
+    await writeFile(
+      path.join(folder, 'opencode.json'),
+      JSON.stringify(this.model ? {} : { enabled_providers: [] })
+    );
+    return folder;
+  }
+
+  /** Serves a local model that writes one line at a time, so a chat stays busy without a network. */
+  async provideChats() {
+    const answer = async (request, response) => {
+      let body = '';
+      for await (const data of request) body += data;
+      const { messages = [], tools = [] } = JSON.parse(body || '{}');
+      const prompt = JSON.stringify(messages.findLast(({ role }) => role === 'user') ?? '');
+      // Title requests offer no tools. A continuation after a restart has no line count.
+      const lines = tools.length ? Number(/lines:(\d+)/.exec(prompt)?.[1] ?? 1) : 1;
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (delta, finish_reason = null) =>
+        response.write(
+          `data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`
+        );
+      for (let line = 1; line <= lines && !response.destroyed; line += 1) {
+        send({ content: `Line ${line}\n` });
+        await sleep(200);
+      }
+      send({}, 'stop');
+      response.end('data: [DONE]\n\n');
+    };
+    this.model = http.createServer((request, response) => {
+      answer(request, response).catch((error) => response.destroy(error));
+    });
+    await new Promise((resolve) => this.model.listen(0, '127.0.0.1', resolve));
+    const config = path.join(this.root, 'config/opencode');
+    await mkdir(config, { recursive: true });
+    await writeFile(
+      path.join(config, 'opencode.json'),
+      JSON.stringify({
+        providers: {
+          fixture: {
+            package: '@opencode/ai/providers/openai-compatible',
+            settings: {
+              baseURL: `http://127.0.0.1:${this.model.address().port}/v1`,
+              apiKey: 'fixture-only',
+            },
+            models: { fixture: { name: 'Fixture', limit: { context: 200000, output: 4000 } } },
+          },
+        },
+      })
+    );
+  }
+
   record(window, state, message, kind) {
     const entry = { at: Date.now() - this.started, window, state };
     if (message) entry.message = message;
@@ -235,9 +292,9 @@ class World {
     this.timeline.push(entry);
   }
 
-  open(count = 1) {
+  open(count = 1, folder = this.workspace) {
     const opened = Array.from({ length: count }, () => {
-      const window = new Window(this, `w${this.windows.length + 1}`);
+      const window = new Window(this, `w${this.windows.length + 1}`, folder);
       this.windows.push(window);
       return window;
     });
@@ -306,8 +363,9 @@ class World {
             (/\\cmd\.exe$/i.test(ExecutablePath ?? '') &&
               CommandLine?.includes(`/c ""${this.command}" `))
         )
-        .map(({ ProcessId, CommandLine, Birth }) => ({
+        .map(({ ProcessId, ExecutablePath, CommandLine, Birth }) => ({
           pid: ProcessId,
+          wrapper: /\\cmd\.exe$/i.test(ExecutablePath ?? ''),
           birth: String(Birth),
           command: CommandLine ?? '',
         }));
@@ -326,8 +384,10 @@ class World {
   async servers() {
     return (await this.processes()).filter(
       // Windows quotes each argument, and its cmd.exe wrapper names the script instead.
-      ({ command }) =>
-        command.includes(path.basename(this.binary)) && /\s"?serve"?(?:\s|$)/.test(command)
+      ({ command, wrapper }) =>
+        !wrapper &&
+        command.includes(path.basename(this.binary)) &&
+        /\s"?serve"?(?:\s|$)/.test(command)
     );
   }
 
@@ -417,6 +477,8 @@ class World {
   async close() {
     for (const window of this.live) window.child.kill('SIGKILL');
     while (this.live.length) await sleep(20);
+    this.model?.closeAllConnections();
+    this.model?.close();
     const deadline = Date.now() + 15_000;
     let remaining = await this.processes();
     while (remaining.length && Date.now() < deadline) {
@@ -499,6 +561,70 @@ async function freePort() {
   await new Promise((resolve) => server.close(resolve));
   return port;
 }
+
+/** The same folder through this machine's own network share. It needs no setup or elevation. */
+async function networkPath(folder) {
+  const [, drive, rest] = /^([a-z]):(\\.*)$/i.exec(await realpath(folder)) ?? [];
+  const share = `\\\\localhost\\${drive}$${rest}`;
+  await access(share).catch((error) => {
+    throw new SkippedError(`This machine does not serve ${share}: ${error.code}`);
+  });
+  return share;
+}
+
+class SkippedError extends Error {}
+
+/** A reply that is still being written, so the next step interrupts real work if it is wrong. */
+const writing = (world, window, chat) =>
+  world.until('the reply to start', 30_000, async () => {
+    const reply = await window.call('reply', chat);
+    return reply.busy && /Line 5\n/.test(reply.text) && reply;
+  });
+
+const finished = async (world, window, chat, lines) => {
+  const reply = await world.until('the reply to finish', 60_000, async () => {
+    const value = await window.call('reply', chat);
+    return !value.busy && value;
+  });
+  expect(
+    !reply.error && reply.text.trim().endsWith(`Line ${lines}`),
+    `The reply was interrupted: ${JSON.stringify(reply)}`
+  );
+};
+
+/** One window in a network folder and one in a local folder, on the same server. */
+const networkProject = (options) => async (name) => {
+  const world = await World.create(name, { chats: true, ...options });
+  return {
+    world,
+    body: async () => {
+      const shared = await networkPath(await world.project('network'));
+      const [remote] = world.open(1, shared);
+      await world.show([remote]);
+      await world.converged();
+      const [local] = world.open(1);
+      await world.show([local]);
+      const before = await world.converged();
+      const chat = await remote.call('chat', 'lines:20');
+      expect(chat.directory === shared, `The chat moved to ${chat.directory}`);
+      await finished(world, remote, chat, 20);
+      const listed = async (window) =>
+        (await window.call('sessions')).some(({ id }) => id === chat.id);
+      expect(!(await listed(local)), 'The local project lists a chat of the network project');
+      await remote.kill();
+      const [reopened] = world.open(1, shared);
+      await world.show([reopened]);
+      const after = await world.converged();
+      expect(await listed(reopened), 'The reopened network project lost its chat');
+      const restarted = await heals(world, () => local.call('restart'));
+      expect(restarted.pid !== after.pid, 'The server was not restarted');
+      expect(await listed(reopened), 'The network project lost its chat after a restart');
+      const errors = world.errorsSince();
+      expect(errors.length === 0, `Errors: ${JSON.stringify(errors)}`);
+      return { shared, survivedWindow: after.pid === before.pid };
+    },
+  };
+};
 
 const simple = (count, body, options) => async (name) => {
   const { world, run } = await started(name, count, options);
@@ -879,6 +1005,78 @@ const scenarios = {
     expect(errors.length === 0, `Errors: ${JSON.stringify(errors)}`);
     return { ...result, readyMs: world.elapsed() - at };
   }),
+  'chat-outlives-its-window': simple(
+    2,
+    async (world, before) => {
+      const { owner, follower } = await world.ownerAndFollower();
+      const chat = await owner.call('chat', 'lines:40');
+      await writing(world, follower, chat);
+      const result = await heals(world, () => owner.kill());
+      expect(result.pid === before.pid, 'Closing the window that launched the server ended it');
+      await finished(world, follower, chat, 40);
+      return result;
+    },
+    { chats: true, executable: true }
+  ),
+  'restart-respects-a-chat-in-another-window': simple(
+    2,
+    async (world, before) => {
+      const [first, second] = world.live;
+      const chat = await first.call('chat', 'lines:60');
+      await writing(world, second, chat);
+      const refused = await second.call('restart').then(
+        () => null,
+        (error) => error.message
+      );
+      expect(/session/i.test(refused ?? ''), `The restart was not refused: ${refused}`);
+      expect((await world.converged()).pid === before.pid, 'A refused restart stopped the server');
+      expect((await first.call('reply', chat)).busy, 'A refused restart ended the chat');
+      const result = await heals(world, () => second.call('restart', { force: true }));
+      expect(result.pid !== before.pid, 'The forced restart did not replace the server');
+      const reply = await first.call('reply', chat);
+      expect(!/Line 60/.test(reply.text), 'The reply finished, so nothing was interrupted');
+      return { ...result, refused };
+    },
+    { chats: true, executable: true }
+  ),
+  'two-projects-share-a-server': async (name) => {
+    const world = await World.create(name, { chats: true, executable: true });
+    return {
+      world,
+      body: async () => {
+        const windowsByProject = [];
+        for (const project of ['first project', 'second-project-é']) {
+          const [window] = world.open(1, await world.project(project));
+          await world.show([window]);
+          windowsByProject.push(window);
+        }
+        const before = await world.converged();
+        const chats = await Promise.all(
+          windowsByProject.map((window) => window.call('chat', 'lines:10'))
+        );
+        expect(chats[0].directory !== chats[1].directory, 'Both chats use one project');
+        const separate = async (step) => {
+          for (const [index, window] of windowsByProject.entries()) {
+            const ids = (await window.call('sessions')).map(({ id }) => id);
+            expect(
+              ids.join() === chats[index].id,
+              `${step}: project ${index + 1} lists ${JSON.stringify(ids)}`
+            );
+          }
+        };
+        await Promise.all(
+          windowsByProject.map((window, index) => finished(world, window, chats[index], 10))
+        );
+        await separate('before the restart');
+        const result = await heals(world, () => world.killServer());
+        expect(result.pid !== before.pid, 'The server was not replaced');
+        await separate('after the restart');
+        return result;
+      },
+    };
+  },
+  'network-project-executable': networkProject({ executable: true }),
+  'network-project-script': networkProject(),
   chaos: simple(4, async (world) => {
     let state = seed;
     const random = (limit) => {
@@ -929,7 +1127,7 @@ const scenarios = {
 // Windows has neither stop signals nor a graceful external termination.
 const unsupported = windows
   ? ['hung-server-resumes', 'new-window-while-server-hangs', 'server-terminated-gracefully']
-  : [];
+  : ['network-project-executable', 'network-project-script'];
 
 const names = requested.length
   ? requested
@@ -952,7 +1150,10 @@ for (const name of names) {
     expect(unhandled.length === 0, `Unhandled rejections: ${unhandled.join('\n')}`);
     outcome = { name, ok: true, detail };
   } catch (error) {
-    outcome = { name, ok: false, error: error.message };
+    outcome =
+      error instanceof SkippedError
+        ? { name, ok: true, skipped: error.message }
+        : { name, ok: false, error: error.message };
   }
   try {
     await world?.close();
@@ -961,7 +1162,9 @@ for (const name of names) {
   }
   outcome.seconds = Math.round((Date.now() - began) / 1000);
   results.push(outcome);
-  process.stdout.write(`${outcome.ok ? 'PASS' : 'FAIL'} ${JSON.stringify(outcome)}\n`);
+  process.stdout.write(
+    `${outcome.skipped ? 'SKIP' : outcome.ok ? 'PASS' : 'FAIL'} ${JSON.stringify(outcome)}\n`
+  );
   await writeFile(
     path.join(suite, 'results.json'),
     JSON.stringify({ platform: process.platform, arch: os.arch(), version, seed, results }, null, 2)

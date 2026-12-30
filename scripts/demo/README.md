@@ -55,9 +55,10 @@ installed `@opencode/client` version with a warning.
 
 Always clone repos into the system temporary directory before demo edits. [workspace.mjs](./workspace.mjs)
 clones pinned `koltyakov/control` and `koltyakov/browser-bridge` from siblings or GitHub. They
-supply the guide, icon and logos. Before launch the recorder rewords the guide to refer generically
-to the worker browser and fails on changed pinned text. Guide edits, release note and source-control
-draft stay in the temporary Control clone. Never commit.
+supply the guide and Browser Bridge icon. The recorder draws an access panel with a gray icon
+for the attachment and a tab and server for the comparison. Before launch it rewords the guide
+to refer generically to the worker browser and fails on changed pinned text. Guide edits, release
+note and source-control draft stay in the temporary Control clone. Never commit.
 
 The Chrome scenario replays two authoring observations only. Browser Bridge `health.ping` found
 a connected extension with window access disabled. Control `control_nodes` found an available

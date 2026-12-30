@@ -2,7 +2,9 @@
 
 Varro turns plain-text pastes of at least 2,000 characters or 25 lines into inline
 text chips. Open the chip menu and choose **Expand to Text** to edit the full paste.
-Copied editor selections, terminal selections,
+Names like `@Alex` in an email still allow the text to become a chip. If a
+mention resolves to a workspace file or folder, Varro attaches it and keeps
+the surrounding text editable. Copied editor selections, terminal selections,
 context references, and mixed image/PDF pastes keep their existing handling.
 
 Text attachments preserve the clipboard text in the draft and queue snapshot.

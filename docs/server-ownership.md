@@ -618,3 +618,15 @@ ports, and random combinations (`--seed`), then requires every window to share o
 having shown an error for a recoverable fault. `--pack DIR` writes a self-contained copy that needs only
 Node.js on another machine. Native Windows omits the two scenarios that need POSIX signals other than
 termination. The suite hosts the extension's lifecycle code, not VS Code itself.
+
+The shared-server scenarios also run as integration tests, with a local model that keeps chats busy:
+
+```sh
+VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/native/opencode node --test scripts/server-recovery.integration.test.mjs
+```
+
+They cover a chat that outlives the window that started its server, a restart refused and then forced
+while another window has a running chat, and two projects on one server. On Windows, two more open a
+project through `\\localhost\C$`. They skip where that share is unavailable. A native executable
+started from a network folder still ends with its window, because `cmd.exe` cannot use a UNC working
+directory. The scenario reports this as `survivedWindow` and requires recovery, not survival.

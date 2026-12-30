@@ -539,8 +539,32 @@ export function RichComposerArea(props: {
     return true;
   }
 
+  const isMacOS = /Macintosh|Mac OS X/.test(navigator.userAgent);
+
+  function moveToDraftBoundary(event: KeyboardEvent): boolean {
+    if (
+      !isMacOS ||
+      !event.metaKey ||
+      (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      !editorEl
+    ) {
+      return false;
+    }
+
+    // Publish the move on keydown. macOS can omit keyup while Command is held.
+    event.preventDefault();
+    const start = event.key === 'ArrowUp';
+    const offset = start ? 0 : props.value.length;
+    setCursorOffset(offset);
+    props.onSelect(offset, offset);
+    editorEl.scrollTop = start ? 0 : editorEl.scrollHeight;
+    return true;
+  }
+
   function moveToLineStart(event: KeyboardEvent): boolean {
-    const isMacOS = /Macintosh|Mac OS X/.test(navigator.userAgent);
     const isLineStart = isMacOS
       ? event.key === 'ArrowLeft' && event.metaKey
       : event.key === 'Home' && !event.metaKey;
@@ -927,6 +951,7 @@ export function RichComposerArea(props: {
   }
 
   let lastSyncedValue = '';
+  let lastSyncedFocused = false;
   let lastSyncedRequestedCursor: number | undefined;
   let lastSyncedChips: ReturnType<typeof chipSnapshot> | undefined;
   let lastSyncedPendingPaste: RichComposerPasteInsertion | undefined;
@@ -996,6 +1021,8 @@ export function RichComposerArea(props: {
       // The browser owns the DOM and selection until composition has been flushed.
       // Keep tracking controlled props so deferred updates run when composition ends.
       if (!editorEl || compositionActive) return;
+      const regainedFocus = isFocused && !lastSyncedFocused;
+      lastSyncedFocused = isFocused;
       const requestedCursorChanged = requestedCursor !== lastSyncedRequestedCursor;
       lastSyncedRequestedCursor = requestedCursor;
 
@@ -1029,9 +1056,11 @@ export function RichComposerArea(props: {
 
       if (!textChanged && !chipsChanged && !pendingPasteChanged && !domNeedsResync) {
         let cursorUpdated = false;
-        const selection = getSelectionOffsets();
+        // Native navigation moves the caret before selectionchange publishes it.
+        // An unrelated refresh must not replay the previous position in that gap.
+        const selection = getSelectionRange();
         const canMoveCursor =
-          requestedCursorChanged || !selection || selection.start === selection.end;
+          requestedCursorChanged || !selection || (regainedFocus && selection.collapsed);
         if (
           isFocused &&
           requestedCursor != null &&
@@ -1393,7 +1422,7 @@ export function RichComposerArea(props: {
           const { keyCode }: { keyCode: number } = e;
           if (e.isComposing || keyCode === 229 || e.key === 'Dead') return;
           if (composing) finishComposition();
-          if (moveToLineStart(e) || moveAcrossAtomicReference(e)) return;
+          if (moveToDraftBoundary(e) || moveToLineStart(e) || moveAcrossAtomicReference(e)) return;
           const removedTrailingLineBreak =
             e.key === 'Backspace' &&
             !e.altKey &&
