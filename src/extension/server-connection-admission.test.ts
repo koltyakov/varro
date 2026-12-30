@@ -137,6 +137,81 @@ describe('server connection admission', () => {
     expect(inspect).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps fresh uncertainty consent for the first event stream, but not for a reconnect', async () => {
+    const { admission, inspect, confirm } = setup({ kind: 'unknown' });
+    await admission.admit();
+    inspect.mockClear();
+    await admission.verify(true, true);
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledOnce();
+    await admission.verify(true, true);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks about an owner first identified by the first event stream', async () => {
+    const { admission, inspect, confirm } = setup({ kind: 'unknown' });
+    await admission.admit();
+    inspect.mockResolvedValue({ kind: 'different-user', identity: 'foreign' });
+    confirm.mockResolvedValue('cancel');
+    await expect(admission.verify(true, true)).rejects.toThrow('left untouched');
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks once about a timed-out account lookup and keeps the answer for the connection', async () => {
+    const { admission, inspect, confirm } = setup({ kind: 'unknown', timedOut: true });
+    await admission.admit();
+    expect(inspect).toHaveBeenCalledTimes(3);
+    await admission.verify(true, true);
+    await admission.verify(false, true);
+    expect(confirm).toHaveBeenCalledOnce();
+    inspect.mockResolvedValue({ kind: 'same-user', identity: 'recovered' });
+    await admission.verify(false, true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(admission.isExternal).toBe(false);
+  });
+
+  it.each([
+    { kind: 'same-user', identity: 'first' },
+    { kind: 'different-user', identity: 'first' },
+    { kind: 'unknown' },
+  ] as const)(
+    'blocks without a prompt when the lookup of a $kind connection times out',
+    async (account) => {
+      const { admission, inspect, confirm } = setup(account);
+      await admission.admit();
+      await admission.verify(true);
+      confirm.mockClear();
+      inspect.mockResolvedValue({ kind: 'unknown', timedOut: true });
+      await expect(admission.verify(true, true)).rejects.toThrow(ProcessInspectionTimeoutError);
+      await expect(admission.verify()).rejects.toThrow(ProcessInspectionTimeoutError);
+      expect(admission.verificationExpiresAt).toBeLessThanOrEqual(1000);
+      expect(confirm).not.toHaveBeenCalled();
+      inspect.mockResolvedValue(account);
+      await admission.verify(true, true);
+      expect(confirm).toHaveBeenCalledTimes(account.kind === 'unknown' ? 1 : 0);
+    }
+  );
+
+  it('keeps the answered owner when only the recheck times out', async () => {
+    const { admission, inspect, confirm, trust } = setup({ kind: 'unknown' });
+    confirm.mockImplementation(async () => {
+      inspect.mockResolvedValue({ kind: 'unknown', timedOut: true });
+      return 'trust';
+    });
+    await admission.admit();
+    expect(trust).toHaveBeenCalledWith('http://127.0.0.1:4096', { kind: 'unknown' });
+  });
+
+  it('reports a timed-out recheck of a known owner as a timeout, not a changed listener', async () => {
+    const { admission, inspect, confirm } = setup({ kind: 'different-user', identity: 'foreign' });
+    confirm.mockImplementation(async () => {
+      inspect.mockResolvedValue({ kind: 'unknown', timedOut: true });
+      return 'connect';
+    });
+    await expect(admission.admit()).rejects.toThrow(ProcessInspectionTimeoutError);
+    await expect(admission.verify()).rejects.toThrow('not been approved');
+  });
+
   it('always checks ownership rather than relying on supplied credentials', async () => {
     const { admission, inspect, confirm } = setup({ kind: 'unknown' });
     await admission.admit();

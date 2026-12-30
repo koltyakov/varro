@@ -357,8 +357,8 @@ replace the endpoint already selected by discovery.
 Consent binds to the observed PID, birth identity, account, and endpoint. Initial
 attachment and stream reconnect inspect fresh evidence. Foreign, unknown, and
 incomplete identities retain the strict one-second request-admission cache.
-For unregistered servers, unknown-owner consent covers only the current connection
-and requires a new decision on reconnect. Concurrent callers share the decision; disposal invalidates late
+For unregistered servers, unknown-owner consent covers only the current connection,
+including its first event stream, and requires a new decision on reconnect. Concurrent callers share the decision; disposal invalidates late
 answers. Refusal blocks subsequent requests rather than starting retry prompts.
 
 With an explicit integer port, both consent warnings also offer `Always connect in this
@@ -368,9 +368,15 @@ identity are left out so a restarted server stays trusted. Trust replaces only t
 fresh inspection, timeout blocking, managed verification, and lifecycle restrictions still
 apply. A different account, or an identified account after trust in an unknown one, asks
 again. Unknown trust cannot tell apart owners that inspection cannot see, which the prompt
-states. An account lookup that fails or times out after the listener scan also counts as
-unknown; the next strict check inspects again. Automatic ports never use stored trust.
+states. An account lookup that fails after the listener scan also counts as unknown.
+Automatic ports never use stored trust.
 Saving is not awaited, so a failed write warns without delaying the connection.
+
+An account lookup that times out is not a verified unknown owner, so stored trust does not
+match it and the prompt does not offer to save it. After one fresh retry, a first connection
+asks with `Check again`, which repeats the startup attempt, and `Connect anyway`. A connection
+that was admitted with a completed lookup never prompts for a timeout. Its request fails or
+its event stream retries with backoff, and nothing uses the server until a check succeeds.
 
 `Varro: Forget Trusted Servers` clears the entries and invalidates current consent, so the
 next verification asks again without resetting admission or marking the server as errored.

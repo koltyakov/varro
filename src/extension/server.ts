@@ -224,8 +224,11 @@ export class OpenCodeServer extends EventEmitter {
       async (account, url) => {
         // Background healing must not interrupt the user. The visible error offers a restart.
         if (this.recovery.quiet) return 'cancel';
-        const description =
-          account.kind === 'different-user'
+        // Trust applies to an owner that was looked up, so a timeout offers another check instead.
+        const offersTrust = endpointTrust && !account.timedOut;
+        const description = account.timedOut
+          ? 'Checking which OS user owns the listening process timed out, which can happen on a busy computer.'
+          : account.kind === 'different-user'
             ? 'The listening process belongs to another OS user.'
             : 'Varro could not verify which OS user owns the listening process.';
         const trustScope =
@@ -236,7 +239,7 @@ export class OpenCodeServer extends EventEmitter {
           `Connect to OpenCode at ${url}? ${description} Connecting can expose that server's sessions and execute tools under its account. Supplied credentials alone do not prove the server enforces authentication.`,
           {
             modal: true,
-            ...(endpointTrust && {
+            ...(offersTrust && {
               detail: `"Always connect in this workspace" also accepts ${trustScope}. Undo it with "Varro: Forget Trusted Servers".`,
             }),
           },
@@ -245,11 +248,17 @@ export class OpenCodeServer extends EventEmitter {
           this._status.state !== 'running'
             ? ['Start my server on another port']
             : []),
+          ...(account.timedOut ? ['Check again'] : []),
           'Connect anyway',
-          ...(endpointTrust ? ['Always connect in this workspace'] : [])
+          ...(offersTrust ? ['Always connect in this workspace'] : [])
         );
         if (answer === 'Start my server on another port')
           throw new SeparateAutomaticServerRequested();
+        // Startup repeats an attempt that ends with an inspection timeout.
+        if (answer === 'Check again')
+          throw new ProcessInspectionTimeoutError(
+            `Checking which OS user owns the OpenCode server at ${url} timed out`
+          );
         if (answer === 'Always connect in this workspace') return 'trust';
         return answer === 'Connect anyway' ? 'connect' : 'cancel';
       },

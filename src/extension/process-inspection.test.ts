@@ -282,6 +282,49 @@ describe('macOS listener inspection recovery', () => {
     await expect(recovered).resolves.toEqual([listenerPid + 1]);
   });
 
+  it.each(['lstart=', 'uid='])('marks an account lookup that timed out on %s', async (stalled) => {
+    vi.useFakeTimers();
+    mockCommands('darwin');
+    const respond = spawnMock.getMockImplementation()!;
+    spawnMock.mockImplementation((command: string, args: string[]) =>
+      args.includes(stalled)
+        ? Object.assign(new EventEmitter(), {
+            stdout: new EventEmitter(),
+            stderr: new EventEmitter(),
+            kill: vi.fn(),
+          })
+        : respond(command, args)
+    );
+    const inspection = inspectLocalServerAccount(4096);
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(inspection).resolves.toEqual({ kind: 'unknown', timedOut: true });
+  });
+
+  it.each([
+    { retry: 'also times out', expected: { kind: 'unknown', timedOut: true } },
+    { retry: 'is denied', expected: { kind: 'unknown' } },
+  ])('describes a Windows account lookup by its last attempt when it $retry', async (example) => {
+    vi.useFakeTimers();
+    mockCommands('win32', false, false, true);
+    const respond = spawnMock.getMockImplementation()!;
+    let lookups = 0;
+    spawnMock.mockImplementation((command: string, args: string[]) => {
+      const isLookup = args.at(-1)?.includes('GetOwnerSid');
+      if (isLookup) lookups += 1;
+      return isLookup && (lookups === 1 || example.expected.timedOut)
+        ? Object.assign(new EventEmitter(), {
+            stdout: new EventEmitter(),
+            stderr: new EventEmitter(),
+            kill: vi.fn(),
+          })
+        : respond(command, args);
+    });
+    const inspection = inspectLocalServerAccount(4096);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(inspection).resolves.toEqual(example.expected);
+    expect(lookups).toBe(2);
+  });
+
   it('shares only in-flight inspections for the same port', async () => {
     const children = pendingListeners();
     const first = findListeningPids(4096);

@@ -181,7 +181,7 @@ Open Varro to attach to the running server.
 Varro asks before connecting when the process listening on the port belongs to another OS user or its owner cannot be verified. This is common on Linux, where Docker's port proxy runs as root.
 
 - **Connect anyway** approves this connection. Varro can ask again after a reconnect or window reload.
-- **Always connect in this workspace** saves the address together with the owner. Varro asks again if the owner changes. If the owner could not be verified, this accepts any process on that port that Varro cannot identify, including another user's, so avoid it on shared machines. It is offered only when `varro.server.port` is a fixed port.
+- **Always connect in this workspace** saves the address together with the owner. Varro asks again if the owner changes. If the owner could not be verified, this accepts any process on that port that Varro cannot identify, including another user's, so avoid it on shared machines. It is offered only when `varro.server.port` is a fixed port and the owner check finished.
 
 Run **Varro: Forget Trusted Servers** to clear the saved choices. Varro then asks again, including for the current connection.
 

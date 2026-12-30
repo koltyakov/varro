@@ -6,6 +6,8 @@ const STORAGE_KEY = 'varro.trustedServers';
 
 /** Omits process identity, so restarts stay trusted but a different owner does not. */
 function trustEntry(url: string, account: LocalServerAccount): string | undefined {
+  // A lookup that ran out of time says nothing about the owner that was trusted.
+  if (account.timedOut) return undefined;
   if (account.kind === 'unknown') return `${url} unknown`;
   if (account.kind === 'different-user' && account.accountId)
     return `${url} account:${account.accountId}`;

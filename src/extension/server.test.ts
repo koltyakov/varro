@@ -1800,6 +1800,41 @@ describe('automatic-port migration and admission', () => {
     expect(server.status.state).toBe('error');
   });
 
+  async function declinedServer() {
+    const server = new OpenCodeServer(4096, true);
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind: 'unknown' });
+    const prompt = vscodeMock.window.showWarningMessage;
+    prompt.mockResolvedValue(undefined);
+    await expect(server.start()).rejects.toThrow('left untouched');
+    expect(server.status.state).toBe('error');
+    expect(prompt).toHaveBeenCalledOnce();
+    prompt.mockClear();
+    return { server, prompt };
+  }
+
+  // Known issue: closing the dialog focuses the chat view, which refreshes providers. Each of
+  // those requests starts the server. Remove `.fails` when implicit starts respect a refusal.
+  it.fails('does not ask again when an implicit start follows a refusal', async () => {
+    const { server, prompt } = await declinedServer();
+    await server.start().catch(() => {});
+    const { length: prompts } = prompt.mock.calls;
+    await server.disconnect();
+    expect(prompts).toBe(0);
+  });
+
+  it('asks again when the user retries after a refusal', async () => {
+    const { server, prompt } = await declinedServer();
+    const { processManager } = server as unknown as { processManager: OpenCodeProcess };
+    vi.spyOn(processManager, 'takeOwnershipOfExistingServer').mockResolvedValue(false);
+    prompt.mockResolvedValue('Connect anyway');
+    await expect(server.restart()).resolves.toBe(server.url);
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(server.status.state).toBe('running');
+    await server.disconnect();
+  });
+
   it('does not turn connection consent into lifecycle ownership', async () => {
     const server = new OpenCodeServer(4096, true);
     const { api } = configureManagedStartup(server);
@@ -1905,6 +1940,55 @@ describe('automatic-port migration and admission', () => {
       expect(prompt).toHaveBeenCalledOnce();
     }
   );
+
+  it('asks only once when the first event stream follows Connect anyway', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind: 'unknown' });
+    vscodeMock.window.showWarningMessage.mockResolvedValue('Connect anyway');
+    await server.start();
+    const { transport } = server as unknown as {
+      transport: {
+        options: { authorizeConnection(reconnect?: boolean): Promise<unknown> };
+      };
+    };
+    // The event stream is mocked here, so ask for the authorization that it starts with.
+    await transport.options.authorizeConnection(true);
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledOnce();
+    await transport.options.authorizeConnection(true);
+    expect(vscodeMock.window.showWarningMessage).toHaveBeenCalledTimes(2);
+    await server.disconnect();
+  });
+
+  it('offers another check instead of stored or lasting trust after a timed-out lookup', async () => {
+    const stored = ['http://127.0.0.1:4096 unknown'];
+    const workspaceState = createWorkspaceState({ 'varro.trustedServers': stored });
+    const server = new OpenCodeServer(4096, true, '', false, undefined, false, workspaceState);
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind: 'unknown', timedOut: true });
+    const prompt = vscodeMock.window.showWarningMessage;
+    prompt.mockImplementationOnce(async () => {
+      // The computer is responsive again, so the saved choice applies.
+      vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind: 'unknown' });
+      return 'Check again';
+    });
+    const start = server.start();
+    await vi.waitFor(() =>
+      expect(loggerMock.info).toHaveBeenCalledWith(expect.stringContaining('Reconnecting'))
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await expect(start).resolves.toBe(server.url);
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('timed out'),
+      { modal: true },
+      'Check again',
+      'Connect anyway'
+    );
+    expect(workspaceState.values.get('varro.trustedServers')).toEqual(stored);
+    await server.disconnect();
+  });
 
   it('does not remember Connect anyway consent', async () => {
     const workspaceState = createWorkspaceState();

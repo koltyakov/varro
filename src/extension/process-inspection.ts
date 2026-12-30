@@ -51,10 +51,20 @@ export type LocalServerAccount = {
   birthIdentity?: string;
   /** UID or SID of another user. Unlike `identity`, it survives a server restart. */
   accountId?: string;
+  /** Set on `unknown` when the account lookup ran out of time, so a later one may succeed. */
+  timedOut?: boolean;
 };
 
 /** Inspect the listener in the extension host's namespace, not the desktop login. */
 export async function inspectLocalServerAccount(port: number): Promise<LocalServerAccount> {
+  let timedOut = false;
+  const reportTimeout = (value: boolean) => {
+    timedOut = value;
+  };
+  const unknownAccount = (): LocalServerAccount => {
+    if (timedOut) logger.warn(`Cannot verify the account on port ${port}: the lookup timed out`);
+    return { kind: 'unknown', ...(timedOut && { timedOut }) };
+  };
   try {
     const pids = await findListeningPids(port);
     // A stopped or restarting server leaves nothing to consent to. Process
@@ -69,12 +79,12 @@ export async function inspectLocalServerAccount(port: number): Promise<LocalServ
     }
     const pid = pids[0]!;
     if (process.platform === 'win32') {
-      const details = await readWindowsProcessDetails(pid, true);
+      const details = await readWindowsProcessDetails(pid, true, reportTimeout);
       if (!details?.listenerSid || !details.hostSid) {
         logger.warn(
           `Cannot verify the account on port ${port}: Windows account evidence unavailable`
         );
-        return { kind: 'unknown' };
+        return unknownAccount();
       }
       const sameUser = details.listenerSid === details.hostSid;
       return {
@@ -85,17 +95,19 @@ export async function inspectLocalServerAccount(port: number): Promise<LocalServ
         ...(!sameUser && { accountId: details.listenerSid }),
       };
     }
-    const birth = await readProcessBirthIdentity(pid);
-    if (!birth) return { kind: 'unknown' };
+    const birth = await readProcessBirthIdentity(pid, undefined, reportTimeout);
+    if (!birth) return unknownAccount();
     let listenerAccount: string;
     const result = await runProcess('ps', ['-p', String(pid), '-o', 'uid=']);
+    reportTimeout(!!result.timedOut);
     listenerAccount = result.stdout.trim();
     if (result.code !== 0 || !/^\d+$/.test(listenerAccount) || !process.geteuid)
-      return { kind: 'unknown' };
+      return unknownAccount();
     const hostAccount = String(process.geteuid());
     listenerAccount = String(Number(listenerAccount));
     // Inspect again to avoid consenting to a PID replaced while commands ran.
-    if ((await readProcessBirthIdentity(pid)) !== birth) return { kind: 'unknown' };
+    if ((await readProcessBirthIdentity(pid, undefined, reportTimeout)) !== birth)
+      return unknownAccount();
     const sameUser = listenerAccount === hostAccount;
     return {
       kind: sameUser ? 'same-user' : 'different-user',
@@ -531,7 +543,11 @@ function isCommandUnavailable(result: CommandResult) {
   return result.code === null && /(?:ENOENT|not found|not recognized)/i.test(result.stderr);
 }
 
-async function readWindowsProcessDetails(pid: number, includeAccount = false) {
+async function readWindowsProcessDetails(
+  pid: number,
+  includeAccount = false,
+  reportTimeout?: (timedOut: boolean) => void
+) {
   try {
     const details = await windowsInspector.read(pid);
     if (
@@ -546,13 +562,17 @@ async function readWindowsProcessDetails(pid: number, includeAccount = false) {
   // A transient CIM/PowerShell failure must not immediately interrupt a live
   // connection. Retry a fresh snapshot, never the last successful identity.
   for (let attempt = 0; attempt < WINDOWS_PROCESS_INSPECTION_ATTEMPTS; attempt += 1) {
-    const details = await readWindowsProcessDetailsOnce(pid, includeAccount);
+    const details = await readWindowsProcessDetailsOnce(pid, includeAccount, reportTimeout);
     if (details) return details;
   }
   return null;
 }
 
-async function readWindowsProcessDetailsOnce(pid: number, includeAccount: boolean) {
+async function readWindowsProcessDetailsOnce(
+  pid: number,
+  includeAccount: boolean,
+  reportTimeout?: (timedOut: boolean) => void
+) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$listener = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"`,
@@ -583,6 +603,7 @@ async function readWindowsProcessDetailsOnce(pid: number, includeAccount: boolea
     ['-NoProfile', '-NonInteractive', '-Command', script],
     WINDOWS_PROCESS_INSPECTION_TIMEOUT_MS
   );
+  reportTimeout?.(!!result.timedOut);
   if (result.code !== 0) {
     const failure =
       result.stderr.trim() ||
@@ -695,7 +716,11 @@ async function readLinuxProcessStat(pid: number, procRoot: string) {
   }
 }
 
-export async function readProcessBirthIdentity(pid: number, procRoot = '/proc') {
+export async function readProcessBirthIdentity(
+  pid: number,
+  procRoot = '/proc',
+  reportTimeout?: (timedOut: boolean) => void
+) {
   if (process.platform === 'win32') {
     try {
       return (await windowsInspector.read(pid)).birthIdentity;
@@ -728,9 +753,9 @@ export async function readProcessBirthIdentity(pid: number, procRoot = '/proc') 
     }
   }
 
-  const value = (await runProcess('ps', ['-p', String(pid), '-o', 'lstart='])).stdout
-    .trim()
-    .replace(/\s+/g, ' ');
+  const result = await runProcess('ps', ['-p', String(pid), '-o', 'lstart=']);
+  reportTimeout?.(!!result.timedOut);
+  const value = result.stdout.trim().replace(/\s+/g, ' ');
   return value ? `${process.platform}:${value}` : '';
 }
 

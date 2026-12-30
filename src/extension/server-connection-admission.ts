@@ -99,6 +99,12 @@ export class ServerConnectionAdmission {
         !consentApplies &&
         !this.isTrusted(url, account)
       ) {
+        // A slow lookup must not interrupt a connection that was verified before. The
+        // caller retries, and nothing uses the connection until an inspection succeeds.
+        if (account.timedOut && previous && !previous.account.timedOut)
+          throw new ProcessInspectionTimeoutError(
+            'Checking which OS user owns the OpenCode server timed out; the server was left untouched'
+          );
         // An answer given after an earlier invalidation is a new decision.
         consentVersion = this.consentVersion;
         const confirmed = await this.confirm(account, url);
@@ -115,11 +121,17 @@ export class ServerConnectionAdmission {
         if (
           !recoveredSameUser &&
           (verified.kind !== account.kind || verified.identity !== account.identity)
-        )
+        ) {
+          if (verified.timedOut)
+            throw new ProcessInspectionTimeoutError(
+              'Rechecking which OS user owns the OpenCode server timed out; the server was left untouched'
+            );
           throw new Error(
             'OpenCode listener changed while confirmation was open; reconnect to verify it'
           );
-        account = verified;
+        }
+        // A recheck that timed out adds nothing to the evidence the user answered.
+        if (!verified.timedOut) account = verified;
         if (confirmed === 'trust' && consentVersion === this.consentVersion)
           this.trust(url, account);
       }
@@ -158,13 +170,16 @@ export class ServerConnectionAdmission {
     if (this.operation) await this.operation;
     if (!this.admitted || this.admitted.url !== this.getUrl())
       throw new Error('OpenCode connection has not been approved');
-    if (reconnect && !this.streamOpened) {
+    // The first event stream completes the connection that was just approved.
+    const firstStream = reconnect && !this.streamOpened;
+    if (firstStream) {
       this.streamOpened = true;
       if (!force) return;
     }
     if (reconnect || force || Date.now() - this.checkedAt >= 1000) {
       // An unverifiable listener's approval lasts only for the current connection.
-      if (reconnect && this.admitted.account.kind === 'unknown') this.requiresConsent = true;
+      if (reconnect && !firstStream && this.admitted.account.kind === 'unknown')
+        this.requiresConsent = true;
       await this.admit();
     }
   }
