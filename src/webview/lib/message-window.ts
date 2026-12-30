@@ -3,6 +3,10 @@ import type { MessageEntry } from '../types';
 import { HistoryCacheBudget } from './history-cache-budget';
 
 export const MESSAGE_HISTORY_WINDOW = 200;
+/** Enough for a model step that just started. Its predecessors are already loaded. */
+export const NEWEST_MESSAGES_WINDOW = 10;
+/** `newestOnly` asks for the newest messages instead of the whole history window. */
+export type MessageSyncOptions = { newestOnly?: boolean };
 export const MESSAGE_HISTORY_CACHE_SESSION_LIMIT = 20;
 export const MESSAGE_HISTORY_PAGE_CACHE_LIMIT = 20;
 const LOADED_MESSAGE_CACHE_SESSION_LIMIT = 3;
@@ -407,6 +411,18 @@ export function mergeWindowedHistory(
   );
   if (index <= 0) return incoming;
   return [...current.slice(0, index), ...incoming];
+}
+
+/**
+ * A short page can replace the end of the loaded transcript only when nothing lies between them.
+ * Its first message must be loaded already, otherwise the whole window is needed.
+ */
+export function continuesLoadedHistory(current: MessageEntry[], page: MessageEntry[]): boolean {
+  const first = page[0]?.info;
+  return (
+    !!first &&
+    current.some((entry) => entry.info.id === first.id && entry.info.sessionID === first.sessionID)
+  );
 }
 
 export function mergeOlderHistory(current: MessageEntry[], older: MessageEntry[]): MessageEntry[] {

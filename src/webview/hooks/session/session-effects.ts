@@ -1,6 +1,7 @@
 import { createEffect, createMemo, untrack } from 'solid-js';
 import type { ProviderLimitStatus } from '../../../shared/protocol';
 import { DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS } from '../../../shared/provider-limit-config';
+import type { MessageSyncOptions } from '../../lib/message-window';
 import type { SessionStatus } from '../../types';
 
 type ProviderSelection = { providerID: string; modelID?: string | null };
@@ -24,12 +25,16 @@ type EventStreamState = 'healthy' | 'degraded' | undefined;
 /**
  * Serializes message-history syncs per session. Diagnostic reasons requested before a request
  * starts are handed to that request; a skipped fresh poll contributes none.
+ *
+ * A request loads only the newest messages when every caller it serves asked for no more. It never
+ * counts as a fresh history for a poll that needs the whole window.
  */
 export function createSessionMessageSyncCoordinator(
   syncSessionMessages: (
     sessionId: string,
     reasons: readonly string[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    newestOnly: boolean
   ) => Promise<boolean | void>,
   freshnessMs = MESSAGE_SYNC_FRESHNESS_MS
 ) {
@@ -41,8 +46,13 @@ export function createSessionMessageSyncCoordinator(
   type SessionSyncState = {
     active: Promise<boolean | void> | null;
     activeGeneration: number;
+    activeNewestOnly: boolean;
+    /** A caller of the next request needs the whole window. */
+    needsWindow: boolean;
     controller?: AbortController;
     requestedForceGeneration: number;
+    /** The last whole window, and the last request of either kind. */
+    lastWindowAt?: number;
     lastCompletedAt?: number;
     forceWaiters: ForceWaiter[];
     accessSequence: number;
@@ -72,6 +82,8 @@ export function createSessionMessageSyncCoordinator(
       state = {
         active: null,
         activeGeneration: 0,
+        activeNewestOnly: false,
+        needsWindow: false,
         requestedForceGeneration: 0,
         forceWaiters: [],
         accessSequence: ++nextAccessSequence,
@@ -99,12 +111,15 @@ export function createSessionMessageSyncCoordinator(
   const startRequest = (sessionId: string, state: SessionSyncState, forceGeneration: number) => {
     const reasons = [...state.reasons];
     state.reasons.clear();
+    const newestOnly = !state.needsWindow;
+    state.needsWindow = false;
     const controller = new AbortController();
     const request = Promise.resolve().then(() =>
-      syncSessionMessages(sessionId, reasons, controller.signal)
+      syncSessionMessages(sessionId, reasons, controller.signal, newestOnly)
     );
     state.active = request;
     state.activeGeneration = forceGeneration;
+    state.activeNewestOnly = newestOnly;
     state.controller = controller;
 
     const finish = () => {
@@ -123,6 +138,7 @@ export function createSessionMessageSyncCoordinator(
         if (state.active !== request) return;
         if (applied !== false && forceGeneration >= state.requestedForceGeneration) {
           state.lastCompletedAt = Date.now();
+          if (!newestOnly) state.lastWindowAt = state.lastCompletedAt;
         }
         for (const waiter of takeForceWaiters(state, forceGeneration)) waiter.resolve();
         finish();
@@ -145,9 +161,15 @@ export function createSessionMessageSyncCoordinator(
     getState(sessionId).reasons.add(reason);
   };
 
-  const sync = (sessionId: string, reason?: string): Promise<void> => {
+  const sync = (
+    sessionId: string,
+    reason?: string,
+    options?: MessageSyncOptions
+  ): Promise<void> => {
     const state = getState(sessionId);
+    if (!options?.newestOnly) state.needsWindow = true;
     if (reason) state.reasons.add(reason);
+    state.lastWindowAt = undefined;
     state.lastCompletedAt = undefined;
     const generation = ++state.requestedForceGeneration;
     const result = waitFor(state, generation);
@@ -161,7 +183,9 @@ export function createSessionMessageSyncCoordinator(
    */
   const restart = (sessionId: string, reason?: string): Promise<void> => {
     const state = getState(sessionId);
+    state.needsWindow = true;
     if (reason) state.reasons.add(reason);
+    state.lastWindowAt = undefined;
     state.lastCompletedAt = undefined;
     const generation = ++state.requestedForceGeneration;
     const result = waitFor(state, generation);
@@ -171,14 +195,23 @@ export function createSessionMessageSyncCoordinator(
     return result;
   };
 
-  const syncIfStale = (sessionId: string, reason?: string): Promise<void> => {
+  const syncIfStale = (
+    sessionId: string,
+    reason?: string,
+    options?: MessageSyncOptions
+  ): Promise<void> => {
     const state = getState(sessionId);
-    if (state.active) return waitFor(state, state.activeGeneration);
-    const completedAt = state.lastCompletedAt;
+    if (state.active) {
+      return state.activeNewestOnly && !options?.newestOnly
+        ? sync(sessionId, reason)
+        : waitFor(state, state.activeGeneration);
+    }
+    const completedAt = options?.newestOnly ? state.lastCompletedAt : state.lastWindowAt;
     if (completedAt !== undefined && Date.now() - completedAt < freshnessMs) {
       return Promise.resolve();
     }
     if (reason) state.reasons.add(reason);
+    if (!options?.newestOnly) state.needsWindow = true;
     const result = waitFor(state, state.requestedForceGeneration);
     startRequest(sessionId, state, state.requestedForceGeneration);
     return result;

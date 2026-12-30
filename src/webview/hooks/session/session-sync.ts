@@ -1,5 +1,6 @@
 import type { SelectedModel, SessionSelectionOptions } from '../../lib/app-state-types';
 import { routingStore } from '../../lib/stores/routing-store';
+import type { MessageSyncOptions } from '../../lib/message-window';
 import type { MessageEntry, Session } from '../../types';
 import {
   selectSessionWithDependencies,
@@ -35,7 +36,8 @@ export class SessionSyncOperations {
   readonly syncSessionMessages = async (
     sessionId: string,
     generation: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: MessageSyncOptions
   ) => {
     await syncSessionMessagesWithDependencies(
       this.deps,
@@ -44,7 +46,8 @@ export class SessionSyncOperations {
         isCurrent: this.generations.isCurrentSync,
       },
       sessionId,
-      signal
+      signal,
+      options
     );
   };
 

@@ -91,7 +91,10 @@ import {
   getSessionHistoryPrompts,
   isSessionMessageWindowResetPending,
   markSessionHistoryLoadFailed,
+  continuesLoadedHistory,
   MESSAGE_HISTORY_WINDOW,
+  type MessageSyncOptions,
+  NEWEST_MESSAGES_WINDOW,
   mergeOlderHistory,
   mergeWindowedHistory,
   resetMessageWindowState,
@@ -890,26 +893,39 @@ export function describeUnfinishedReplySync(
 
 async function fetchSessionMessages(
   sessionId: string,
-  options?: { isCurrent?: () => boolean; directory?: string; signal?: AbortSignal }
+  options?: {
+    isCurrent?: () => boolean;
+    directory?: string;
+    signal?: AbortSignal;
+  } & MessageSyncOptions
 ): Promise<MessageEntry[]> {
   const requestRevision = getSessionMessageWindowRevision(sessionId);
   const requestMutationRevision = getSessionMessageSnapshotMutationRevision(sessionId);
-  const incoming = await client.session.messages(sessionId, {
-    limit: MESSAGE_HISTORY_WINDOW,
-    directory: options?.directory ?? getSessionDirectory(sessionId),
-    signal: options?.signal,
-  });
-  const activeMessages = appStore.state.messages.filter(
-    (entry) => entry.info.sessionID === sessionId
-  );
-  const current = activeMessages.length > 0 ? activeMessages : getCachedSessionMessages(sessionId);
-  if (
+  const load = (limit: number) =>
+    client.session.messages(sessionId, {
+      limit,
+      directory: options?.directory ?? getSessionDirectory(sessionId),
+      signal: options?.signal,
+    });
+  const loadedMessages = () => {
+    const active = appStore.state.messages.filter((entry) => entry.info.sessionID === sessionId);
+    return active.length > 0 ? active : getCachedSessionMessages(sessionId);
+  };
+  const isOutdated = () =>
     options?.isCurrent?.() === false ||
     getSessionMessageWindowRevision(sessionId) !== requestRevision ||
-    getSessionMessageSnapshotMutationRevision(sessionId) !== requestMutationRevision
-  ) {
-    return current;
+    getSessionMessageSnapshotMutationRevision(sessionId) !== requestMutationRevision;
+
+  const newestOnly =
+    options?.newestOnly === true &&
+    !isSessionMessageWindowResetPending(sessionId) &&
+    loadedMessages().length > 0;
+  let incoming = await load(newestOnly ? NEWEST_MESSAGES_WINDOW : MESSAGE_HISTORY_WINDOW);
+  if (newestOnly && !isOutdated() && !continuesLoadedHistory(loadedMessages(), incoming)) {
+    incoming = await load(MESSAGE_HISTORY_WINDOW);
   }
+  const current = loadedMessages();
+  if (isOutdated()) return current;
 
   const incomingKeys = new Set(
     incoming.map((entry) => `${entry.info.sessionID}\u0000${entry.info.id}`)
@@ -1135,10 +1151,11 @@ async function loadSessionWithMessages(
 async function loadSessionMessagesAllowingEmpty(
   sessionId: string,
   isCurrent: () => boolean = () => true,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: MessageSyncOptions
 ): Promise<MessageEntry[]> {
   try {
-    return await fetchSessionMessages(sessionId, { isCurrent, signal });
+    return await fetchSessionMessages(sessionId, { ...options, isCurrent, signal });
   } catch (err) {
     if (isEmptyHistoryError(err)) return [];
     throw err;
@@ -1475,7 +1492,10 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     restartSessionMessages: (sessionId) =>
       sessionMessageSyncCoordinator.restart(sessionId, 'idle status recheck'),
     syncBusySessionMessages: (sessionId) =>
-      syncPolledSessionMessages(sessionId, 'busy status recheck'),
+      // A healthy event stream delivers the transcript. This only asks whether the reply is over.
+      syncPolledSessionMessages(sessionId, 'busy status recheck', {
+        newestOnly: getEventStreamState() === 'healthy',
+      }),
     loadSessionStatuses: loadSessionStatusesFromSnapshot,
     loadSessionStatusSnapshot: loadCurrentSessionStatusSnapshot,
     loadFreshSessionStatusSnapshot: () => {
@@ -1582,7 +1602,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       sessionStatusOperations,
       sessionSyncOperations: {
         syncSession: sessionSyncOperations.syncSession,
-        syncSessionMessages: (sessionId) => syncSessionMessages(sessionId),
+        syncSessionMessages: (sessionId, options) =>
+          syncSessionMessages(sessionId, undefined, options),
         noteMessageSyncReason: sessionMessageSyncCoordinator.noteReason,
         expectMissedTranscript,
       },
@@ -1881,19 +1902,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       isLoading: uiStore.isLoading,
       getActiveSessionId: () => appStore.state.activeSessionId,
       isDocumentVisible: documentVisible,
-      getEventStreamState: () =>
-        appStore.state.serverStatus.state === 'running'
-          ? appStore.state.serverStatus.eventStream
-          : undefined,
+      getEventStreamState,
       recheckSessionStatus,
       logError,
     });
 
     registerEventStreamRecoveryEffect({
-      getEventStreamState: () =>
-        appStore.state.serverStatus.state === 'running'
-          ? appStore.state.serverStatus.eventStream
-          : undefined,
+      getEventStreamState,
       isLoading: uiStore.isLoading,
       getActiveSessionId: () => appStore.state.activeSessionId,
       recheckSessionStatus,
@@ -1932,10 +1947,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     registerVisibleRunningSessionSyncEffect({
       getServerState: () => appStore.state.serverStatus.state,
       isDocumentVisible: documentVisible,
-      getEventStreamState: () =>
-        appStore.state.serverStatus.state === 'running'
-          ? appStore.state.serverStatus.eventStream
-          : undefined,
+      getEventStreamState,
       getActiveSessionId: () => appStore.state.activeSessionId,
       getSessionStatuses: () => appStore.state.sessionStatus,
       loadSessions: async () => {
@@ -3370,12 +3382,13 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         );
       },
       loadingStartedAt: uiStore.loadingStartedAt,
-      loadSessionMessages: (sessionId, isCurrentSync = () => true, signal) => {
+      loadSessionMessages: (sessionId, isCurrentSync = () => true, signal, options) => {
         const generation = workspaceGeneration;
         return loadSessionMessagesAllowingEmpty(
           sessionId,
           () => generation === workspaceGeneration && isCurrentSync(),
-          signal
+          signal,
+          options
         );
       },
       setSessionMessagesIncremental: (sessionId, messages, options) => {
@@ -3845,17 +3858,26 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     return selected;
   }
 
+  function getEventStreamState() {
+    const status = appStore.state.serverStatus;
+    return status.state === 'running' ? status.eventStream : undefined;
+  }
+
   async function runSessionMessageSync(
     sessionId: string,
     reasons: readonly string[],
-    signal?: AbortSignal
+    signal: AbortSignal,
+    newestOnly: boolean
   ): Promise<boolean> {
     activeMessageSyncReasons.set(sessionId, reasons);
     const missed = missedTranscript?.sessionId === sessionId ? missedTranscript : null;
     let applied: boolean;
     try {
       applied = await messageSyncGenerations.run(sessionId, (token) =>
-        sessionSyncOperations.syncSessionMessages(sessionId, token, signal)
+        // Missed output can lie anywhere in the transcript.
+        sessionSyncOperations.syncSessionMessages(sessionId, token, signal, {
+          newestOnly: newestOnly && !missed,
+        })
       );
     } catch (err) {
       if (missed) retryFailedMissedTranscript(missed);
@@ -3921,12 +3943,20 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     return reasons;
   }
 
-  function syncSessionMessages(sessionId: string, reason?: string): Promise<void> {
-    return sessionMessageSyncCoordinator.sync(sessionId, reason);
+  function syncSessionMessages(
+    sessionId: string,
+    reason?: string,
+    options?: MessageSyncOptions
+  ): Promise<void> {
+    return sessionMessageSyncCoordinator.sync(sessionId, reason, options);
   }
 
-  function syncPolledSessionMessages(sessionId: string, reason?: string): Promise<void> {
-    return sessionMessageSyncCoordinator.syncIfStale(sessionId, reason);
+  function syncPolledSessionMessages(
+    sessionId: string,
+    reason?: string,
+    options?: MessageSyncOptions
+  ): Promise<void> {
+    return sessionMessageSyncCoordinator.syncIfStale(sessionId, reason, options);
   }
 
   async function syncSession(sessionId: string) {

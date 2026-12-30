@@ -372,6 +372,8 @@ Press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) while a Varro chat has focus to st
 
 Include `Ctrl` or `Cmd`, or use a function key. Other keys can also type a character into your draft. Without the `when` clause, the key works anywhere in VS Code and opens the chat you used last.
 
+[Side questions](#side-questions) take dictation too, with the same mic and shortcut. The recording stays on one line: X discards it and the check mark finishes it. There is no AI polishing, and the mic shows only while the dictation app is ready. Beside the chat, the shortcut starts dictation in the input that has focus, and pressing it again finishes the recording from either one. Only one input can record at a time. Minimizing or closing the side question stops its recording.
+
 Varro prefers Hex when both apps are running. It checks standard installation locations and `PATH`. Handy needs CLI remote-control support. Hex needs `hex status --json` and `hex dictation start|stop|cancel --json`. Both integrations require a local desktop extension host. They are unavailable over SSH, in WSL and in containers.
 
 ### Side questions

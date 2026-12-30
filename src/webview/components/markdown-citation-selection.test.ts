@@ -67,6 +67,37 @@ describe('markdown citation selection', () => {
     expect(writeStyle).not.toHaveBeenCalled();
   });
 
+  it('does not read the selection while blocks mount', () => {
+    fixture();
+    vi.advanceTimersToNextFrame();
+    const readSelection = vi.spyOn(window, 'getSelection');
+    for (let index = 0; index < 10; index++) fixture(`file-${index}.ts`);
+    vi.advanceTimersToNextFrame();
+    expect(readSelection).not.toHaveBeenCalled();
+  });
+
+  it('paints a block that mounts inside of the selected text', () => {
+    const first = fixture();
+    select(first.text, 0, first.text.length);
+    const second = fixture('missing.ts');
+    window.getSelection()?.setBaseAndExtent(first.text, 0, second.text, second.text.length);
+    vi.advanceTimersToNextFrame();
+    expect(second.wrapper.classList).toContain('link-icon-selected');
+  });
+
+  it('finds a selection made while no block was mounted', () => {
+    const earlier = fixture();
+    vi.advanceTimersToNextFrame();
+    earlier.dispose();
+    const text = document.createTextNode('selected');
+    document.body.append(text);
+    window.getSelection()?.setBaseAndExtent(text, 0, text, text.length);
+    const { text: label, wrapper } = fixture();
+    window.getSelection()?.setBaseAndExtent(text, 0, label, label.length);
+    vi.advanceTimersToNextFrame();
+    expect(wrapper.classList).toContain('link-icon-selected');
+  });
+
   it('includes the first character in either direction but excludes suffixes and carets', () => {
     const { text, wrapper, readLabelBox } = fixture();
     select(text, 0, 1);

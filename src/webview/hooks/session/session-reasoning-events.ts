@@ -1,13 +1,14 @@
 import { serverEvents } from '../../lib/client';
 import { sessionStore } from '../../lib/stores/session-store';
 import { uiStore } from '../../lib/stores/ui-store';
+import type { MessageSyncOptions } from '../../lib/message-window';
 import type { MessageEntry } from '../../types';
 import { isNumber } from '../../../shared/type-utils';
 import { getEventString, latestAssistantMessageForSession } from './session-event-utils';
 
 type ReasoningEventContext = {
   getMessages(): MessageEntry[];
-  syncSessionMessages(sessionId: string): Promise<void>;
+  syncSessionMessages(sessionId: string, options?: MessageSyncOptions): Promise<void>;
   logError(context: string, cause: unknown): void;
   isSessionInActiveTree(sessionId: string | null | undefined): boolean;
   markSessionProgress(sessionId: string): void;
@@ -73,7 +74,8 @@ export function registerReasoningEventHandlers(ctx: ReasoningEventContext): Arra
     const events = [apply];
     recovering.set(key, events);
     void ctx
-      .syncSessionMessages(sessionId)
+      // A named message that is missing belongs to a step that just started.
+      .syncSessionMessages(sessionId, assistantMessageID ? { newestOnly: true } : undefined)
       .then(() => {
         recovering.delete(key);
         if (!ctx.isSessionInActiveTree(sessionId)) return;

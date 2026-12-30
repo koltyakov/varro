@@ -405,7 +405,9 @@ describe('reasoning message resolution', () => {
     });
 
     expect(upsertPart).not.toHaveBeenCalled();
-    await waitFor(() => expect(syncSessionMessages).toHaveBeenCalledWith(SESSION_ID));
+    await waitFor(() =>
+      expect(syncSessionMessages).toHaveBeenCalledWith(SESSION_ID, { newestOnly: true })
+    );
     await waitFor(() =>
       expect(upsertPart).toHaveBeenCalledWith(
         expect.objectContaining({ id: REASONING_ID, text: 'arrived late' })

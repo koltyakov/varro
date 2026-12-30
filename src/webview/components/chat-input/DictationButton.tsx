@@ -6,6 +6,7 @@ import { microphoneIcon, microphoneSpeakingSolidIcon } from '../../lib/ui-icons'
 import { Tooltip } from '../Tooltip';
 import { UiIcon } from '../UiIcon';
 import { dismissComposerNotice, showComposerNotice } from './ComposerNotice';
+import type { DictationDraft } from './dictation-draft';
 
 const REQUEST_TIMEOUT_MS = 25_000;
 /** Longer than the gap between key repeats plus the trip through the extension host. */
@@ -28,11 +29,17 @@ function describeError(error: string) {
   return `${app} couldn't ${step === 'stop' ? 'finish' : 'cancel'} the recording. ${cause}`;
 }
 
-export type DictationDraft = {
-  current(): boolean;
-  insert(phrase: string): void;
-  discard(): void;
-};
+// A side question adds a second mic to the view, but only one input can record at a time.
+const [recordingInput, setRecordingInput] = createSignal<symbol | undefined>(undefined, {
+  ownedWrite: true,
+});
+// Signal reads can still return the last render, so handlers compare with this instead.
+let currentRecordingInput: symbol | undefined;
+
+function changeRecordingInput(input: symbol | undefined) {
+  currentRecordingInput = input;
+  setRecordingInput(input);
+}
 
 /** Lets the composer finish or cancel the recording that the mic button owns. */
 export type DictationControls = {
@@ -51,7 +58,7 @@ export function DictationButton(props: {
   canStart?: () => boolean;
   beginDictation?: () => DictationDraft;
   remote: boolean;
-  /** Hides the mic while its dictation app is not running. */
+  /** Hides the mic while it cannot be used, for example because its dictation app is not running. */
   hideInactive?: boolean;
   /** Hides the mic to save space. The keyboard shortcut still works. */
   hideIdle?: boolean;
@@ -61,7 +68,16 @@ export function DictationButton(props: {
   onActivationChange?: (controls: DictationControls | undefined) => void;
   /** The app could not finish the last command, so its text may never arrive. */
   onFailure?: () => void;
+  /** Says why dictation did not work. Defaults to the notice above the composer. */
+  notify?: (message: string) => void;
+  /** Without its input, a recording has nowhere to put its text. */
+  cancelOnUnmount?: boolean;
 }) {
+  const input = Symbol('dictation input');
+  const isOtherInputRecording = () =>
+    currentRecordingInput !== undefined && currentRecordingInput !== input;
+  const otherInputRecording = () => recordingInput() !== undefined && recordingInput() !== input;
+  const notify = (message: string) => (props.notify ?? showComposerNotice)(message);
   const [available, setAvailable] = createSignal(false);
   const [running, setRunning] = createSignal(false);
   const [disabledReason, setDisabledReason] = createSignal<string>();
@@ -83,9 +99,11 @@ export function DictationButton(props: {
 
   const label = () => `${activationRequested() ? 'Stop' : 'Start'} ${providerName()} dictation`;
   const stoppedReason = () => disabledReason() ?? `Open ${providerName()} to dictate`;
+  const otherInputReason = () =>
+    otherInputRecording() ? `${providerName()} is recording in another input.` : undefined;
   const tooltip = () =>
-    !running()
-      ? stoppedReason()
+    otherInputRecording() || !running()
+      ? (otherInputReason() ?? stoppedReason())
       : activationRequested()
         ? draft
           ? 'Pause to insert text. Click to finish or right-click to discard.'
@@ -100,13 +118,17 @@ export function DictationButton(props: {
     // To bring the active mic back, swap these lines and the ones in `needsFit`.
     // if (activationRequested()) return true;
     if (activationRequested()) return false;
-    return !props.hideIdle && (running() || !props.hideInactive);
+    return !props.hideIdle && ((running() && !otherInputRecording()) || !props.hideInactive);
   };
 
   // Wispr Flow has no link for cancelling a dictation.
   const canCancel = () => provider() !== 'wispr';
 
-  function updateStatus(nextAvailable: boolean, nextRunning: boolean, requested: boolean) {
+  function updateStatus(nextAvailable: boolean, nextRunning: boolean, recording: boolean) {
+    // The app reports its state to every input, whichever one started it.
+    const requested = recording && !isOtherInputRecording();
+    if (requested) changeRecordingInput(input);
+    else releaseInput();
     const activationChanged = activationRequested() !== requested;
     const needsFit =
       nextAvailable !== available() ||
@@ -135,6 +157,10 @@ export function DictationButton(props: {
     if (needsFit) props.onVisibilityChange?.(nextAvailable);
   }
 
+  function releaseInput() {
+    if (currentRecordingInput === input) changeRecordingInput(undefined);
+  }
+
   function release(recordingId: string) {
     postMessage({
       type: 'dictation/request',
@@ -161,8 +187,13 @@ export function DictationButton(props: {
     }
   );
 
+  // The app's state may have changed while the other input used it.
+  createEffect(otherInputRecording, (recording, wasRecording) => {
+    if (wasRecording && !recording) untrack(refresh);
+  });
+
   function request(action: DictationAction, queuedDraft?: DictationDraft) {
-    if (props.remote) return;
+    if (props.remote || (action === 'start' && isOtherInputRecording())) return;
     if (pending) {
       if (action !== 'status' && pending.action === 'status' && !queuedAction) {
         props.focusComposer();
@@ -181,6 +212,7 @@ export function DictationButton(props: {
       props.focusComposer();
     }
     const id = crypto.randomUUID();
+    if (action === 'start') changeRecordingInput(input);
     if (action === 'start' && props.beginDictation)
       draft = { id, target: queuedDraft ?? props.beginDictation() };
     if (action !== 'status') watchedRequestId = id;
@@ -192,7 +224,7 @@ export function DictationButton(props: {
         detach();
         updateStatus(available(), running(), false);
         props.onFailure?.();
-        showComposerNotice(
+        notify(
           `${providerName()} didn't respond. It may still be recording. Check ${providerName()} before you try again.`
         );
       } else {
@@ -221,7 +253,7 @@ export function DictationButton(props: {
       updateStatus(available(), running(), false);
       if (action !== 'status') {
         props.onFailure?.();
-        showComposerNotice(`Couldn't reach ${providerName()}. Try again in a moment.`);
+        notify(`Couldn't reach ${providerName()}. Try again in a moment.`);
       }
     }
   }
@@ -231,9 +263,9 @@ export function DictationButton(props: {
     // VS Code runs the shortcut again for every repeat of a held key.
     if (Date.now() - lastKeyRepeatAt < KEY_REPEAT_WINDOW_MS) return;
     if (activationRequested()) return request('stop');
-    if (props.canStart?.() === false) return;
+    if (isOtherInputRecording() || props.canStart?.() === false) return;
     if (props.remote) {
-      showComposerNotice('Dictation needs a local VS Code window.');
+      notify('Dictation needs a local VS Code window.');
     } else if (available() && running()) {
       request('start');
     } else if (pending) {
@@ -244,7 +276,7 @@ export function DictationButton(props: {
           toggle();
         };
     } else {
-      showComposerNotice(available() ? stoppedReason() : 'No supported dictation app was found.');
+      notify(available() ? stoppedReason() : 'No supported dictation app was found.');
     }
   }
 
@@ -307,17 +339,17 @@ export function DictationButton(props: {
       watchedRequestId = undefined;
     if (message.payload.error && command?.action !== 'status') {
       props.onFailure?.();
-      showComposerNotice(describeError(message.payload.error));
+      notify(describeError(message.payload.error));
     }
     if (command) dispatchQueuedAction();
   });
-  const refresh = () => {
+  function refresh() {
     if (document.visibilityState !== 'hidden') request('status');
     else {
       queuedAction = undefined;
       detach();
     }
-  };
+  }
   const trackKeyRepeat = (event: KeyboardEvent) => {
     if (event.repeat) lastKeyRepeatAt = Date.now();
   };
@@ -332,6 +364,12 @@ export function DictationButton(props: {
   });
   onCleanup(() => {
     if (draft) release(draft.id);
+    else if (props.cancelOnUnmount && activationRequested() && canCancel())
+      postMessage({
+        type: 'dictation/request',
+        payload: { action: 'cancel', provider: provider(), requestId: crypto.randomUUID() },
+      });
+    releaseInput();
     // The toolbar is going away too, so report the end of recording without refitting it.
     if (activationRequested()) props.onActivationChange?.(undefined);
     unsubscribe();
@@ -349,10 +387,10 @@ export function DictationButton(props: {
           type="button"
           class={['toolbar-dictation-button', { 'activation-requested': activationRequested() }]}
           aria-label={label()}
-          aria-description={disabledReason()}
+          aria-description={otherInputReason() ?? disabledReason()}
           aria-pressed={ariaBoolean(activationRequested())}
           aria-busy={ariaBoolean(busy())}
-          disabled={!running() || busy()}
+          disabled={!running() || busy() || otherInputRecording()}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => request(activationRequested() ? 'stop' : 'start')}
           onContextMenu={(event) => {

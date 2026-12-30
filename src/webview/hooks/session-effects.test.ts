@@ -657,7 +657,7 @@ describe('session effect helpers', () => {
 
       expect(recheckSessionStatus).toHaveBeenCalledTimes(4);
       expect(loadMessages).toHaveBeenCalledTimes(1);
-      expect(loadMessages).toHaveBeenCalledWith('session-1', [], expect.any(AbortSignal));
+      expect(loadMessages).toHaveBeenCalledWith('session-1', [], expect.any(AbortSignal), false);
     } finally {
       dispose();
       vi.useRealTimers();
@@ -673,7 +673,8 @@ describe('session effect helpers', () => {
     expect(loadMessages).toHaveBeenLastCalledWith(
       'session-1',
       ['event sequence gap', 'visibility'],
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      false
     );
 
     // A fresh poll is skipped, so its reason must not attach to a later request.
@@ -683,8 +684,50 @@ describe('session effect helpers', () => {
     expect(loadMessages).toHaveBeenLastCalledWith(
       'session-1',
       ['session error'],
-      expect.any(AbortSignal)
+      expect.any(AbortSignal),
+      false
     );
+  });
+
+  it('loads only the newest messages while every caller of a request asks for no more', async () => {
+    const requests: Array<{ newestOnly: boolean; finish: () => void }> = [];
+    const messageSync = createSessionMessageSyncCoordinator(
+      (_sessionId, _reasons, _signal, newestOnly) =>
+        new Promise<void>((finish) => requests.push({ newestOnly, finish }))
+    );
+    const settle = async () => {
+      requests.at(-1)?.finish();
+      await new Promise((resolve) => setTimeout(resolve));
+    };
+
+    const step = messageSync.sync('session-1', 'step', { newestOnly: true });
+    await Promise.resolve();
+    const reasoning = messageSync.sync('session-1', 'reasoning', { newestOnly: true });
+    const gap = messageSync.sync('session-1', 'gap');
+    await settle();
+    await step;
+    await settle();
+    await Promise.all([reasoning, gap]);
+    expect(requests.map(({ newestOnly }) => newestOnly)).toEqual([true, false]);
+  });
+
+  it('keeps polling the whole history after loading only the newest messages', async () => {
+    const loadMessages = vi.fn(async () => true);
+    const messageSync = createSessionMessageSyncCoordinator(loadMessages);
+
+    const newest = messageSync.sync('session-1', 'step', { newestOnly: true });
+    const joined = messageSync.syncIfStale('session-1', 'poll');
+    await Promise.all([newest, joined]);
+    await messageSync.sync('session-1', 'step', { newestOnly: true });
+    await messageSync.syncIfStale('session-1', 'poll', { newestOnly: true });
+    await messageSync.syncIfStale('session-1', 'poll');
+    await messageSync.syncIfStale('session-1', 'poll');
+    expect(loadMessages.mock.calls.map((call: unknown[]) => call[3])).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
   });
 
   it('does not mark an unapplied message response as fresh', async () => {

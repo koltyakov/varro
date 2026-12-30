@@ -35,6 +35,11 @@ import {
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { showSessionActionFeedback } from './chat/SessionActionFeedback';
 import { ChatTextAnnotation } from './chat-input/ChatTextAnnotation';
+import { isRemoteExtensionHost } from './chat-input/composer-drop';
+import { DictationButton } from './chat-input/DictationButton';
+import type { DictationControls } from './chat-input/DictationButton';
+import { InlineDictationControls } from './chat-input/DictationRow';
+import { createDictationDraft, isInputReachable } from './chat-input/dictation-draft';
 import { RichComposerArea } from './chat-input/RichComposerArea';
 import { SendControls } from './chat-input/SendControls';
 import { StopButton } from './chat-input/StopButton';
@@ -64,6 +69,11 @@ export function SideQuestionDialog(props: {
   const { question, turns, submittedQuestion, failedQuestion, pending, error, minimumHeight } =
     thread;
   const [focused, setFocused] = createSignal(false);
+  const [composing, setComposing] = createSignal(false);
+  // The dictation button reports deactivation from cleanup when it unmounts.
+  const [dictation, setDictation] = createSignal<DictationControls | undefined>(undefined, {
+    ownedWrite: true,
+  });
   const [copied, setCopied] = createSignal<number | null>(null);
   const canSend = createMemo(() => !!question().trim() && !thread.unavailableReason());
   const coversChat = () => props.placement !== 'column';
@@ -72,6 +82,31 @@ export function SideQuestionDialog(props: {
   let inputRef: HTMLDivElement | undefined;
   let opener: HTMLElement | undefined;
   let bodyRef: HTMLDivElement | undefined;
+
+  function showInputWarning(message: string) {
+    showSessionActionFeedback(
+      message,
+      'warning',
+      inputRef?.closest<HTMLElement>('.chat-input-container') ?? undefined
+    );
+  }
+
+  /** Beside the chat, the shortcut goes to the input that the user is in. */
+  function canStartDictation() {
+    return (
+      isInputReachable(inputRef) && (coversChat() || !!dialogRef?.contains(document.activeElement))
+    );
+  }
+
+  function beginDictation() {
+    return createDictationDraft({
+      text: question(),
+      caret: thread.caret(),
+      version: thread.draftVersion,
+      isCurrent: () => !composing(),
+      write: thread.updateDraft,
+    });
+  }
 
   function handlePaste(event: ClipboardEvent) {
     const clipboard = event.clipboardData;
@@ -82,11 +117,7 @@ export function SideQuestionDialog(props: {
     if (!hasImage) return;
     event.stopPropagation();
     if (!clipboard?.getData('text/plain')) event.preventDefault();
-    showSessionActionFeedback(
-      'Text-only side questions',
-      'warning',
-      inputRef?.closest<HTMLElement>('.chat-input-container') ?? undefined
-    );
+    showInputWarning('Text-only side questions');
   }
 
   const focusInput = () =>
@@ -141,11 +172,7 @@ export function SideQuestionDialog(props: {
     if (pending()) return;
     const promptReason = sideQuestionPromptUnavailableReason(question());
     if (promptReason) {
-      showSessionActionFeedback(
-        promptReason,
-        'warning',
-        inputRef?.closest<HTMLElement>('.chat-input-container') ?? undefined
-      );
+      showInputWarning(promptReason);
       return;
     }
     rememberWelcomeHeight();
@@ -384,14 +411,23 @@ export function SideQuestionDialog(props: {
         </div>
         <Show when={!pending() || turns().length > 0}>
           <div class="side-question-composer">
-            <div class={['chat-input-container', { focused: focused() }]}>
+            <div
+              class={['chat-input-container', { focused: focused() }]}
+              data-dictation-requested={dictation() ? 'true' : undefined}
+            >
               <RichComposerArea
                 editorRef={(element) => {
                   inputRef = element;
                 }}
                 ariaLabel={turns().length ? 'Follow-up question' : 'Question'}
                 centerCaret
-                placeholder={turns().length ? 'Ask a follow-up…' : 'Ask about this conversation…'}
+                placeholder={
+                  dictation()
+                    ? 'Listening…'
+                    : turns().length
+                      ? 'Ask a follow-up…'
+                      : 'Ask about this conversation…'
+                }
                 value={question()}
                 cursorOffset={thread.caret()}
                 chips={[]}
@@ -400,6 +436,7 @@ export function SideQuestionDialog(props: {
                 completionItems={[]}
                 completionSelectedIndex={0}
                 onInput={thread.updateDraft}
+                onCompositionChange={setComposing}
                 onKeyDown={(event) => {
                   const historyAction = getComposerHistoryAction(event);
                   if (historyAction) {
@@ -420,34 +457,52 @@ export function SideQuestionDialog(props: {
                 onHistory={thread.restoreDraft}
               />
               <div class="side-question-composer-actions">
+                <DictationButton
+                  focusComposer={() => inputRef?.focus({ preventScroll: true })}
+                  beginDictation={beginDictation}
+                  canStart={canStartDictation}
+                  remote={isRemoteExtensionHost()}
+                  hideInactive
+                  onActivationChange={setDictation}
+                  notify={showInputWarning}
+                  cancelOnUnmount
+                />
                 <Show
-                  when={pending()}
+                  when={dictation()}
+                  keyed
                   fallback={
                     <Show
-                      when={error() && !failedQuestion()}
+                      when={pending()}
                       fallback={
-                        <SendControls
-                          showBusyControls={false}
-                          showBusyOptions={false}
-                          busyMenuOpen={false}
-                          canSend={canSend()}
-                          onSend={ask}
-                          onToggleBusyMenu={() => {}}
-                        />
+                        <Show
+                          when={error() && !failedQuestion()}
+                          fallback={
+                            <SendControls
+                              showBusyControls={false}
+                              showBusyOptions={false}
+                              busyMenuOpen={false}
+                              canSend={canSend()}
+                              onSend={ask}
+                              onToggleBusyMenu={() => {}}
+                            />
+                          }
+                        >
+                          <button
+                            type="button"
+                            class="question-btn"
+                            disabled={!canSend()}
+                            onClick={ask}
+                          >
+                            Retry
+                          </button>
+                        </Show>
                       }
                     >
-                      <button
-                        type="button"
-                        class="question-btn"
-                        disabled={!canSend()}
-                        onClick={ask}
-                      >
-                        Retry
-                      </button>
+                      <StopButton onStop={thread.stop} />
                     </Show>
                   }
                 >
-                  <StopButton onStop={thread.stop} />
+                  {(controls) => <InlineDictationControls controls={controls} />}
                 </Show>
               </div>
             </div>

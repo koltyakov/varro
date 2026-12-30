@@ -183,6 +183,7 @@
 }
 
 .side-question-composer {
+  container-type: inline-size;
   flex-shrink: 0;
   min-width: 0;
   padding: 12px;
@@ -225,6 +226,15 @@
 .side-question-composer-actions {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+/* A narrow sidebar needs the space for the dictated text. The red dot still shows. */
+@container (max-width: 290px) {
+  .side-question-composer-actions .composer-dictation-time {
+    display: none;
+  }
 }
 
 /* Line the expanded side question up with the chat that it covers. */

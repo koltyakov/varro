@@ -2069,7 +2069,8 @@
 }
 
 .toolbar-attach-button,
-.toolbar-dictation-button {
+.toolbar-dictation-button,
+.inline-dictation-cancel {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2090,7 +2091,8 @@
 }
 
 .toolbar-attach-button:hover,
-.toolbar-dictation-button:hover:not(:disabled) {
+.toolbar-dictation-button:hover:not(:disabled),
+.inline-dictation-cancel:hover:not(:disabled) {
   background: var(--color-vscode-toolbar-hover);
   color: var(--color-vscode-fg);
 }
@@ -2192,6 +2194,23 @@
   gap: 3px;
 }
 
+.inline-dictation-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-vscode-fg);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.inline-dictation-cancel {
+  /* The hover area around the icon makes the space before it look too wide. */
+  margin-left: -4px;
+}
+
 .composer-dictation-row > button {
   flex-shrink: 0;
   display: inline-flex;
@@ -2260,7 +2279,8 @@
   }
 }
 
-.toolbar-dictation-button:disabled {
+.toolbar-dictation-button:disabled,
+.inline-dictation-cancel:disabled {
   opacity: 0.5;
   cursor: default;
 }

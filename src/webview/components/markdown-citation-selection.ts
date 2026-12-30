@@ -2,6 +2,9 @@ const roots = new Set<HTMLElement>();
 const painted = new Set<HTMLElement>();
 let annotationRange: Range | undefined;
 let pendingFrame: number | undefined;
+// Whether the last update found selected text. Reading the selection lays out the page, which is too
+// expensive for every block that mounts while the transcript scrolls.
+let hasSelection = false;
 
 function clearHighlight(element: HTMLElement): void {
   element.classList.remove('link-icon-selected', 'link-icon-annotated');
@@ -16,6 +19,7 @@ function update(): void {
     selection && !selection.isCollapsed
       ? Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index))
       : [];
+  hasSelection = ranges.length > 0;
   const highlights = new Map<
     HTMLElement,
     { width: number; selected: boolean; annotated: boolean }
@@ -74,9 +78,11 @@ export const markdownCitationSelection = {
     if (!roots.size) {
       document.addEventListener('selectionchange', schedule);
       window.addEventListener('resize', schedule);
+      // The selection may have changed while nothing listened.
+      schedule();
     }
     roots.add(root);
-    if (annotationRange || window.getSelection()?.rangeCount) schedule();
+    if (annotationRange || hasSelection) schedule();
     return () => {
       roots.delete(root);
       for (const element of painted) {

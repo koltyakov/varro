@@ -15,6 +15,7 @@ import {
   latestAssistantFinished,
   latestAssistantFinishedBeforeLoading,
 } from '../../lib/message-metrics';
+import type { MessageSyncOptions } from '../../lib/message-window';
 import { isViewAttended } from '../../lib/view-attention';
 import type { MessageEntry, Session, SessionStatus } from '../../types';
 import type { SessionGoal } from '../../../shared/session-goal';
@@ -339,7 +340,8 @@ export async function syncSessionMessagesWithDependencies(
     loadSessionMessages(
       sessionId: string,
       isCurrent?: () => boolean,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      options?: MessageSyncOptions
     ): Promise<MessageEntry[]>;
     updateUsageLimitState(
       sessionId: string,
@@ -358,13 +360,15 @@ export async function syncSessionMessagesWithDependencies(
   },
   generationRef: { next(): number; isCurrent(generation: number): boolean },
   sessionId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: MessageSyncOptions
 ) {
   const generation = generationRef.next();
   const messages = await deps.loadSessionMessages(
     sessionId,
     () => generationRef.isCurrent(generation),
-    signal
+    signal,
+    options
   );
   if (!generationRef.isCurrent(generation)) return;
 

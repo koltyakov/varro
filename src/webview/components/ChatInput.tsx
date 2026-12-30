@@ -117,7 +117,8 @@ import { ImagePreviewOverlay } from './ImagePreview';
 import { UiIcon } from './UiIcon';
 import { AttachmentStrip } from './chat-input/AttachmentStrip';
 import type { DictationControls } from './chat-input/DictationButton';
-import { createDictationPolish, joinDictation } from './chat-input/dictation-polish';
+import { createDictationDraft, isInputReachable } from './chat-input/dictation-draft';
+import { createDictationPolish } from './chat-input/dictation-polish';
 import { DictationPolishRow, DictationRow } from './chat-input/DictationRow';
 import {
   ComposerNotice,
@@ -620,48 +621,32 @@ export function ChatInput(
     controls.finish();
   }
 
-  /** Settings panels, dialogs and side questions can cover a composer that is still mounted. */
   function canStartDictation() {
     return (
-      !!richEditorRef &&
-      !richEditorRef.closest('[inert]') &&
-      getComputedStyle(richEditorRef).visibility !== 'hidden' &&
-      !document.querySelector('[aria-modal="true"]')
+      isInputReachable(richEditorRef) &&
+      // Beside the chat, a side question takes the shortcut while it has focus.
+      !document.activeElement?.closest('.side-question-dialog')
     );
   }
 
   function beginDictation() {
     const owner = draftOwner();
     const queuedId = queuedMessageEdit()?.id;
-    const original = inputText();
-    const start = Math.min(caretPosition(), original.length);
-    const after = original.slice(start);
-    let before = original.slice(0, start);
-    // Text and route signals can still show the last render when several
-    // phrases or a manual edit arrive together. Check the setter's version.
-    let version = inputTextMutationVersion();
-    dictationStart = { text: original, caret: start };
-    const write = (text: string, caret: number) => {
-      writeDictatedText(text, caret);
-      version = inputTextMutationVersion();
-    };
-    return {
-      current: () =>
+    const text = inputText();
+    const caret = Math.min(caretPosition(), text.length);
+    dictationStart = { text, caret };
+    return createDictationDraft({
+      text,
+      caret,
+      version: inputTextMutationVersion,
+      isCurrent: () =>
         !composerDisposed &&
         owner === draftOwner() &&
         queuedId === queuedMessageEdit()?.id &&
-        version === inputTextMutationVersion() &&
         !promptComposing() &&
         !sendAnimationActive(),
-      insert(phrase: string) {
-        const words = phrase.trim();
-        if (!words) return;
-        const joined = joinDictation(before, words, after);
-        before = joined.text.slice(0, joined.caret);
-        write(joined.text, joined.caret);
-      },
-      discard: () => write(original, start),
-    };
+      write: writeDictatedText,
+    });
   }
   const pendingTableAttachments = new Map<
     string,

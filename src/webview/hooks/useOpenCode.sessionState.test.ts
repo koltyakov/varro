@@ -773,6 +773,69 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it.each([
+    { name: 'loads only the newest messages for a new V2 step', connected: true },
+    { name: 'loads the whole window when the newest messages leave a gap', connected: false },
+  ])('$name', async ({ connected }) => {
+    const handlers = captureServerEventHandlers();
+    mockRuntimeBootstrap();
+    const prompt = userEntry('prompt');
+    const sessionID = prompt.info.sessionID;
+    const finished = (id: string): MessageEntry => ({
+      info: Object.assign(assistantMessage(id, prompt.info.id), {
+        time: { created: 2, completed: 3 },
+        finish: 'tool-calls',
+      }),
+      parts: [],
+    });
+    const next: MessageEntry = {
+      info: { ...assistantMessage('step-3', prompt.info.id), time: { created: 4 } },
+      parts: [],
+    };
+    const transcript = [prompt, finished('step-1'), finished('step-2'), next];
+    clientMocks.sessionGet.mockResolvedValue(session(sessionID));
+    const { stateModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      await waitFor(() => expect(handlers.has('session.next.step.started')).toBe(true));
+      stateModule.setState(storePath('sessions', [session(sessionID)]));
+      stateModule.setState(storePath('activeSessionId', sessionID));
+      stateModule.replaceMessages(connected ? transcript.slice(0, 3) : transcript.slice(0, 2));
+      flushSolid();
+      clientMocks.sessionMessages.mockReset();
+      clientMocks.sessionMessages.mockImplementation(
+        async (_sessionId: string, options?: { limit?: number }) =>
+          options?.limit === 200 ? transcript : transcript.slice(-2)
+      );
+      const step = { sessionID, assistantMessageID: 'step-3', executionContinues: true };
+      const events = {
+        'session.next.step.started': step,
+        'session.next.reasoning.started': { ...step, reasoningID: 'thought' },
+      };
+      Object.entries(events).forEach(([type, properties], index) => {
+        const event = { seq: index + 1, properties };
+        handlers.get(type)!(event);
+      });
+      await waitFor(() =>
+        expect(stateModule.state.messages.map((entry) => entry.info.id)).toEqual([
+          'prompt',
+          'step-1',
+          'step-2',
+          'step-3',
+        ])
+      );
+      await waitFor(() =>
+        expect(stateModule.state.messages[3]?.parts).toMatchObject([{ id: 'thought' }])
+      );
+      const limits: Array<number | undefined> = [];
+      for (const [, options] of clientMocks.sessionMessages.mock.calls) limits.push(options?.limit);
+      expect(limits.filter((limit) => limit === 200)).toHaveLength(connected ? 0 : 1);
+      expect(limits.filter((limit) => limit === 10).length).toBeGreaterThan(0);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('shows text once when history introduces it before its V2 deltas arrive', async () => {
     const handlers = captureServerEventHandlers();
     mockRuntimeBootstrap();

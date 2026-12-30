@@ -28,6 +28,7 @@ import {
   invalidateSessionMessageWindowRequests,
   recordSessionMessageSnapshotMutation,
   resetSessionMessageWindowForRefetch,
+  type MessageSyncOptions,
 } from '../../lib/message-window';
 import { hasStreamedFinalResponse } from './session-watchdog';
 import { buildInterruptedSessionMessageID } from '../connection-bootstrap';
@@ -164,7 +165,10 @@ type EventHandlerDependencies = {
   ): Promise<void | boolean | object>;
   repairSessionTitle?(sessionId: string): Promise<void | boolean | object>;
   shouldResyncSessionAfterIdle(sessionId: string): boolean;
-  syncSessionMessages(sessionId: string): Promise<void | boolean | object>;
+  syncSessionMessages(
+    sessionId: string,
+    options?: MessageSyncOptions
+  ): Promise<void | boolean | object>;
   /** Diagnostics: why the next message-history sync for this session runs. */
   noteMessageSyncReason?(sessionId: string, reason: string): void;
   /** Events were missed, so the next transcript for this session can hold output nobody saw. */
@@ -349,7 +353,7 @@ export class SessionEventHandlerOperations {
 export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const cleanups: Array<() => void> = [];
   const messageSyncs = new Set<string>();
-  const pendingTranscriptMessageSyncs = new Set<string>();
+  const pendingTranscriptMessageSyncs = new Map<string, MessageSyncOptions | undefined>();
   const pendingMissingPartDeltas = new Map<string, MissingPartRecovery>();
   const toolExecutionTimes = new Map<string, ToolExecutionTime>();
   const pendingProviderRetries = new Map<string, PendingProviderRetry>();
@@ -486,27 +490,33 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const isStaleProgressAfterFinishedAssistant = (sessionId: string) =>
     isSessionInActiveTree(sessionId) &&
     latestAssistantFinishedBeforeLoading(messagesForSession(sessionId), uiStore.loadingStartedAt());
-  const syncMessages = (sessionId: string, reason: string) => {
+  const requestMessages = (sessionId: string, options?: MessageSyncOptions) =>
+    options ? deps.syncSessionMessages(sessionId, options) : deps.syncSessionMessages(sessionId);
+  const syncMessages = (sessionId: string, reason: string, options?: MessageSyncOptions) => {
     deps.noteMessageSyncReason?.(sessionId, reason);
-    return deps.syncSessionMessages(sessionId);
+    return requestMessages(sessionId, options);
   };
   const scheduleMessageSync = (
     sessionId: string,
     ensureLatest = false,
-    reason: string | null = 'session event'
+    reason: string | null = 'session event',
+    options?: MessageSyncOptions
   ) => {
     if (disposed) return;
     if (messageSyncs.has(sessionId)) {
       if (!ensureLatest) return;
-      pendingTranscriptMessageSyncs.add(sessionId);
+      // One request serves every queued caller, so it covers what the most demanding one needs.
+      const queued = pendingTranscriptMessageSyncs.has(sessionId)
+        ? pendingTranscriptMessageSyncs.get(sessionId)
+        : options;
+      pendingTranscriptMessageSyncs.set(sessionId, queued && options);
       if (reason) deps.noteMessageSyncReason?.(sessionId, reason);
       return;
     }
 
     messageSyncs.add(sessionId);
     if (reason) deps.noteMessageSyncReason?.(sessionId, reason);
-    void deps
-      .syncSessionMessages(sessionId)
+    void requestMessages(sessionId, options)
       .then(() => {
         if (disposed) return;
         const completedAt = pendingTerminalStepSettles.get(sessionId);
@@ -521,9 +531,11 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       .finally(() => {
         if (disposed) return;
         messageSyncs.delete(sessionId);
-        if (!pendingTranscriptMessageSyncs.delete(sessionId)) return;
+        if (!pendingTranscriptMessageSyncs.has(sessionId)) return;
+        const queued = pendingTranscriptMessageSyncs.get(sessionId);
+        pendingTranscriptMessageSyncs.delete(sessionId);
         // Its reason was noted when it was queued.
-        scheduleMessageSync(sessionId, false, null);
+        scheduleMessageSync(sessionId, false, null, queued);
       });
   };
   function scheduleDirtyGapRetry(sessionId: string, state: DirtyGapState) {
@@ -1922,19 +1934,20 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
           // V2 creates a separate assistant message for each step. If the first
           // read is still pending at step end, it can return full text without
           // completion after idle has already tried to settle the missing row.
-          const transcriptSync =
-            TRANSCRIPT_SYNC_SESSION_EVENTS.has(eventName) ||
-            ((eventName === 'session.next.step.started' ||
+          const newStep =
+            (eventName === 'session.next.step.started' ||
               eventName === 'session.next.step.ended') &&
-              'executionContinues' in p &&
-              p.executionContinues === true &&
-              !!assistantMessageID &&
-              !findAssistantMessage(sessionID, assistantMessageID));
+            'executionContinues' in p &&
+            p.executionContinues === true &&
+            !!assistantMessageID &&
+            !findAssistantMessage(sessionID, assistantMessageID);
+          const transcriptSync = TRANSCRIPT_SYNC_SESSION_EVENTS.has(eventName) || newStep;
           if (seqStatus !== 'gap' && (transcriptSync || seqStatus !== 'ok')) {
             scheduleMessageSync(
               sessionID,
               transcriptSync,
-              transcriptSync ? `${eventName} record` : `${eventName} sequence ${seqStatus}`
+              transcriptSync ? `${eventName} record` : `${eventName} sequence ${seqStatus}`,
+              newStep && seqStatus === 'ok' ? { newestOnly: true } : undefined
             );
           }
         }
@@ -2017,8 +2030,8 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   cleanups.push(
     ...registerReasoningEventHandlers({
       getMessages: () => deps.getMessages(),
-      syncSessionMessages: async (sessionId) => {
-        await syncMessages(sessionId, 'reasoning event');
+      syncSessionMessages: async (sessionId, options) => {
+        await syncMessages(sessionId, 'reasoning event', options);
       },
       logError: (context, err) => deps.logError(context, err),
       isSessionInActiveTree,

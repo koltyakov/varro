@@ -142,6 +142,8 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   const [unseen, setUnseen] = createSignal<'answer' | 'error' | null>(null);
   // Set while the closed thread can still be restored. The chat shell's cleanup clears it.
   const [undoSeconds, setUndoSeconds] = createSignal<number | null>(null, { ownedWrite: true });
+  const [readDraftVersion, setDraftVersion] = createSignal(0);
+  let currentDraftVersion = 0;
   let submittedDraft = '';
   // Sent with the next question only. Its turn then carries it in the history.
   let captured: CapturedContext = source;
@@ -164,13 +166,23 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   });
   composerHistory.reset(snapshot(source.question, source.question.length));
 
+  /** Counts every change to the draft, including ones Solid has not published yet. */
+  function draftVersion(): number {
+    readDraftVersion();
+    return currentDraftVersion;
+  }
+
+  const markDraftChanged = () => setDraftVersion(++currentDraftVersion);
+
   function resetDraft(text: string) {
+    markDraftChanged();
     setQuestion(text);
     setCaret(text.length);
     composerHistory.reset(snapshot(text, text.length));
   }
 
   function updateDraft(text: string, offset: number) {
+    markDraftChanged();
     const nextText = setQuestion(text.slice(0, MAX_SIDE_QUESTION_LENGTH));
     const nextCaret = setCaret(Math.min(offset, MAX_SIDE_QUESTION_LENGTH));
     composerHistory.record(snapshot(nextText, nextCaret));
@@ -184,6 +196,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   function restoreDraft(action: ComposerHistoryAction) {
     const value = action === 'undo' ? composerHistory.undo() : composerHistory.redo();
     if (!value) return;
+    markDraftChanged();
     setQuestion(value.text);
     setCaret(value.caret);
   }
@@ -434,6 +447,7 @@ export function createSideQuestionThread(source: SideQuestionSource) {
   return {
     question,
     caret,
+    draftVersion,
     turns,
     submittedQuestion,
     failedQuestion,
