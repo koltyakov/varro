@@ -15,6 +15,7 @@ import {
   type ServerErrorDetail,
   type ServerStatus,
 } from '../shared/protocol';
+import { isMissingWorkspaceDirectoryMessage } from '../shared/workspace-directory-error';
 import { normalizeWorkspaceIdentity } from '../shared/workspace-path';
 import { asRecord } from '../shared/type-utils';
 import {
@@ -1337,16 +1338,33 @@ export class OpenCodeServer extends EventEmitter {
 
     const activeAgentIDs = new Set<string>();
     const values = [...directories];
+    let missingDirectoryError: Error | null = null;
+    let hasStatus = false;
     for (let index = 0; index < values.length; index += 8) {
       const statuses = await Promise.all(
-        values
-          .slice(index, index + 8)
-          .map((directory) =>
-            this.request('GET', `/session/status?directory=${encodeURIComponent(directory)}`)
-          )
+        values.slice(index, index + 8).map(async (directory) => {
+          try {
+            return await this.request(
+              'GET',
+              `/session/status?directory=${encodeURIComponent(directory)}`
+            );
+          } catch (error) {
+            // History outlives removed worktrees and temporary folders. Count the rest.
+            if (!(error instanceof Error) || !isMissingWorkspaceDirectoryMessage(error.message))
+              throw error;
+            missingDirectoryError = error;
+            return null;
+          }
+        })
       );
-      for (const status of statuses) addActiveAgentIDs(status, activeAgentIDs);
+      for (const status of statuses) {
+        if (status === null) continue;
+        hasStatus = true;
+        addActiveAgentIDs(status, activeAgentIDs);
+      }
     }
+    // Without any readable directory, zero would be a guess.
+    if (!hasStatus && missingDirectoryError) throw missingDirectoryError;
     return activeAgentIDs.size;
   }
 

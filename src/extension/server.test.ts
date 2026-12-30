@@ -2753,6 +2753,57 @@ describe('OpenCodeServer maintenance', () => {
     expect(info.workspaceCwd).toBe(getVarroStateDirectory('scratch'));
   });
 
+  it.each([
+    {
+      label: 'skips a deleted session directory',
+      failures: { '/deleted': '404 Location not found: /deleted' },
+      count: 1,
+      error: null,
+    },
+    {
+      label: 'reports other status failures',
+      failures: { '/deleted': '500 Internal Server Error' },
+      count: null,
+      error: '500 Internal Server Error',
+    },
+    {
+      label: 'does not report zero when every directory is missing',
+      failures: {
+        '/deleted': '404 Location not found',
+        '/repo': '404 Location not found',
+        '/workspace': '404 Location not found',
+      },
+      count: null,
+      error: '404 Location not found',
+    },
+  ])('$label when counting active sessions', async ({ failures, count, error }) => {
+    const server = new OpenCodeServer(4096, true);
+    const api = server as unknown as {
+      readInstalledCliVersion: () => Promise<string | null>;
+      readHealthInfo: () => Promise<{ healthy: boolean; version?: string }>;
+      getWorkspaceCwd: () => string;
+    };
+    setRunning(server);
+    api.readInstalledCliVersion = vi.fn().mockResolvedValue('2.7.0');
+    api.readHealthInfo = vi.fn().mockResolvedValue({ healthy: true, version: '2.7.0' });
+    api.getWorkspaceCwd = () => '/workspace';
+    const messages = new Map(Object.entries(failures));
+    vi.spyOn(server, 'request').mockImplementation(async (_method, path) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/experimental/session')
+        return [{ directory: '/deleted' }, { directory: '/repo' }];
+      const directory = url.searchParams.get('directory') ?? '';
+      const message = messages.get(directory);
+      if (message) throw new Error(message);
+      return directory === '/repo' ? { 'session-1': { type: 'busy' } } : {};
+    });
+
+    expect(await server.readServerInfo()).toMatchObject({
+      activeAgentCount: count,
+      activeAgentError: error,
+    });
+  });
+
   it('reads startup metadata without initializing historical session directories', async () => {
     const server = new OpenCodeServer(4096, true);
     const api = server as unknown as {

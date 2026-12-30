@@ -37,6 +37,8 @@ export function createComposerActivity(options: BusyOptions) {
   const latestAssistantResponseIsTerminal = createMemo(() => {
     const sessionId = composerSessionId();
     if (!sessionId || composerBackgroundPending()) return false;
+    // An automatic retry continues the turn that this response failed.
+    if (state.sessionStatus[sessionId]?.type === 'retry') return false;
     for (let index = state.messages.length - 1; index >= 0; index -= 1) {
       const message = state.messages[index];
       if (!message || message.info.sessionID !== sessionId) continue;

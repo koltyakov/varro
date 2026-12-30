@@ -11286,6 +11286,28 @@ describe('ChatInput', () => {
     expect(container?.querySelector('[aria-label="Stopping…"]')).toBeNull();
   });
 
+  it('keeps Stop while a failed response waits for its automatic retry', () => {
+    showLoadingSession1();
+    const entry = assistantMessageEntry({ input: 1, output: 0 });
+    const error = { name: 'APIError', data: { message: 'Not Found', statusCode: 404 } };
+    setStateAndFlush('messages', [
+      {
+        ...entry,
+        info: { ...entry.info, finish: 'error', error, time: { created: 1, completed: 2 } },
+      },
+    ]);
+    const retry = { type: 'retry' as const, attempt: 1, message: 'Not Found', next: 5_000 };
+    setState(storePath('sessionStatus', 'session-1', retry));
+    flushSolid();
+
+    renderChatInput();
+    expect(container?.querySelector('[aria-label="Stop"]')).not.toBeNull();
+
+    setState(storePath('sessionStatus', 'session-1', { type: 'idle' }));
+    setIsLoadingAndFlush(false);
+    expect(container?.querySelector('[aria-label="Stop"]')).toBeNull();
+  });
+
   it('shows only the stop button while loading with nothing sendable', () => {
     setIsLoadingAndFlush(true);
 

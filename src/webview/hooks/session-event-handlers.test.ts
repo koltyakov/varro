@@ -1,4 +1,4 @@
-import { flush as flushSolid } from 'solid-js';
+import { createSignal, flush as flushSolid } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from './wait-for.test-support';
 import type { MockedObject } from 'vitest';
@@ -989,6 +989,31 @@ describe('registerSessionEventHandlers', () => {
       });
     } finally {
       for (const cleanup of cleanups) cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries a failed turn whose idle status Solid has not applied yet', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const handlers = installHandlers();
+    const [status, setStatus] = createSignal<SessionStatus>({ type: 'busy' });
+    const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
+    const deps = createDefaultDeps({
+      continueInterruptedSession,
+      getSessionStatus: () => status(),
+      setSessionStatusEntry: (_sessionId, next) => setStatus(next),
+    });
+    flushSolid();
+    const cleanups = registerSessionEventHandlers(deps);
+    try {
+      failProvider(handlers);
+      flushSolid();
+      expect(status()).toMatchObject({ type: 'retry', attempt: 1, next: 5_000 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(continueInterruptedSession).toHaveBeenCalledOnce();
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
       vi.useRealTimers();
     }
   });

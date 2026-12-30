@@ -1,3 +1,4 @@
+import { flush } from 'solid-js';
 import {
   BACKGROUND_COMMAND_SUMMARY_CHARS,
   BACKGROUND_STUCK_REASON_CHARS,
@@ -934,6 +935,8 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     unsent?: string
   ) => {
     const retries = deps.providerRetries;
+    // The callers have just set this chat idle, but Solid applies store writes later.
+    flush();
     if (
       disposed ||
       !deps.continueInterruptedSession ||
