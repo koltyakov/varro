@@ -132,7 +132,7 @@
 }
 
 .notice-title ~ .notice-copy {
-  grid-column: 1 / -1;
+  grid-column: 2 / -1;
   grid-row: 2;
   color: var(--notice-secondary);
   line-height: 17px;

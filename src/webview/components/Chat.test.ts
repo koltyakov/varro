@@ -2345,7 +2345,7 @@ describe('header status badges', () => {
       );
 
       expect(noticeText()).toBe(
-        'OpenCode is responding slowly | Waiting for session status and commands'
+        'OpenCode is responding slowly | Waiting for statuses and commands'
       );
       expect(container?.querySelector('.chat-transport-notice')?.getAttribute('title')).toBe(
         'GET /session/status\nGET /command'

@@ -37,19 +37,26 @@ for (const theme of ['dark', 'light'] as const) {
       const notice = page.locator('.chat-transport-notice');
       await expect(notice).toHaveCount(1);
       await expect(notice).toContainText('OpenCode is responding slowly');
-      await expect(notice).toContainText('Waiting for session status and commands');
+      await expect(notice).toContainText('Waiting for statuses and commands');
       await expect(notice.locator('.chat-transport-elapsed')).toHaveText(/^\d+s$/);
 
       const fit = await notice.evaluate((element) => ({
         overflows: element.scrollWidth > element.clientWidth,
         height: element.getBoundingClientRect().height,
         titleHeight: element.querySelector('.chat-transport-title')!.getBoundingClientRect().height,
+        indent:
+          element.querySelector('.chat-transport-message')!.getBoundingClientRect().left -
+          element.querySelector('.chat-transport-title')!.getBoundingClientRect().left,
       }));
       expect(fit.overflows).toBe(false);
       expect(fit.titleHeight).toBeLessThan(24);
       // One line when there is room, otherwise the message takes the line below the title.
       if (width >= 900) expect(fit.height).toBeLessThan(36);
-      else expect(fit.height).toBeLessThan(70);
+      else {
+        expect(fit.height).toBeLessThan(70);
+        // The message starts under the title, not under the icon.
+        expect(fit.indent).toBe(0);
+      }
       await page.screenshot({ path: testInfo.outputPath('notice.png') });
     });
   }

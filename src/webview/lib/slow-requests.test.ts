@@ -5,13 +5,13 @@ const request = (path: string, method = 'GET') => ({ method, path, startedAt: 0 
 
 describe('slow request descriptions', () => {
   it.each([
-    [['/session/status'], 'session status'],
+    [['/session/status'], 'statuses'],
     [['/session/ses_1/prompt_async'], 'your message'],
     [['/session/ses_1/message'], 'messages'],
     [['/config/providers'], 'models'],
-    [['/session/status', '/command'], 'session status and commands'],
+    [['/session/status', '/command'], 'statuses and commands'],
     [['/command', '/command'], 'commands'],
-    [['/session/status', '/command', '/agent', '/mcp'], 'session status, commands and 2 more'],
+    [['/session/status', '/command', '/agent', '/mcp'], 'statuses, commands and 2 more'],
     [['/something/new'], 'other data'],
     [['/something/new', '/command'], 'commands and other data'],
   ])('describes %j as %s', (paths, expected) => {

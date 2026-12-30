@@ -3822,8 +3822,8 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
 }
 
 .is-transport .chat-transport-message {
-  grid-area: 2 / 1 / auto / -1;
-  margin: 3px 3px 1px 0;
+  grid-area: 2 / 2 / auto / -1;
+  margin: 1px 3px 1px 0;
   color: var(--notice-secondary);
   font: 400 12px/17px var(--font-sans);
   overflow-wrap: anywhere;

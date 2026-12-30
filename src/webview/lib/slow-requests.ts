@@ -2,7 +2,7 @@ import type { SlowRequest } from '../../shared/connection-notices';
 
 /** What the user is waiting for, by the start of the request path. The first match wins. */
 const SUBJECTS: ReadonlyArray<readonly [pattern: RegExp, subject: string]> = [
-  [/^\/session\/status$/, 'session status'],
+  [/^\/session\/status$/, 'statuses'],
   [/^\/session\/[^/]+\/(prompt_async|command|init|resume-steering)$/, 'your message'],
   [/^\/session\/[^/]+\/message/, 'messages'],
   [/^\/session\/[^/]+\/(diff|revert|unrevert|revert-commit)$/, 'file changes'],
@@ -24,7 +24,7 @@ const SUBJECTS: ReadonlyArray<readonly [pattern: RegExp, subject: string]> = [
 const OTHER_SUBJECT = 'other data';
 const MAX_SUBJECTS = 2;
 
-/** Names what is late in plain words, such as "session status and commands". */
+/** Names what is late in plain words, such as "statuses and commands". */
 export function describeSlowRequests(requests: readonly SlowRequest[]): string {
   const subjects = new Set<string>();
   let hasOther = false;
