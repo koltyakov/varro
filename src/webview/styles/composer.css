@@ -2560,12 +2560,13 @@
 
 .composer-block-tab-count {
   font-size: 11px;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
-  opacity: 0.9;
+  opacity: 0.7;
 }
 
 .composer-block-tab[aria-selected='true'] .composer-block-tab-count {
-  opacity: 1;
+  opacity: 0.8;
 }
 
 .composer-block-tab-status {

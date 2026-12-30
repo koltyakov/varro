@@ -285,8 +285,10 @@
 .active-tool-count-badge {
   right: -4px;
   bottom: -4px;
-  background: #5f5f5f;
-  color: white;
+  border: 1px solid var(--color-vscode-card-border);
+  background: var(--color-vscode-sidebar);
+  box-shadow: none;
+  color: var(--color-vscode-fg);
 }
 
 .user-message-continuation .prompt-number-badge,
