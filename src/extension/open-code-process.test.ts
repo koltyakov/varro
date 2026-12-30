@@ -237,6 +237,17 @@ function runningChild(pid: number) {
   });
 }
 
+/** What a spawn starts, seen through the cmd.exe wrapper of a Windows executable. */
+function unwrapLaunch(command: string, args: string[]): { command: string; args: string[] } {
+  const wrapped = /^""([^"]+)" (serve .*)"$/.exec(args.at(-1) ?? '');
+  return wrapped ? { command: wrapped[1]!, args: wrapped[2]!.split(' ') } : { command, args };
+}
+
+function lastLaunch() {
+  const [command, args, options] = spawnMock.mock.calls.at(-1)!;
+  return { ...unwrapLaunch(command, args), options };
+}
+
 /**
  * Serves OS inspection commands: `answer` returns what the command prints before a clean exit, or
  * nothing to print. A command named in `launched` returns that process instead.
@@ -246,7 +257,8 @@ function answerCommands(
   launched: Record<string, object> = {}
 ) {
   spawnMock.mockImplementation((command: string, args: string[]) => {
-    if (command in launched) return launched[command];
+    const target = unwrapLaunch(command, args).command;
+    if (target in launched) return launched[target];
     const result = fakeChild({ kill: vi.fn() });
     queueMicrotask(() => {
       const output = answer(command, args);
@@ -552,18 +564,15 @@ describe('v2 shared service routing', () => {
       const manager = new OpenCodeProcess(4096, true, 'opencode2');
       manager.rememberInstalledCliVersion('2.0.6');
       manager.launchServer(launchCallbacks('/repo'));
-      expect(spawnMock).toHaveBeenCalledWith(
-        manager.resolveCommand(),
-        ['serve', '--service', '--port', '4096'],
-        expect.objectContaining({
-          env: expect.objectContaining({
-            XDG_STATE_HOME: join(getVarroStateDirectory('servers'), 'opencode-service'),
-            XDG_CONFIG_HOME: '/fixture/config',
-            XDG_DATA_HOME: '/fixture/data',
-            OPENCODE_DB: '/fixture/data/opencode.db',
-          }),
-        })
-      );
+      const launch = lastLaunch();
+      expect(launch.command).toBe(manager.resolveCommand());
+      expect(launch.args).toEqual(['serve', '--service', '--port', '4096']);
+      expect(launch.options.env).toMatchObject({
+        XDG_STATE_HOME: join(getVarroStateDirectory('servers'), 'opencode-service'),
+        XDG_CONFIG_HOME: '/fixture/config',
+        XDG_DATA_HOME: '/fixture/data',
+        OPENCODE_DB: '/fixture/data/opencode.db',
+      });
       expect(process.env.XDG_STATE_HOME).toBe(join(tmpdir(), 'state'));
     }
   );
@@ -573,13 +582,10 @@ describe('v2 shared service routing', () => {
     const manager = new OpenCodeProcess(4096, true, 'opencode');
     manager.rememberInstalledCliVersion('1.18.34');
     manager.launchServer(launchCallbacks('/repo'));
-    expect(spawnMock).toHaveBeenCalledWith(
-      manager.resolveCommand(),
-      ['serve', '--port', '4096'],
-      expect.objectContaining({
-        env: expect.objectContaining({ XDG_STATE_HOME: join(tmpdir(), 'state') }),
-      })
-    );
+    const launch = lastLaunch();
+    expect(launch.command).toBe(manager.resolveCommand());
+    expect(launch.args).toEqual(['serve', '--port', '4096']);
+    expect(launch.options.env).toMatchObject({ XDG_STATE_HOME: join(tmpdir(), 'state') });
   });
 
   it('prefers the private registration and keeps rediscovery off the Desktop service', async () => {
@@ -906,6 +912,27 @@ describe('OpenCodeProcess Windows termination', () => {
       expect.anything()
     );
     expect(listenerQueries).toBeGreaterThanOrEqual(2);
+  });
+
+  it('ends the whole tree of a server that is not listening yet', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    waitForProcessExitMock.mockResolvedValue(true);
+    const wrapper = runningChild(123);
+    answerCommands(() => undefined, { 'C:\\OpenCode\\opencode.exe': wrapper });
+    const manager = new OpenCodeProcess(4096, true, 'C:\\OpenCode\\opencode.exe');
+    manager.launchServer(launchCallbacks('C:\\repo'));
+
+    await (
+      manager as unknown as { terminateManagedProcess(proc: ChildProcess): Promise<void> }
+    ).terminateManagedProcess(wrapper as unknown as ChildProcess);
+
+    expect(spawnMock).toHaveBeenCalledWith(
+      'taskkill.exe',
+      ['/PID', '123', '/T', '/F'],
+      expect.anything()
+    );
+    // Ending only the cmd.exe wrapper would leave the server starting without an owner.
+    expect(wrapper.kill).not.toHaveBeenCalled();
   });
 
   it('kills a surviving cmd listener without taskkilling its exited wrapper PID', async () => {
@@ -4742,8 +4769,8 @@ describe('OpenCodeProcess server ownership leases', () => {
     const leasePath = join(directory, 'lease.json');
     const child = runningChild(MOCK_WINDOWS_PID);
     const inspectionKills: Array<ReturnType<typeof vi.fn>> = [];
-    spawnMock.mockImplementation((command: string, _args: string[]) => {
-      if (command === 'C:\\OpenCode\\opencode.exe') return child;
+    spawnMock.mockImplementation((command: string, args: string[]) => {
+      if (unwrapLaunch(command, args).command === 'C:\\OpenCode\\opencode.exe') return child;
       const kill = vi.fn();
       if (command === 'powershell.exe') inspectionKills.push(kill);
       const result = fakeChild({ kill });

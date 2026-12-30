@@ -54,7 +54,7 @@ import {
   OpenCodeStartupOutput,
   openCodeApiVersion,
 } from './opencode-connection';
-import { spawnOpenCodeCli } from './opencode-cli-spawn';
+import { spawnOpenCodeCli, spawnOpenCodeServer } from './opencode-cli-spawn';
 import { RestartInProgressError, RetryableStartupError } from './server-crash';
 import {
   compareVersions,
@@ -3101,7 +3101,7 @@ export class OpenCodeProcess {
       this.serverPassword = password;
       this.serverUsername = getEnvironmentValue(spawnOptions.env ?? {}, 'OPENCODE_SERVER_USERNAME');
       this.credentialUrl = this.url;
-      proc = spawnOpenCodeCli(command, args, spawnOptions);
+      proc = spawnOpenCodeServer(command, args, spawnOptions);
     } catch (err) {
       if (this.ownershipOwner === owner) this.ownershipOwner = null;
       void this.cleanupInjectedConfigFile(configPath);
@@ -3737,17 +3737,19 @@ export class OpenCodeProcess {
     if (launch?.listenerPid) knownListenerPids.add(launch.listenerPid);
     const wrapperAlreadyExited = proc.exitCode !== null || proc.signalCode !== null;
     let managedListeners = await this.findManagedListeningPids(proc, launch, knownListenerPids);
-    if (!wrapperAlreadyExited) proc.kill('SIGTERM');
-    let wrapperExited = await waitForProcessExit(proc, PROCESS_STOP_TIMEOUT_MS);
-    managedListeners = await this.findManagedListeningPids(proc, launch, knownListenerPids);
-
-    if (!wrapperAlreadyExited && !wrapperExited) {
+    // The child is a cmd.exe wrapper. Ending only that would orphan a server that is not listening yet.
+    if (!wrapperAlreadyExited) {
       await runProcess(
         'taskkill.exe',
         ['/PID', String(proc.pid), '/T', '/F'],
         PROCESS_STOP_TIMEOUT_MS
       );
-      managedListeners = await this.findManagedListeningPids(proc, launch, knownListenerPids);
+    }
+    let wrapperExited = await waitForProcessExit(proc, PROCESS_STOP_TIMEOUT_MS);
+    managedListeners = await this.findManagedListeningPids(proc, launch, knownListenerPids);
+
+    if (!wrapperAlreadyExited && !wrapperExited) {
+      proc.kill('SIGTERM');
       wrapperExited = await waitForProcessExit(proc, PROCESS_STOP_TIMEOUT_MS);
     }
     for (const pid of managedListeners) {

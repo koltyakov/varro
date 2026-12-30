@@ -261,8 +261,10 @@ verification and the existing global active-session and pending-attention prefli
 Unmanaged servers, another live host's ownership, unknown or cross-family versions,
 and failed safety reads skip installation and leave the server running. Explicit
 restart retains its existing safety checks. Reload disconnects rather than stopping
-the process. A surviving registered server is recoverable, not a stale process to
-kill based on age.
+the process. On Windows, Node.js ends direct children with the extension host, so
+Varro starts an `.exe` server through a hidden `cmd.exe`. Don't use `detached` there:
+it removes the console, and console programs then open visible windows. A surviving
+registered server is recoverable, not a stale process to kill based on age.
 
 The About view mirrors this: a managed server with automatic updates enabled reports
 that Varro installs the update itself, with the manual command as an optional

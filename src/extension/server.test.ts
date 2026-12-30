@@ -175,6 +175,11 @@ async function flushMicrotasks() {
   for (let index = 0; index < 60; index += 1) await Promise.resolve();
 }
 
+/** A server launch, either direct or through the cmd.exe wrapper of a Windows executable. */
+function isServerLaunch(args: unknown): boolean {
+  return Array.isArray(args) && (args[0] === 'serve' || /" serve /.test(String(args.at(-1))));
+}
+
 describe('OpenCodeServer port validation', () => {
   it.each([0, -1, 1.5, 65_536, Number.NaN, Number.POSITIVE_INFINITY])(
     'rejects invalid runtime port %s',
@@ -2495,9 +2500,7 @@ describe('OpenCodeServer runtime config injection', () => {
     });
     expect(String(configText)).not.toContain('"example"');
 
-    const spawnCall = spawnMock.mock.calls.find((call) =>
-      (call[1] as string[] | undefined)?.includes('serve')
-    );
+    const spawnCall = spawnMock.mock.calls.find((call) => isServerLaunch(call[1]));
     expect(spawnCall).toBeTruthy();
     const options = spawnCall?.[2] as { env?: NodeJS.ProcessEnv } | undefined;
     const configPath = options?.env?.OPENCODE_CONFIG;
@@ -6378,8 +6381,7 @@ describe('OpenCodeServer crash recovery', () => {
   it('never launches beside a process whose cleanup failed, and recovers once it succeeds', async () => {
     const server = new OpenCodeServer(4096, true);
     configureManagedStartup(server);
-    const launches = () =>
-      spawnMock.mock.calls.filter(([, args]) => (args as string[])[0] === 'serve').length;
+    const launches = () => spawnMock.mock.calls.filter(([, args]) => isServerLaunch(args)).length;
     const { children } = configureManagedStartup(server);
     const launch = spawnMock.getMockImplementation()!;
     // Without an answer, Linux falls back to the real /proc, which fake timers do not wait for.

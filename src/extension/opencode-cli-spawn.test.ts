@@ -1,11 +1,16 @@
 /* oxlint-disable anti-slop/no-module-mocking -- cross-spawn is replaced to inject its Windows validation errors on every platform; the Windows case delegates to the real module. */
+import { spawn as nodeSpawn } from 'child_process';
 import type { ChildProcess } from 'child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CrossSpawn from 'cross-spawn';
-import { describeWindowsCommandRejection, spawnOpenCodeCli } from './opencode-cli-spawn';
+import {
+  describeWindowsCommandRejection,
+  spawnOpenCodeCli,
+  spawnOpenCodeServer,
+} from './opencode-cli-spawn';
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('cross-spawn', () => ({ spawn: mocks.spawn }));
@@ -115,5 +120,108 @@ describe('spawnOpenCodeCli', () => {
         await rm(root, { recursive: true, force: true });
       }
     }
+  );
+});
+
+describe('spawnOpenCodeServer', () => {
+  const platform = process.platform;
+  const ARGS = ['serve', '--service', '--port', '4096'];
+  let root: string;
+  let executable: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'varro server spawn-'));
+    executable = join(root, 'opencode.exe');
+    await writeFile(executable, '');
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    vi.unstubAllEnvs();
+    mocks.spawn.mockReset();
+  });
+
+  it('keeps a Windows executable out of the extension host job through a hidden cmd.exe', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    vi.stubEnv('comspec', 'C:\\Windows\\System32\\cmd.exe');
+
+    spawnOpenCodeServer(executable, ARGS, { cwd: 'C:\\repo', windowsHide: true, detached: false });
+
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      'C:\\Windows\\System32\\cmd.exe',
+      ['/d', '/q', '/e:on', '/v:off', '/s', '/c', `""${executable}" serve --service --port 4096"`],
+      { cwd: 'C:\\repo', windowsHide: true, detached: false, windowsVerbatimArguments: true }
+    );
+  });
+
+  it.each([
+    ['a POSIX host', 'linux', '/usr/bin/opencode', '/repo'],
+    ['a .cmd shim that already runs in cmd.exe', 'win32', 'C:\\npm\\opencode.cmd', 'C:\\repo'],
+    ['an unresolved command', 'win32', 'opencode.exe', 'C:\\repo'],
+    ['a path cmd.exe would expand', 'win32', 'C:\\100%\\opencode.exe', 'C:\\repo'],
+    ['a missing executable', 'win32', 'C:\\missing\\opencode.exe', 'C:\\repo'],
+  ])('spawns directly for %s', (_case, value, command, cwd) => {
+    Object.defineProperty(process, 'platform', { value, configurable: true });
+
+    spawnOpenCodeServer(command, ARGS, { cwd });
+
+    expect(mocks.spawn).toHaveBeenCalledWith(command, ARGS, { cwd });
+  });
+
+  it('spawns directly for a UNC working directory, which cmd.exe cannot use', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const options = { cwd: '\\\\server\\share' };
+
+    spawnOpenCodeServer(executable, ARGS, options);
+
+    expect(mocks.spawn).toHaveBeenCalledWith(executable, ARGS, options);
+  });
+
+  it('names the OpenCode executable when Windows rejects the launch', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    mocks.spawn.mockImplementation(() => {
+      throw invalidValueError('The command cannot contain line breaks on Windows');
+    });
+
+    expect(() => spawnOpenCodeServer(executable, ARGS, {})).toThrow(
+      `Cannot start OpenCode from ${executable}: The command cannot contain line breaks on Windows`
+    );
+  });
+
+  it.runIf(platform === 'win32')(
+    'starts a process that outlives its host',
+    async () => {
+      let server: number | undefined;
+      try {
+        const pidFile = join(root, 'pid');
+        await writeFile(
+          join(root, 'serve'),
+          `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000);`
+        );
+        spawnOpenCodeServer(process.execPath, ['serve'], { windowsHide: true });
+        const [command, args, options] = mocks.spawn.mock.calls[0]!;
+        const launch = JSON.stringify([command, args, { ...options, cwd: root, stdio: 'ignore' }]);
+        const host = nodeSpawn(
+          process.execPath,
+          ['-e', `require('child_process').spawn(...${launch}); setTimeout(() => {}, 30000);`],
+          { stdio: 'ignore', windowsHide: true }
+        );
+        await vi.waitFor(async () => {
+          server = Number(await readFile(pidFile, 'utf-8'));
+          expect(server).toBeGreaterThan(0);
+        }, 10_000);
+
+        const exited = new Promise((resolve) => host.once('exit', resolve));
+        host.kill('SIGKILL');
+        await exited;
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+
+        expect(() => process.kill(server!, 0)).not.toThrow();
+      } finally {
+        if (server) process.kill(server);
+      }
+    },
+    20_000
   );
 });
