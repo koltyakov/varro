@@ -301,7 +301,7 @@ function ImagePreviewContextMenu(props: {
       ref={(element) => {
         menu = element;
       }}
-      class="session-item-actions-menu chat-image-preview-context-menu"
+      class="session-item-actions-menu context-menu chat-image-preview-context-menu"
       role="menu"
       aria-label="Image actions"
       tabindex={-1}

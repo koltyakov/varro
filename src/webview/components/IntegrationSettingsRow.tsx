@@ -235,7 +235,7 @@ function RowMenu(props: {
         type="button"
         role="menuitem"
         tabindex={-1}
-        class="models-context-menu-item"
+        class="models-context-menu-item is-destructive"
         disabled={!!props.row.unavailable || !props.row.canDelete}
         title={
           props.row.unavailable ??

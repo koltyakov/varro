@@ -65,7 +65,7 @@ export function ImageCompressionMenu(props: {
         ref={(element) => {
           menu = element;
         }}
-        class="session-item-actions-menu image-compression-menu"
+        class="session-item-actions-menu context-menu image-compression-menu"
         role="menu"
         aria-label="Compress image"
         style={{ left: `${props.x}px`, top: `${props.y}px` }}

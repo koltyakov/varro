@@ -122,6 +122,11 @@ export function showBootstrapFailure(root: HTMLElement) {
 export function bootstrap(root: HTMLElement) {
   const initialState = readInitialWebviewState();
   const isEditorSurface = initialState.webviewContext?.surface === 'editor';
+  // Menus follow the local webview even when the extension host runs remotely.
+  document.documentElement.classList.toggle(
+    'varro-macos',
+    /Macintosh|Mac OS X/.test(navigator.userAgent)
+  );
   document.documentElement.dataset.chatMaxWidth = initialState.chatMaxWidth ?? 'standard';
   document.documentElement.dataset.composerMaxWidth = initialState.composerMaxWidth ?? 'matchChat';
   if (
@@ -181,7 +186,7 @@ export function bootstrap(root: HTMLElement) {
     stopSteppedAnimationClock();
     delete document.documentElement.dataset.chatMaxWidth;
     delete document.documentElement.dataset.composerMaxWidth;
-    document.documentElement.classList.remove(EDITOR_SURFACE_CLASS);
+    document.documentElement.classList.remove(EDITOR_SURFACE_CLASS, 'varro-macos');
   };
 }
 

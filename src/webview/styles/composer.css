@@ -4429,17 +4429,13 @@ body:is(.vscode-light, .vscode-high-contrast-light) {
 .image-compression-menu button span {
   display: block;
   font-size: 11px;
-  color: var(--vscode-descriptionForeground);
+  color: inherit;
 }
 
 .image-compression-menu p {
-  margin: 6px 8px;
+  margin: 6px var(--space-6);
   font-size: 11px;
-  color: var(--vscode-descriptionForeground);
-}
-
-.image-compression-menu .image-compression-current {
-  color: var(--color-vscode-fg);
+  color: inherit;
 }
 
 .image-compression-transparency {

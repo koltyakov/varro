@@ -3549,7 +3549,7 @@ export function SessionListView(props: {
               ref={(element) => {
                 worktreeMenuRef = element;
               }}
-              class="session-item-actions-menu"
+              class="session-item-actions-menu context-menu"
               role="menu"
               aria-label="Worktree actions"
               style={{ left: `${menu().x}px`, top: `${menu().y}px` }}

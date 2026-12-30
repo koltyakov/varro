@@ -189,10 +189,6 @@
   min-width: min(168px, calc(100vw - 16px));
 }
 
-.mcp-settings-menu .models-context-menu-item:last-child:not(:disabled) {
-  color: color-mix(in srgb, var(--color-vscode-error) 58%, var(--color-vscode-fg));
-}
-
 .mcp-settings-server + .mcp-settings-server {
   border-top: 1px solid color-mix(in srgb, var(--color-vscode-border) 60%, transparent);
 }

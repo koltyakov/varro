@@ -1,5 +1,117 @@
-/* Unified dropdown menus */
+/* Context menus opt in explicitly. Dropdowns also use role="menu". */
+:is(.context-menu, .models-context-menu) {
+  --menu-fg: var(--vscode-menu-foreground, var(--color-vscode-fg));
+  --menu-bg: var(--vscode-menu-background, var(--color-vscode-widget-bg));
+  --menu-border: var(--vscode-menu-border, var(--color-vscode-border-strong));
+  --menu-separator: var(--vscode-menu-separatorBackground, var(--color-vscode-border-strong));
+  --menu-selection: var(
+    --vscode-menu-selectionBackground,
+    var(--vscode-list-activeSelectionBackground, var(--color-vscode-hover))
+  );
+  --menu-selection-fg: var(
+    --vscode-menu-selectionForeground,
+    var(--vscode-list-activeSelectionForeground, var(--menu-fg))
+  );
+  --menu-selection-border: var(
+    --vscode-menu-selectionBorder,
+    var(--color-vscode-contrast-active-border)
+  );
+  --menu-danger: var(--color-vscode-error);
+  --menu-item-radius: var(--radius-chip);
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border: 1px solid var(--menu-border);
+  border-radius: var(--radius-card);
+  background: var(--menu-bg);
+  box-shadow: var(--shadow-popover);
+  color: var(--menu-fg);
 
+  & > button {
+    flex-shrink: 0;
+    min-height: 24px;
+    padding: 4px var(--space-6);
+    border: 0;
+    border-radius: var(--menu-item-radius);
+    color: inherit;
+    background: transparent;
+    text-align: start;
+    font: 13px/16px var(--font-sans);
+    cursor: default;
+  }
+
+  & > button:disabled {
+    opacity: 0.5;
+  }
+
+  & > button.is-destructive {
+    color: var(--menu-danger);
+  }
+
+  & > button:not(:disabled):is(:hover, :focus-visible) {
+    color: var(--menu-selection-fg);
+    background: var(--menu-selection);
+    outline: 1px solid var(--menu-selection-border);
+    outline-offset: -1px;
+  }
+
+  & > [role='separator'] {
+    flex-shrink: 0;
+    height: 1px;
+    margin: 5px var(--menu-separator-inset, -4px);
+    background: var(--menu-separator);
+  }
+
+  /* Only a leading icon creates a column. A trailing shortcut, count or check stays on the right. */
+  &:has(> button > .ui-icon:first-child) > button {
+    position: relative;
+    padding-inline-start: calc(var(--space-6) + 14px + 6px);
+  }
+
+  & > button > .ui-icon:first-child {
+    position: absolute;
+    inset-inline-start: var(--space-6);
+    top: 50%;
+    transform: translateY(-50%);
+  }
+
+  @media (forced-colors: none) {
+    .varro-macos body:not(.vscode-high-contrast, .vscode-high-contrast-light) & {
+      --menu-fg: #19191a;
+      --menu-bg: #d8d8d8;
+      --menu-border: #ffffff35;
+      --menu-separator: #0000001c;
+      --menu-selection: #00000017;
+      --menu-selection-fg: var(--menu-fg);
+      --menu-selection-border: transparent;
+      --menu-danger: #a3221d;
+      --menu-item-radius: var(--radius-control);
+      --menu-separator-inset: var(--space-6);
+      border-radius: 13px;
+      box-shadow:
+        0 0 0 1px #0003,
+        0 12px 28px #0005,
+        0 3px 8px #0002;
+
+      @media (prefers-color-scheme: dark) {
+        --menu-fg: #f8f8f8;
+        --menu-bg: #373738;
+        --menu-border: #ffffff2b;
+        --menu-separator: #ffffff23;
+        --menu-selection: #ffffff24;
+        --menu-danger: #ff8c82;
+      }
+
+      @media (prefers-reduced-transparency: no-preference) {
+        background: color-mix(in srgb, var(--menu-bg) 86%, transparent);
+        backdrop-filter: blur(23px) saturate(140%);
+      }
+    }
+  }
+}
+
+/* Unified dropdown menus */
 /* Keep fallback geometry out of the first painted frame while measuring the menu. */
 [data-popup-position-pending] {
   visibility: hidden;

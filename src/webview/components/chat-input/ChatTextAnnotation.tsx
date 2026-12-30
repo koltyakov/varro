@@ -252,7 +252,7 @@ export function ChatTextAnnotation(props: {
             ref={(element) => {
               popup = element;
             }}
-            class={`chat-annotation-popup dropdown-menu${editing() ? ' chat-annotation-editor' : ''}`}
+            class={`chat-annotation-popup ${editing() ? 'dropdown-menu chat-annotation-editor' : 'context-menu'}`}
             role={editing() ? 'dialog' : 'menu'}
             aria-label={editing() ? 'Annotate selected text' : 'Selected text actions'}
             data-popup-position-pending

@@ -134,7 +134,7 @@ export function SessionLocationIndicator(props: {
               ref={(element) => {
                 menu = element;
               }}
-              class="session-item-actions-menu"
+              class="session-item-actions-menu context-menu"
               role="menu"
               aria-label="Session folder actions"
               style={{ left: `${point().x}px`, top: `${point().y}px` }}

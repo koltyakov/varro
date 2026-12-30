@@ -5,11 +5,10 @@
   max-width: calc(100vw - 16px);
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-popover);
 }
 
 .chat-annotation-editor {
+  box-shadow: var(--shadow-popover);
   width: min(360px, calc(100vw - 16px));
   padding: 0;
   gap: 0;

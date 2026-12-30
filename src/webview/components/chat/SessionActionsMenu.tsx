@@ -239,7 +239,7 @@ export function SessionActionsMenu(props: {
           menuRef = element;
           props.onMenuRef(element);
         }}
-        class="session-item-actions-menu"
+        class={`session-item-actions-menu${props.state.renaming() ? '' : ' context-menu'}`}
         role="menu"
         aria-label="Session actions"
         style={{

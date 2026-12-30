@@ -162,7 +162,7 @@ function NewChatButton(props: { onCreateSession: () => void }) {
               ref={(element) => {
                 menuRef = element;
               }}
-              class="session-item-actions-menu"
+              class="session-item-actions-menu context-menu"
               role="menu"
               aria-label="New chat actions"
               style={{ left: `${position().x}px`, top: `${position().y}px` }}

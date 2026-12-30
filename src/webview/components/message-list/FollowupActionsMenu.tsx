@@ -91,7 +91,7 @@ export function ActionsMenu(props: {
       ref={(element) => {
         menu = element;
       }}
-      class="session-item-actions-menu"
+      class="session-item-actions-menu context-menu"
       role="menu"
       aria-label={props.label}
       data-popup-position-pending

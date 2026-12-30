@@ -1507,7 +1507,7 @@ export function RichComposerArea(props: {
               ref={(element) => {
                 chipMenuRef = element;
               }}
-              class="session-item-actions-menu"
+              class="session-item-actions-menu context-menu"
               role="menu"
               aria-label="Chip actions"
               style={{ left: `${menu().x}px`, top: `${menu().y}px` }}
