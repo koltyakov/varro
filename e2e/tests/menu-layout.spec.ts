@@ -20,10 +20,21 @@ for (const platform of ['Macintosh', 'Windows NT 10.0', 'X11; Linux x86_64']) {
       await rename.hover();
       if (platform === 'Macintosh') {
         await expect(menu).toHaveCSS('border-radius', '13px');
-        await page.emulateMedia({ colorScheme: 'dark' });
-        await expect(rename).toHaveCSS('color', 'rgb(248, 248, 248)');
-        await page.emulateMedia({ colorScheme: 'light' });
-        await expect(rename).toHaveCSS('color', 'rgb(25, 25, 26)');
+        const pin = menu.getByRole('menuitem', { name: 'Pin session' });
+        const remove = menu.getByRole('menuitem', { name: 'Move to Recycle Bin' });
+        for (const [colorScheme, text] of [
+          ['dark', 'rgb(248, 248, 248)'],
+          ['light', 'rgb(25, 25, 26)'],
+        ] as const) {
+          await page.emulateMedia({ colorScheme });
+          await expect(pin).toHaveCSS('color', text);
+          // Native menus highlight every row in the accent color, destructive ones included.
+          for (const row of [remove, rename]) {
+            await row.hover();
+            await expect(row).toHaveCSS('background-color', 'rgb(0, 122, 255)');
+            await expect(row).toHaveCSS('color', 'rgb(255, 255, 255)');
+          }
+        }
         await page.evaluate(() => document.body.classList.add('vscode-high-contrast'));
         await expect(menu).toHaveCSS('backdrop-filter', 'none');
       }

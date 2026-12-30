@@ -16,9 +16,11 @@ export type SessionStatusMenuTarget = {
   /** The status whose badge was right-clicked. */
   status: SessionListFilter;
   button: HTMLButtonElement;
+  /** Opened from a badge with keyboard focus, so a row starts selected. */
+  fromKeyboard: boolean;
 };
 
-/** Lists the sessions behind every header badge, starting at the clicked status. */
+/** Lists the sessions behind every header badge. */
 export function SessionStatusMenu(props: {
   target: SessionStatusMenuTarget;
   entries: readonly StatusSession[];
@@ -47,6 +49,7 @@ export function SessionStatusMenu(props: {
             : current <= 0
               ? last
               : current - 1;
+    menuRef?.setAttribute('data-keyboard', '');
     buttons[next]?.focus();
   };
 
@@ -79,6 +82,11 @@ export function SessionStatusMenu(props: {
       window.addEventListener('focusin', closeIfOutside);
       window.addEventListener('keydown', handleKeyDown, true);
       queueMicrotask(() => {
+        // A selected row under no pointer looks like a stuck hover. Arrow keys still work from here.
+        if (!target.fromKeyboard) {
+          menuRef?.focus({ preventScroll: true });
+          return;
+        }
         const matching =
           props.entries.find((entry) => entry.status === target.status) ??
           props.entries.find((entry) => entry.statuses.includes(target.status));
@@ -123,6 +131,8 @@ export function SessionStatusMenu(props: {
         }}
         class="session-item-actions-menu context-menu session-status-menu"
         role="menu"
+        tabindex={-1}
+        onMouseMove={() => menuRef?.removeAttribute('data-keyboard')}
         aria-label="Sessions by status"
         onContextMenu={(event) => event.preventDefault()}
       >
@@ -132,7 +142,7 @@ export function SessionStatusMenu(props: {
               type="button"
               role="menuitem"
               data-session-id={entry().session.id}
-              // Focus is the only highlight, so the pointer and the keyboard never mark two rows.
+              // Arrow keys continue from the row under the pointer.
               onMouseMove={(event) => {
                 if (document.activeElement !== event.currentTarget)
                   event.currentTarget.focus({ preventScroll: true });

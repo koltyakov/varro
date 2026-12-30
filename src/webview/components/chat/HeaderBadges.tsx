@@ -148,7 +148,8 @@ export function SessionStatusBadges(props: {
   const menuFor = (status: SessionListFilter): BadgeMenu => ({
     isOpen: () => menuTarget()?.status === status,
     open: (button) => {
-      if (props.sessions.length > 0) setMenuTarget({ status, button });
+      if (props.sessions.length === 0) return;
+      setMenuTarget({ status, button, fromKeyboard: button.matches(':focus-visible') });
     },
   });
 

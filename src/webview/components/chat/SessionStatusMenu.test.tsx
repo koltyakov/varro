@@ -105,22 +105,39 @@ describe('session status menu', () => {
     ['completed', 'done'],
     ['running', 'running'],
     ['pending', 'pending'],
-  ])('lists every session from the %s badge and starts at its status', async (name, focused) => {
-    const { onOpenFilter } = renderBadges(ALL());
-    const event = await rightClick(badge(name));
+  ])(
+    'lists every session from the %s badge and starts at its status from the keyboard',
+    async (name, focused) => {
+      const { onOpenFilter } = renderBadges(ALL());
+      badge(name).focus();
+      const event = await rightClick(badge(name));
 
-    expect(event.defaultPrevented).toBe(true);
-    expect(onOpenFilter).not.toHaveBeenCalled();
-    expect(rows().map((row) => row.dataset.sessionId)).toEqual([
-      'question',
-      'failed',
-      'plan',
-      'done',
-      'running',
-      'pending',
-    ]);
-    expect(focusedRow()).toBe(focused);
-    expect(badge(name).getAttribute('aria-expanded')).toBe('true');
+      expect(event.defaultPrevented).toBe(true);
+      expect(onOpenFilter).not.toHaveBeenCalled();
+      expect(rows().map((row) => row.dataset.sessionId)).toEqual([
+        'question',
+        'failed',
+        'plan',
+        'done',
+        'running',
+        'pending',
+      ]);
+      expect(focusedRow()).toBe(focused);
+      expect(badge(name).getAttribute('aria-expanded')).toBe('true');
+    }
+  );
+
+  it('selects no row when opened with the mouse, and arrow keys start at either end', async () => {
+    renderBadges(ALL());
+    await rightClick(badge('completed'));
+    expect(document.activeElement).toBe(menu());
+    await press('ArrowDown');
+    expect(focusedRow()).toBe('question');
+    await press('Escape');
+    badge('completed').blur();
+    await rightClick(badge('completed'));
+    await press('ArrowUp');
+    expect(focusedRow()).toBe('pending');
   });
 
   it('shows the status, title and age of a session', async () => {
@@ -153,6 +170,7 @@ describe('session status menu', () => {
 
   it('moves with the keyboard and returns focus to the badge on Escape', async () => {
     renderBadges(ALL());
+    badge('pending').focus();
     await rightClick(badge('pending'));
     await press('ArrowDown');
     expect(focusedRow()).toBe('question');
@@ -172,7 +190,7 @@ describe('session status menu', () => {
     await rightClick(badge('completed'));
     await rightClick(badge('failed'));
     expect(document.querySelectorAll('.session-status-menu')).toHaveLength(1);
-    expect(focusedRow()).toBe('failed');
+    expect(badge('failed').getAttribute('aria-expanded')).toBe('true');
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     await settle();
     expect(menu()).toBeNull();
@@ -180,6 +198,7 @@ describe('session status menu', () => {
 
   it('keeps rows and focus while statuses change, and closes when none are left', async () => {
     const { setEntries } = renderBadges([entry('a', 'completed'), entry('b', 'running')]);
+    badge('running').focus();
     await rightClick(badge('running'));
     const row = rows()[1];
     setEntries([entry('b', 'completed')]);

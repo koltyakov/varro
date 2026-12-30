@@ -39,6 +39,8 @@
     text-align: start;
     font: 13px/16px var(--font-sans);
     cursor: default;
+    /* Native menus move the highlight at once. A fade would leave a trail of rows. */
+    transition: none;
   }
 
   & > button:disabled {
@@ -82,8 +84,9 @@
       --menu-bg: #d8d8d8;
       --menu-border: #ffffff35;
       --menu-separator: #0000001c;
-      --menu-selection: #00000017;
-      --menu-selection-fg: var(--menu-fg);
+      /* The highlight of native menus with the default blue accent color. */
+      --menu-selection: #007aff;
+      --menu-selection-fg: #ffffff;
       --menu-selection-border: transparent;
       --menu-danger: #a3221d;
       --menu-item-radius: var(--radius-control);
@@ -99,7 +102,6 @@
         --menu-bg: #373738;
         --menu-border: #ffffff2b;
         --menu-separator: #ffffff23;
-        --menu-selection: #ffffff24;
         --menu-danger: #ff8c82;
       }
 

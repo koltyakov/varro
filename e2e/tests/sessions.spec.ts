@@ -338,12 +338,14 @@ test('right-clicking a header status badge lists every session with a status', a
   const badges = header.locator('button[class$="-badge"]');
   await expect(header.locator('.chat-header-plan-badge')).toBeVisible();
   const menu = page.getByRole('menu', { name: 'Sessions by status' });
-  const focused = menu.locator('[role="menuitem"]:focus');
 
   await header.locator('.chat-header-plan-badge').click({ button: 'right' });
   await expect(menu).toBeVisible();
-  await expect(focused.getByRole('img')).toHaveAttribute('aria-label', 'Plan ready');
-  await expect(focused).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  // No row looks selected until the pointer or an arrow key reaches it.
+  const isPlain = (row: Element) => getComputedStyle(row).backgroundColor === 'rgba(0, 0, 0, 0)';
+  const items = menu.getByRole('menuitem');
+  await expect.poll(() => items.evaluateAll((rows) => rows.length)).toBe(4);
+  for (const row of await items.all()) expect(await row.evaluate(isPlain)).toBe(true);
   // One menu covers every badge, not only the clicked one.
   await expect(badges).toHaveCount(4);
   const statuses = await menu
@@ -354,10 +356,15 @@ test('right-clicking a header status badge lists every session with a status', a
   expect(box.x).toBeGreaterThanOrEqual(8);
   expect(box.x + box.width).toBeLessThanOrEqual(392);
 
-  // Pointing at a row moves the only highlight.
   const running = menu.getByRole('menuitem').filter({ has: page.getByLabel('Running') });
   await running.first().hover();
   await expect(running.first()).toBeFocused();
+  await expect.poll(() => running.first().evaluate(isPlain)).toBe(false);
+  // Arrow keys move the highlight away from the row under the resting pointer.
+  await page.keyboard.press('ArrowUp');
+  await expect(running.first()).not.toBeFocused();
+  expect(await running.first().evaluate(isPlain)).toBe(true);
+  expect(await menu.locator('[role="menuitem"]:focus').evaluate(isPlain)).toBe(false);
 
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
@@ -369,6 +376,42 @@ test('right-clicking a header status badge lists every session with a status', a
   await expect(menu).toHaveCount(0);
   await expect(header.locator('.chat-header-title-text')).toHaveText(title);
 });
+
+for (const [menuScheme, theme] of [
+  ['light', 'dark'],
+  ['dark', 'dark'],
+  ['light', 'light'],
+  ['dark', 'light'],
+] as const) {
+  test(`shades badge-colored dots in a ${menuScheme} macOS menu over a ${theme} theme`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: menuScheme });
+    await page.setViewportSize({ width: 400, height: 640 });
+    await page.goto(`/e2e/harness/index.html?scenario=status-filters&theme=${theme}`);
+    await page.evaluate(() => document.documentElement.classList.add('varro-macos'));
+    const header = page.locator('.interactive-session > .chat-header');
+    await header.locator('.chat-header-plan-badge').click({ button: 'right' });
+    const menu = page.getByRole('menu', { name: 'Sessions by status' });
+    const readColor = (element: Element) => getComputedStyle(element).backgroundColor;
+
+    for (const [badge, status] of [
+      ['attention', 'attention'],
+      ['failed', 'failed'],
+      ['plan', 'plan-completed'],
+    ]) {
+      const dot = menu.locator(`.session-status-indicator.is-${status}`);
+      const badgeColor = await header.locator(`.chat-header-${badge}-dot`).evaluate(readColor);
+      await expect(dot).toHaveCSS('background-color', badgeColor);
+      await expect(dot).toHaveCSS('box-shadow', /^rgba\(0, 0, 0, 0\.5\) 0px 0px 0px 0\.5px/);
+      // A pulse would fade the color away from the badge color.
+      await expect(dot).toHaveCSS('animation-name', 'none');
+    }
+    // The ring has no status color, so it follows the menu text.
+    const text = await menu.evaluate((element) => getComputedStyle(element).color);
+    await expect(menu.locator('.is-running')).toHaveCSS('border-top-color', text);
+  });
+}
 
 test('keeps large-list search, status filtering, and session switching working', async ({
   page,
