@@ -100,6 +100,9 @@ function resetPickerState() {
 
 beforeEach(() => {
   vi.spyOn(client.config, 'modelPricing').mockResolvedValue(null);
+  vi.spyOn(client.varro.decisionProviders, 'status').mockResolvedValue({
+    jev: { connected: false, credentialSource: null, model: 'jev-latest', autoApprove: false },
+  });
   refreshProviderLimit.mockClear();
   restoreRuntime = installOpenCodeRuntime({ ...createOpenCodeRuntime(), refreshProviderLimit });
   flushSolid();
@@ -133,6 +136,14 @@ afterEach(() => {
 });
 
 describe('ModelPicker', () => {
+  it.each([true, false])(
+    'preloads decision providers only when it links to the Models view: %s',
+    (showManageModels) => {
+      renderPicker({ showManageModels });
+      expect(client.varro.decisionProviders.status).toHaveBeenCalledTimes(showManageModels ? 1 : 0);
+    }
+  );
+
   it('focuses search after positioning without scrolling the initial anchor into view', async () => {
     const focus = vi.spyOn(HTMLInputElement.prototype, 'focus');
     renderPicker();

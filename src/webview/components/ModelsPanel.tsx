@@ -60,13 +60,17 @@ import {
 } from '../lib/provider-connection-state';
 import { client } from '../lib/client';
 import { onMessage, postMessage } from '../lib/bridge';
+import {
+  applyDecisionProviderStatus,
+  decisionProviderStatus,
+  refreshDecisionProviderStatus,
+} from '../lib/decision-provider-state';
 import { canDelegateVision, VISION_AGENT_NAME } from '../lib/vision-delegation';
 import { refreshRoutingState } from '../hooks/useOpenCode';
 import type { OpenCodeModelRouting, Provider } from '../types';
 import { FormattedModelName } from './chat-input/ToolbarPickers';
-import { DecisionProviderSection, type JevStatus } from './DecisionProviderSection';
+import { DecisionProviderSection } from './DecisionProviderSection';
 import { NativeDecisionProviderSection } from './NativeDecisionProviderSection';
-import type { DecisionProviderStatus } from '../../shared/protocol';
 import { ProviderConnectionDialog } from './ProviderConnectionDialog';
 import { ProviderDisconnectionDialog } from './ProviderDisconnectionDialog';
 import { Tooltip } from './Tooltip';
@@ -144,12 +148,12 @@ export function ModelsPanel() {
     const cleanups: Array<() => void> = [];
 
     void refreshRoutingState();
-    void loadJevStatus();
+    void refreshDecisionProviderStatus();
     cleanups.push(
       onMessage((message) => {
         if (message.type === 'providers/refresh' || message.type === 'config/update') {
           void loadRouting();
-          void loadJevStatus();
+          void refreshDecisionProviderStatus();
         }
       })
     );
@@ -207,27 +211,16 @@ export function ModelsPanel() {
   const [renameDialog, setRenameDialog] = createSignal<ModelRenameState | null>(null);
   const [modelCatalogProvider, setModelCatalogProvider] = createSignal<ModelProvider | null>(null);
   const [showProviderActions, setShowProviderActions] = createSignal(false);
-  const [jevStatus, setJevStatus] = createSignal<JevStatus | null>(null);
-  const [nativeStatus, setNativeStatus] = createSignal<DecisionProviderStatus['native']>();
+  const jevStatus = () => decisionProviderStatus()?.jev;
+  const nativeStatus = () => decisionProviderStatus()?.native;
   const jevHandlesAutoApprove = () =>
     !!nativeStatus()?.model || (!!jevStatus()?.connected && !!jevStatus()?.autoApprove);
 
-  function updateDecisionStatus(status: DecisionProviderStatus) {
-    setJevStatus(status.jev);
-    setNativeStatus(status.native);
-  }
-
-  async function loadJevStatus() {
-    try {
-      updateDecisionStatus(await client.varro.decisionProviders.status());
-    } catch {
-      // Decision providers are optional; without a status the section stays hidden.
-    }
-  }
-
   async function connectDecisionModel() {
     try {
-      updateDecisionStatus(await client.varro.decisionProviders.update({ action: 'connect' }));
+      applyDecisionProviderStatus(
+        await client.varro.decisionProviders.update({ action: 'connect' })
+      );
     } catch {
       // The extension host reports connection failures with a VS Code notification.
     }
@@ -932,7 +925,7 @@ export function ModelsPanel() {
           >
             <NativeDecisionProviderSection
               status={nativeStatus()!}
-              onStatusChange={updateDecisionStatus}
+              onStatusChange={applyDecisionProviderStatus}
             />
           </Show>
           <Show
@@ -941,7 +934,10 @@ export function ModelsPanel() {
               (!normalizedQuery() || /typesafe|jev|decision/.test(normalizedQuery()))
             }
           >
-            <DecisionProviderSection status={jevStatus()!} onStatusChange={updateDecisionStatus} />
+            <DecisionProviderSection
+              status={jevStatus()!}
+              onStatusChange={applyDecisionProviderStatus}
+            />
           </Show>
           <Show
             when={state.providers.length > 0}

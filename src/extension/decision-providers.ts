@@ -22,7 +22,7 @@ export class DecisionProviders {
     private readonly secrets: vscode.SecretStorage | undefined,
     private readonly createClient: (apiKey: string) => JevClient = (apiKey) =>
       new JevClient(async () => apiKey),
-    private readonly native?: Pick<NativeDecisions, 'status'>
+    private readonly native?: Pick<NativeDecisions, 'status' | 'model'>
   ) {}
 
   readonly getApiKey = async (): Promise<string | undefined> => {
@@ -45,16 +45,8 @@ export class DecisionProviders {
         ? 'environment'
         : null;
     const settings = this.readSettings();
-    const native = await this.native?.status();
     return {
-      native: native
-        ? {
-            ...native,
-            visible: vscode.workspace
-              .getConfiguration('varro')
-              .get<boolean>('debug.showDecisionModels', false),
-          }
-        : undefined,
+      native: await this.nativeStatus(),
       jev: {
         connected: credentialSource !== null,
         credentialSource,
@@ -62,6 +54,17 @@ export class DecisionProviders {
         autoApprove: settings.model !== null,
       },
     };
+  }
+
+  private async nativeStatus(): Promise<DecisionProviderStatus['native']> {
+    if (!this.native) return undefined;
+    const visible = vscode.workspace
+      .getConfiguration('varro')
+      .get<boolean>('debug.showDecisionModels', false);
+    // A hidden section only needs the selected reviewer. Skip the server's API description and
+    // catalog so they do not delay the local Jev status.
+    if (!visible) return { visible, supported: false, model: this.native.model, models: [] };
+    return { ...(await this.native.status()), visible };
   }
 
   async handle(request: DecisionProviderRequest): Promise<DecisionProviderStatus> {

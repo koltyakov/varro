@@ -8,6 +8,10 @@ import {
   markProviderAuthFailure,
   resetProviderConnectionState,
 } from '../lib/provider-connection-state';
+import {
+  applyDecisionProviderStatus,
+  refreshDecisionProviderStatus,
+} from '../lib/decision-provider-state';
 import { setProviderLimit, setProviderLimitPin, setState, state } from '../lib/state';
 import { STORAGE_KEYS } from '../lib/state-storage';
 import { fixture } from '../test-fixtures';
@@ -244,6 +248,7 @@ function resetModelPreferenceState() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  applyDecisionProviderStatus(null);
   flushSolid();
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -1047,6 +1052,39 @@ describe('ModelsPanel', () => {
       );
     }
   );
+
+  it('renders a preloaded Jev section on open and drops superseded status responses', async () => {
+    const jev = {
+      connected: true,
+      credentialSource: 'secret',
+      model: 'jev-latest',
+      autoApprove: false,
+    };
+    clientMocks.decisionProviderStatus.mockResolvedValueOnce({ jev });
+    await refreshDecisionProviderStatus();
+    flushSolid();
+
+    let resolveRefresh!: (status: { jev: typeof jev }) => void;
+    const pendingRefresh = new Promise<{ jev: typeof jev }>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    clientMocks.decisionProviderStatus.mockReturnValueOnce(pendingRefresh);
+    clientMocks.updateDecisionProvider.mockResolvedValueOnce({
+      jev: { ...jev, autoApprove: true },
+    });
+    renderPanel();
+    // The refresh is still pending, so this is the panel's first render.
+    expect(container?.querySelector('.decision-provider-name')?.textContent).toBe('TypeSafe Jev');
+
+    const checkbox = container!.querySelector<HTMLInputElement>('.decision-provider-checkbox')!;
+    click(checkbox);
+    await vi.waitFor(() => expect(checkbox.disabled).toBe(false));
+    resolveRefresh({ jev });
+    await pendingRefresh;
+    await Promise.resolve();
+    flushSolid();
+    expect(checkbox.checked).toBe(true);
+  });
 
   it('adds Jev from the provider actions menu and shows it above providers', async () => {
     const disconnected = {

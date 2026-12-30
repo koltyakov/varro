@@ -44,18 +44,18 @@ describe('native decision model settings', () => {
     update.mockClear();
   });
   it.each([false, true])(
-    'shows the native section only with debug opt-in %s without disabling the selected reviewer',
+    'loads the native catalog only with debug opt-in %s without disabling the selected reviewer',
     async (visible) => {
       debugEnabled.value = visible;
       try {
-        const providers = new DecisionProviders(undefined, undefined, {
-          status: async () => ({ supported: true, model, models: [model] }),
-        });
+        const status = vi.fn(async () => ({ supported: true, model, models: [model] }));
+        const providers = new DecisionProviders(undefined, undefined, { model, status });
         expect((await providers.status()).native).toMatchObject({
           visible,
           model,
-          models: [model],
+          models: visible ? [model] : [],
         });
+        expect(status).toHaveBeenCalledTimes(visible ? 1 : 0);
       } finally {
         debugEnabled.value = false;
       }
@@ -63,6 +63,7 @@ describe('native decision model settings', () => {
   );
   it('accepts only an advertised native decision model', async () => {
     const providers = new DecisionProviders(undefined, undefined, {
+      model: null,
       status: async () => ({ supported: true, model: null, models: [model] }),
     });
     await providers.handle({ action: 'native', model: 'typesafe-ai/jev' });
@@ -91,6 +92,7 @@ describe('native decision model settings', () => {
   it('replaces a Jev selection with a native model', async () => {
     settings.set('permissions.decisionModel', 'typesafe/jev-latest');
     const providers = new DecisionProviders(undefined, undefined, {
+      model: null,
       status: async () => ({ supported: true, model: null, models: [model] }),
     });
     const status = await providers.handle({ action: 'native', model: 'typesafe-ai/jev' });

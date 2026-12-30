@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { ModelPricing } from '../../shared/protocol';
 import { client } from '../lib/client';
+import { refreshDecisionProviderStatus } from '../lib/decision-provider-state';
 import {
   getProviderLimit,
   getVisibleProviders,
@@ -331,6 +332,8 @@ export function ModelPicker(props: {
     }
 
     if (props.showManageModels ?? true) {
+      // The Models view opens from here; load its top sections before they are needed.
+      void refreshDecisionProviderStatus();
       const isFirstOpen = readStored<boolean>(STORAGE_KEYS.modelPickerOpened) !== true;
       if (isFirstOpen) writeStored(STORAGE_KEYS.modelPickerOpened, true);
       setAnimateManageModels(
