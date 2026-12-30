@@ -108,7 +108,7 @@ export function isAbortSlashCommand(text: string) {
 }
 
 export function requestAbortSession() {
-  void abortSession().catch(() => {});
+  void abortSession(undefined, { hold: true }).catch(() => {});
 }
 
 export const pendingWorkspacePath = () => state.pendingWorkspaceSelectionPath;

@@ -290,6 +290,7 @@ export function createServer(
     readServerInfo: vi.fn(() => Promise.resolve({ managedProcess: true })),
     readRestartBlockers: vi.fn(() => Promise.resolve({ totalSessionCount: 0, directories: [] })),
     getWorkspaceCwd: vi.fn(() => '/repo'),
+    setStopCheck: vi.fn(),
     resolveCommand: vi.fn(() => 'opencode'),
     prepareForWindowsCliUpgrade: vi.fn(() => Promise.resolve()),
     finishWindowsCliUpgrade: vi.fn(),

@@ -149,6 +149,7 @@ import { SessionApprovalOperations } from '../session/session-approvals';
 import {
   SessionControlOperations,
   interruptChildWithDependencies,
+  type StopOptions,
 } from '../session/session-controls';
 import {
   createSessionMessageSyncCoordinator,
@@ -275,7 +276,7 @@ export interface OpenCodeRuntime {
   editMessage(messageId: string, text: string, options?: EditMessageOptions): Promise<boolean>;
   implementPlan(prompt: string, sessionId?: string | null): Promise<void>;
   openPlan(markdown: string, sessionId?: string | null): Promise<void>;
-  abortSession(sessionId?: string): Promise<void>;
+  abortSession(sessionId?: string, options?: StopOptions): Promise<void>;
   manageChildTask(sessionId: string, action: 'stop' | 'background'): Promise<string>;
   undoSession(): Promise<void>;
   redoSession(): Promise<void>;
@@ -1610,6 +1611,17 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       abortRemoteSession: (sessionId: string, directory?: string) =>
         client.session.abort(sessionId, { directory: directory ?? getSessionDirectory(sessionId) }),
       continueInterruptedSession,
+      providerRetries: {
+        reserve: (sessionId, unsent) =>
+          client.varro.session.reserveRetry(sessionId, {
+            directory: getSessionDirectory(sessionId),
+            unsent,
+          }),
+        claim: (sessionId, failedMessageID, messageID) =>
+          client.varro.session.claimRetry(sessionId, failedMessageID, messageID, {
+            directory: getSessionDirectory(sessionId),
+          }),
+      },
       logError,
       isPermissionAutomationOwner: () => permissionAutomationOwner,
     });
@@ -1706,7 +1718,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
           });
         },
         abortSession: () => {
-          void abortSession().catch(() => {});
+          void abortSession(undefined, { hold: true }).catch(() => {});
         },
         refreshMcps: () => {
           void loadMcps({ fresh: true }).then((loaded) => {
@@ -3395,8 +3407,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     markPendingAbortTree,
     setSessionStatusEntry,
     stopLoading: uiStore.stopLoading,
-    abortRemoteSession: (sessionId) =>
-      client.session.abort(sessionId, { directory: getSessionDirectory(sessionId) }),
+    abortRemoteSession: (sessionId, options) =>
+      client.session.abort(sessionId, {
+        directory: getSessionDirectory(sessionId),
+        hold: options?.hold,
+      }),
     clearPendingAbortTree,
     setSessionUsageLimit: sessionStore.setSessionUsageLimit,
     logError,
@@ -4151,12 +4166,16 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     await sessionActionOperations.openPlan(markdown, sessionId);
   }
 
-  async function abortSession(target?: string) {
+  async function abortSession(target?: string, options?: StopOptions) {
     const draft = uiStore.sessionListOwnsComposer() ? pendingDraftTarget() : undefined;
     const sessionId = target ?? (draft === undefined ? appStore.state.activeSessionId : draft);
     const root = sessionId && (sessionStore.getSessionTreeRootId(sessionId) || sessionId);
     const ids = root ? sessionStore.getSessionTreeIds(root) : [];
-    return stopPrompts(ids, () => sessionControlOperations.abortSession(sessionId));
+    return stopPrompts(
+      ids,
+      () => sessionControlOperations.abortSession(sessionId, options),
+      options?.hold
+    );
   }
 
   async function manageChildTask(

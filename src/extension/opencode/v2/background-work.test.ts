@@ -136,6 +136,7 @@ describe('v2 background completion', () => {
     adapter.observe('session.execution.succeeded', { sessionID: 'ses_one' });
     await adapter.request('POST', '/session/ses_one/abort', {});
     expect(wire.mock.calls.map(([method, path]) => [method, path])).toEqual([
+      ['POST', '/api/session/ses_one/interrupt?resume=false'],
       ['DELETE', '/api/shell/sh_test'],
       ['POST', '/api/session/ses_one/interrupt?resume=false'],
     ]);
@@ -489,6 +490,7 @@ describe('v2 background completion', () => {
     adapter.observe('session.step.ended', { sessionID: 'ses_one', finish: 'stop' });
     await adapter.request('POST', '/session/ses_one/abort', {}, { directory: '/repo' });
     expect(wire.mock.calls.map(([method, path]) => [method, path])).toEqual([
+      ['POST', '/api/session/ses_one/interrupt?resume=false'],
       ['DELETE', '/api/shell/sh_test?location%5Bdirectory%5D=%2Frepo'],
       ['POST', '/api/session/ses_one/interrupt?resume=false'],
     ]);

@@ -190,7 +190,7 @@ export function createComposerCommands(deps: CommandsOptions) {
       }
     }
     try {
-      await abortSession();
+      await abortSession(undefined, { hold: true });
     } catch {
       // abortSession reports the failure; keep queued messages parked for an explicit retry.
       return;

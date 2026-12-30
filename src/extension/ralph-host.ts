@@ -329,11 +329,12 @@ export class RalphHost {
         if (!sessionID) throw new Error('Ralph child session was not created');
         return sessionID;
       },
-      sendPrompt: async (sessionId, body, _signal, workspaceDirectory) => {
+      sendPrompt: async (sessionId, body, signal, workspaceDirectory) => {
         await this.deps.settleSessionRules(
           sessionId,
           this.requireWorkspaceDirectory(workspaceDirectory)
         );
+        signal.throwIfAborted();
         // Core observes this promise after cancellation so a prompt admitted
         // late can trigger a second abort.
         await this.request(
@@ -477,6 +478,20 @@ export class RalphHost {
 
   getStatePayload(): RalphStatePayload {
     return { runs: this.store.snapshot(), activeIds: this.runner.activeIds() };
+  }
+
+  /** Stops the running loops that one of these sessions manages or is the current iteration of. */
+  stopRunsOf(sessionIds: ReadonlySet<string>): void {
+    // Also one that still waits for the server to start.
+    for (const id of sessionIds)
+      if (this.commandGenerations.has(id)) this.advanceCommandGeneration(id);
+    for (const run of Object.values(this.store.snapshot())) {
+      const { managerSessionId } = run.config;
+      const child = run.iterations.at(-1)?.childSessionId;
+      if (run.status !== 'running') continue;
+      if (sessionIds.has(managerSessionId) || (child && sessionIds.has(child)))
+        this.handleMessage({ type: 'ralph/stop', payload: { managerSessionId } });
+    }
   }
 
   handleMessage(msg: RalphHostMessage): void {

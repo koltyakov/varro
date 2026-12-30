@@ -1,4 +1,5 @@
 /* oxlint-disable anti-slop/no-module-mocking -- The adapter logger requires a VS Code extension host. */
+import type { UnknownRecord } from '../../../shared/type-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -62,7 +63,11 @@ const videoJob: JobInfo = {
   time: { started: 50 },
 };
 
-type FixtureSession = { id: string; parentID?: string; location: { directory: string } };
+type FixtureSession = {
+  id: string;
+  parentID?: string;
+  location: { directory: string };
+};
 type FixtureResponse = { data: unknown };
 type FixtureState = {
   jobs: JobInfo[];
@@ -88,7 +93,7 @@ function fixture(jobs: JobInfo[] = []) {
       ['ses_other', { id: 'ses_other', location: { directory: '/other' } }],
     ]),
   };
-  const wire = vi.fn(async (_method: string, path: string): Promise<FixtureResponse> => {
+  const wire = vi.fn(async (method: string, path: string): Promise<FixtureResponse> => {
     const url = new URL(path, 'http://localhost');
     if (path === '/api/session/active') return { data: state.active };
     if (url.pathname === '/api/experimental/job') {
@@ -97,11 +102,16 @@ function fixture(jobs: JobInfo[] = []) {
     }
     if (/^\/api\/experimental\/job\/[^/]+\/cancel$/.test(url.pathname)) {
       if (state.cancelError) throw state.cancelError;
+      const id = url.pathname.split('/')[4];
+      state.jobs = state.jobs.filter((job) => job.id !== id);
       return { data: null };
     }
     if (/^\/api\/session\/[^/]+\/interrupt$/.test(url.pathname)) return { data: true };
     if (url.pathname === '/api/shell') return { data: state.shells };
-    if (url.pathname.startsWith('/api/shell/')) return { data: shell };
+    if (url.pathname.startsWith('/api/shell/')) {
+      if (method === 'DELETE') state.jobs = state.jobs.filter((job) => job.kind !== 'shell');
+      return { data: shell };
+    }
     const id = decodeURIComponent(url.pathname.slice('/api/session/'.length));
     const session = state.sessions.get(id);
     if (session) return { data: session };
@@ -520,8 +530,14 @@ describe('native v2 background job cancellation', () => {
   const nestedVideo: JobInfo = { ...videoJob, id: 'job_nested_video', sessionID: 'ses_child' };
   const stopCalls = (wire: ReturnType<typeof fixture>['wire'], from: number) =>
     wire.mock.calls.slice(from).map(([method, path]) => [method, path]);
+  const interrupt = ['POST', '/api/session/ses_root/interrupt?resume=false'];
+  const listRunning = [
+    'GET',
+    '/api/experimental/job?sessionID=ses_root&descendants=true&status=running',
+  ];
+  const cancel = (id: string) => ['POST', `/api/experimental/job/${id}/cancel?quiet=true`];
   const stop = (adapter: OpenCodeV2Adapter) =>
-    adapter.request('POST', '/session/ses_root/abort', {}, { directory: '/repo' });
+    adapter.request('POST', '/session/ses_root/abort', { hold: true }, { directory: '/repo' });
   const stopProcess = (adapter: OpenCodeV2Adapter) =>
     adapter.request('DELETE', '/session/ses_root/background-process/sh_one', undefined, {
       directory: '/repo',
@@ -596,11 +612,13 @@ describe('native v2 background job cancellation', () => {
     const from = wire.mock.calls.length;
     await expect(stop(adapter)).resolves.toBe(true);
     expect(stopCalls(wire, from)).toEqual([
-      ['GET', '/api/experimental/job?sessionID=ses_root&descendants=true&status=running'],
-      ['POST', '/api/experimental/job/job_shell/cancel'],
-      ['POST', '/api/experimental/job/job_codemode/cancel'],
-      ['POST', '/api/experimental/job/job_nested_video/cancel'],
-      ['POST', '/api/session/ses_root/interrupt?resume=false'],
+      interrupt,
+      listRunning,
+      cancel('job_shell'),
+      cancel('job_codemode'),
+      cancel('job_nested_video'),
+      interrupt,
+      listRunning,
     ]);
     expect(adapter.eventContext('ses_root')?.backgroundPending).toBe(false);
   });
@@ -613,8 +631,8 @@ describe('native v2 background job cancellation', () => {
     const from = wire.mock.calls.length;
     await stop(adapter);
     const calls = stopCalls(wire, from);
-    expect(calls).toContainEqual(['POST', '/api/experimental/job/job_video/cancel']);
-    expect(calls).not.toContainEqual(['POST', '/api/experimental/job/job_shell/cancel']);
+    expect(calls).toContainEqual(cancel('job_video'));
+    expect(calls).not.toContainEqual(cancel('job_shell'));
     expect(calls.some(([method]) => method === 'DELETE')).toBe(false);
     expect(adapter.eventContext('ses_root')?.backgroundServices).toBe(1);
   });
@@ -627,9 +645,11 @@ describe('native v2 background job cancellation', () => {
     const from = wire.mock.calls.length;
     await stop(adapter);
     expect(stopCalls(wire, from)).toEqual([
-      ['GET', '/api/experimental/job?sessionID=ses_root&descendants=true&status=running'],
-      ['POST', '/api/experimental/job/job_video/cancel'],
-      ['POST', '/api/session/ses_root/interrupt?resume=false'],
+      interrupt,
+      listRunning,
+      cancel('job_video'),
+      interrupt,
+      listRunning,
     ]);
     const processStart = wire.mock.calls.length;
     await stopProcess(adapter);
@@ -649,8 +669,9 @@ describe('native v2 background job cancellation', () => {
       const from = wire.mock.calls.length;
       await stop(adapter);
       expect(stopCalls(wire, from)).toEqual([
+        interrupt,
         ['DELETE', '/api/shell/sh_one?location%5Bdirectory%5D=%2Frepo'],
-        ['POST', '/api/session/ses_root/interrupt?resume=false'],
+        interrupt,
       ]);
     }
   );
@@ -663,35 +684,224 @@ describe('native v2 background job cancellation', () => {
     const from = wire.mock.calls.length;
     await stop(adapter);
     expect(stopCalls(wire, from)).toEqual([
-      ['GET', '/api/experimental/job?sessionID=ses_root&descendants=true&status=running'],
-      ['POST', '/api/experimental/job/job_shell/cancel'],
+      interrupt,
+      listRunning,
+      cancel('job_shell'),
       ['DELETE', '/api/shell/sh_one?location%5Bdirectory%5D=%2Frepo'],
-      ['POST', '/api/session/ses_root/interrupt?resume=false'],
+      interrupt,
+      listRunning,
     ]);
   });
 
-  it('reports a failed cancellation instead of claiming Stop succeeded', async () => {
-    const { state, wire, adapter, status } = fixture([videoJob]);
+  it('stops the agent and reports the command that could not be cancelled', async () => {
+    const { state, wire, adapter, status } = fixture([videoJob, shellJob]);
     adapter.setServerVersion('2.4.0');
     expect(await status()).toMatchObject({ ses_root: { background: true } });
     state.cancelError = new Error('500 Storage is read-only');
     const from = wire.mock.calls.length;
-    await expect(stop(adapter)).rejects.toThrow('500 Storage is read-only');
-    expect(stopCalls(wire, from)).not.toContainEqual([
-      'POST',
-      '/api/session/ses_root/interrupt?resume=false',
-    ]);
+    await expect(stop(adapter)).rejects.toThrow(
+      /still running: .*npm test.*500 Storage is read-only/
+    );
+    const calls = stopCalls(wire, from);
+    expect(calls[0]).toEqual(interrupt);
+    expect(calls).toContainEqual(cancel('job_video'));
+    expect(calls).toContainEqual(cancel('job_shell'));
+    expect(adapter.eventContext('ses_root')?.backgroundPending).toBe(true);
   });
 
-  it('only interrupts a running session without listing its background jobs', async () => {
+  it('stops the agent even when its background work cannot be listed', async () => {
+    const { state, wire, adapter } = fixture([shellJob]);
+    adapter.setServerVersion('2.4.0');
+    state.jobError = new Error('503 unavailable');
+    await expect(stop(adapter)).rejects.toThrow('503 unavailable');
+    expect(stopCalls(wire, 0)[0]).toEqual(interrupt);
+  });
+
+  it('still cancels background work when the interrupt fails', async () => {
+    const { wire, adapter } = fixture([shellJob]);
+    adapter.setServerVersion('2.4.0');
+    const original = wire.getMockImplementation()!;
+    wire.mockImplementation((method, path) =>
+      path.includes('/interrupt') ? Promise.reject(new Error('offline')) : original(method, path)
+    );
+    await expect(stop(adapter)).rejects.toThrow('offline');
+    expect(stopCalls(wire, 0)).toContainEqual(cancel('job_shell'));
+  });
+
+  it('cancels the background work of a running agent too', async () => {
     const { state, wire, adapter, status } = fixture([videoJob]);
     adapter.setServerVersion('2.4.0');
+    state.shells = [];
     state.active = { ses_root: { type: 'running' } };
     expect(await status()).toMatchObject({ ses_root: { type: 'busy' } });
     const from = wire.mock.calls.length;
     await stop(adapter);
     expect(stopCalls(wire, from)).toEqual([
-      ['POST', '/api/session/ses_root/interrupt?resume=false'],
+      interrupt,
+      listRunning,
+      cancel('job_video'),
+      interrupt,
+      listRunning,
     ]);
+  });
+
+  it('cancels a command that the last step started while it was being stopped', async () => {
+    const { state, wire, adapter } = fixture([videoJob]);
+    adapter.setServerVersion('2.4.0');
+    const original = wire.getMockImplementation()!;
+    wire.mockImplementation(async (method, path) => {
+      const response = await original(method, path);
+      if (path.includes('job_video/cancel')) state.jobs = [shellJob];
+      return response;
+    });
+    await stop(adapter);
+    expect(stopCalls(wire, 0)).toContainEqual(cancel('job_shell'));
+    expect(state.jobs).toEqual([]);
+  });
+
+  it('an interrupt by Varro leaves the commands of a running agent alone', async () => {
+    const { state, wire, adapter, status } = fixture([videoJob]);
+    adapter.setServerVersion('2.4.0');
+    state.shells = [];
+    state.active = { ses_root: { type: 'running' } };
+    await status();
+    const from = wire.mock.calls.length;
+    await adapter.request('POST', '/session/ses_root/abort', {}, { directory: '/repo' });
+    expect(stopCalls(wire, from)).toEqual([interrupt]);
+  });
+
+  describe('after a Stop', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+    const observe = (
+      adapter: OpenCodeV2Adapter,
+      type: string,
+      item?: { type: string; payload: UnknownRecord },
+      inboxID = 'msg_new'
+    ) =>
+      adapter.observe(
+        type,
+        { sessionID: 'ses_root', inboxID, item },
+        undefined,
+        '/repo',
+        Date.now() + 1
+      );
+    const interrupts = (wire: ReturnType<typeof fixture>['wire']) =>
+      stopCalls(wire, 0).filter(([, path]) => path === interrupt[1]).length;
+
+    it('interrupts an agent that a late subagent report wakes up', async () => {
+      const { wire, adapter } = fixture([]);
+      adapter.setServerVersion('2.4.0');
+      await stop(adapter);
+      expect(interrupts(wire)).toBe(1);
+      observe(adapter, 'session.inbox.enqueued', { type: 'synthetic', payload: {} });
+      observe(adapter, 'session.execution.started');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(interrupts(wire)).toBe(2);
+    });
+
+    it('interrupts a prompt that Varro sent by itself before it knew about the Stop', async () => {
+      const { wire, adapter } = fixture([]);
+      adapter.setServerVersion('2.4.0');
+      await stop(adapter);
+      observe(adapter, 'session.inbox.enqueued', { type: 'user', payload: {} }, 'msg_0VrAuto');
+      observe(adapter, 'session.execution.started');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(interrupts(wire)).toBe(2);
+    });
+
+    it('leaves an agent alone that another app resumed', async () => {
+      const { wire, adapter } = fixture([]);
+      adapter.setServerVersion('2.4.0');
+      let stopped = true;
+      adapter.isStopped = () => stopped;
+      await stop(adapter);
+      observe(adapter, 'session.execution.started');
+      stopped = false;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(interrupts(wire)).toBe(1);
+    });
+
+    it('does not interrupt again when another app resumes during a cancellation', async () => {
+      const { wire, adapter } = fixture([videoJob]);
+      adapter.setServerVersion('2.4.0');
+      let stopped = true;
+      adapter.isStopped = () => stopped;
+      const original = wire.getMockImplementation()!;
+      wire.mockImplementation((method, path) => {
+        if (path.includes('/cancel')) stopped = false;
+        return original(method, path);
+      });
+      await stop(adapter);
+      expect(interrupts(wire)).toBe(1);
+    });
+
+    it('finishes a Stop that never reached the shared file', async () => {
+      const { wire, adapter } = fixture([videoJob]);
+      adapter.setServerVersion('2.4.0');
+      adapter.isStopped = () => false;
+      await stop(adapter);
+      expect(interrupts(wire)).toBe(2);
+    });
+
+    it.each([
+      ['a slow steering resume succeeds', true, 1],
+      ['a steering resume fails', false, 2],
+    ])('the guard waits, and when %s it decides', async (_name, succeeds, count) => {
+      const { wire, adapter } = fixture([]);
+      adapter.setServerVersion('2.4.0');
+      await stop(adapter);
+      const original = wire.getMockImplementation()!;
+      wire.mockImplementation(async (method, path) => {
+        if (path.endsWith('/inbox')) return { data: [{ type: 'user', delivery: 'steer' }] };
+        if (!path.endsWith('resume=true')) return original(method, path);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        if (!succeeds) throw new Error('offline');
+        return { data: true };
+      });
+      const resumed = adapter
+        .request('POST', '/session/ses_root/resume-steering', undefined)
+        .catch(() => false);
+      await vi.advanceTimersByTimeAsync(100);
+      observe(adapter, 'session.execution.started');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(interrupts(wire)).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await resumed).toBe(succeeds);
+      expect(interrupts(wire)).toBe(count);
+    });
+
+    it.each(['user', 'compaction'])('leaves an agent alone that got a new %s', async (type) => {
+      const { wire, adapter } = fixture([]);
+      adapter.setServerVersion('2.4.0');
+      await stop(adapter);
+      observe(adapter, 'session.inbox.enqueued', { type, payload: {} });
+      observe(adapter, 'session.execution.started');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(interrupts(wire)).toBe(1);
+    });
+
+    it('does not touch a newer turn that another app starts during the Stop', async () => {
+      const { wire, adapter } = fixture([videoJob]);
+      adapter.setServerVersion('2.4.0');
+      const original = wire.getMockImplementation()!;
+      wire.mockImplementation((method, path) => {
+        if (path.includes('/cancel'))
+          observe(adapter, 'session.inbox.enqueued', { type: 'user', payload: {} });
+        return original(method, path);
+      });
+      await stop(adapter);
+      expect(interrupts(wire)).toBe(1);
+    });
+  });
+
+  it('reports work that is still running after it was cancelled', async () => {
+    const { wire, adapter } = fixture([shellJob]);
+    adapter.setServerVersion('2.4.0');
+    const original = wire.getMockImplementation()!;
+    wire.mockImplementation((method, path) =>
+      path.includes('/cancel') ? Promise.resolve({ data: true }) : original(method, path)
+    );
+    await expect(stop(adapter)).rejects.toThrow('still running: npm test');
   });
 });

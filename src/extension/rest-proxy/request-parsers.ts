@@ -268,6 +268,29 @@ export function parseTodoRequest(method: string, path: string, body: unknown) {
   return { sessionID: decodeURIComponent(match[1]!), todo: record.todo };
 }
 
+/** `unsent` reserves the next retry after one that could not be submitted. */
+export function parseRetryRequest(method: string, path: string, body: unknown) {
+  if (method !== 'POST') return null;
+  const url = new URL(path, 'http://localhost');
+  const match = url.pathname.match(/^\/varro\/session\/([^/]+)\/retry$/);
+  if (!match) return null;
+  const { claim, failed, unsent } = asRecord(body) ?? {};
+  if (
+    (failed !== undefined && !isSafePersistedSessionId(failed)) ||
+    (claim !== undefined) !== (failed !== undefined) ||
+    (claim !== undefined && !isSafePersistedSessionId(claim)) ||
+    (unsent !== undefined && !isSafePersistedSessionId(unsent)) ||
+    (claim && unsent)
+  )
+    throw new Error('Invalid retry request');
+  return { sessionID: decodeURIComponent(match[1]!), claim, failed, unsent };
+}
+
+/** Whether a person asked for this Stop, rather than Varro on the way to another prompt. */
+export function isHoldingStop(body: unknown): boolean {
+  return asRecord(body)?.hold === true;
+}
+
 export function parseReorderPinRequest(method: string, path: string, body: unknown) {
   if (method !== 'POST') return null;
   const url = new URL(path, 'http://localhost');

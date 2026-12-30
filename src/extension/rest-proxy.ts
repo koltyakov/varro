@@ -20,6 +20,7 @@ import {
   type OpenCodeResponseMetadata,
 } from './open-code-transport';
 import { nextReadOrder } from './read-order';
+import { STOPPED_BEFORE_ADMISSION } from '../shared/opencode-endpoints';
 import { PromptAdmissions } from './prompt-admissions';
 import { asRecord } from './sidebar-provider-utils';
 import { OpenCodeConfigService } from './opencode-config-service';
@@ -43,6 +44,7 @@ import {
   isSessionListRequest,
   isConstrainedSessionListRequest,
   parseSessionCreationScope,
+  isHoldingStop,
   parseForkParentSessionID,
   parseSessionHistoryScopeRequest,
 } from './rest-proxy/request-parsers';
@@ -235,6 +237,31 @@ export class RestProxy {
     }
   }
 
+  /** A Stop by a person without an open view, for example from Varro Remote. */
+  async stopSession(sessionID: string, directory?: string): Promise<void> {
+    if (directory === '') throw new Error('404 Session not found');
+    const stop = this.promptAdmissions.reserveStop(sessionID);
+    try {
+      await this.catalog.assertSessionInWorkspace(
+        sessionID,
+        directory ?? this.catalog.getCurrentWorkspacePath(),
+        directory
+      );
+      const shared = this.callbacks.onStopRequested?.(sessionID, true);
+      await stop.run(async () => {
+        await shared;
+        return this.scope.request(
+          'POST',
+          `/session/${encodeURIComponent(sessionID)}/abort`,
+          { hold: true },
+          directory ? { directory } : undefined
+        );
+      }, true);
+    } finally {
+      stop.release();
+    }
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
@@ -317,6 +344,13 @@ export class RestProxy {
       const sendSession =
         promptSessionID ?? (requestPathname.endsWith('/command') ? actionSession : null);
       const messageID = asRecord(payload.body)?.messageID;
+      const requestedAt = Date.now();
+      const retryID =
+        promptSessionID &&
+        typeof messageID === 'string' &&
+        this.callbacks.continuations.isClaimed(messageID)
+          ? messageID
+          : undefined;
       const started =
         (typeof messageID === 'string' ? this.preparing.get(messageID) : undefined) ??
         this.promptAdmissions.capture();
@@ -902,11 +936,13 @@ export class RestProxy {
           throw new Error('Queued message dispatch lease is no longer current');
         }
         if (payload.interruptedRecovery) {
-          const admitted = await this.prompts.shouldAdmitInterruptedRecovery(
-            promptSessionID,
-            promptWorkspaceDirectory,
-            requestSignal
-          );
+          const admitted =
+            this.callbacks.continuations.mayStart(promptSessionID) &&
+            (await this.prompts.shouldAdmitInterruptedRecovery(
+              promptSessionID,
+              promptWorkspaceDirectory,
+              requestSignal
+            ));
           diagnosticTimeline.record({
             event: 'interrupted-recovery',
             generation: requestGeneration,
@@ -1040,6 +1076,8 @@ export class RestProxy {
           const checkDispatch = () => {
             this.permissions.assertPermissionAutomationLeaseCurrent(method, payload);
             requestSignal?.throwIfAborted();
+            if (retryID && !this.callbacks.continuations.mayContinue(promptSessionID!, retryID))
+              throw new Error(STOPPED_BEFORE_ADMISSION);
             if (
               queuedDispatch &&
               !this.callbacks.isQueuedMessageDispatchClaimCurrent(
@@ -1064,8 +1102,14 @@ export class RestProxy {
               ? this.scope.request(method, forwardedPath, forwardedBody, options)
               : this.scope.request(method, forwardedPath, forwardedBody);
           };
-          if (stop) responsePromise = stop.run(forward);
-          else if (sendSession) {
+          if (stop) {
+            const hold = isHoldingStop(payload.body);
+            const shared = this.callbacks.onStopRequested?.(actionSession!, hold);
+            responsePromise = stop.run(async () => {
+              await shared;
+              return forward();
+            }, hold);
+          } else if (sendSession) {
             if (this.callbacks.server.apiVersion === 2) {
               options.admitPrompt = (post) =>
                 this.promptAdmissions.admit(sendSession, started, () => {
@@ -1107,6 +1151,28 @@ export class RestProxy {
           await this.prompts.reconcileFailedPrompt(promptAttempt, err, promptWorkspaceDirectory);
         }
         throw err;
+      }
+      if (actionSession && requestPathname.endsWith('/resume-steering') && response === true)
+        this.callbacks.onPromptAdmitted?.(actionSession, undefined, requestedAt);
+      if (sendSession && !retryID && !payload.interruptedRecovery)
+        this.callbacks.onPromptAdmitted?.(
+          sendSession,
+          typeof messageID === 'string' ? messageID : undefined,
+          requestedAt
+        );
+      const overtaken =
+        promptSessionID && (retryID || queuedDispatch || payload.interruptedRecovery)
+          ? this.callbacks.continuations.stopSince(promptSessionID, requestedAt)
+          : undefined;
+      if (promptSessionID && overtaken) {
+        // Another Varro app stopped the chat while this was sent, and may have been too early to
+        // interrupt it.
+        await this.scope.request(
+          'POST',
+          `/session/${encodeURIComponent(promptSessionID)}/abort`,
+          overtaken.hold ? { hold: true } : undefined,
+          explicitWorkspaceDirectory ? { directory: explicitWorkspaceDirectory } : undefined
+        );
       }
       if (promptSessionID) {
         await FollowupService.forServer(

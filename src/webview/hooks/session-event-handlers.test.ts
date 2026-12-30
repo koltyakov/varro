@@ -11,7 +11,7 @@ import type {
   SessionStatus,
   UserMessage,
 } from '../types';
-import type { ServerEvent } from '../../shared/protocol';
+import type { RetryReservation, ServerEvent } from '../../shared/protocol';
 import {
   markSessionUnshared,
   resetSessionShareOverridesForTests,
@@ -270,7 +270,45 @@ function createDefaultDeps(
     setDiffs: vi.fn(),
     abortRemoteSession: vi.fn().mockResolvedValue(true),
     logError: vi.fn(),
+    providerRetries: createProviderRetries(() => (rest.getMessages?.() ?? []).at(-1)?.info.id),
     ...rest,
+  };
+}
+
+function failProvider(handlers: ReturnType<typeof installHandlers>) {
+  handlers.get('session.error')?.({
+    properties: {
+      sessionID: 'session-1',
+      error: { name: 'APIError', data: { message: 'Not Found', statusCode: 404 } },
+    },
+  });
+}
+
+/** What the host answers for one chat. The real budget has its own tests. */
+function createProviderRetries(latestMessageID: () => string | undefined) {
+  const failure = () => latestMessageID() ?? 'unloaded';
+  let retry = { failed: '', attempt: 0, at: 0, claimed: false };
+  return {
+    reserve: vi.fn(async (_sessionId: string, unsent?: string): Promise<RetryReservation> => {
+      if (unsent || retry.failed !== failure()) {
+        if (retry.attempt >= 3) return { state: 'exhausted' };
+        const attempt = retry.attempt + 1;
+        const at = Date.now() + 5_000 * 2 ** (attempt - 1);
+        retry = { failed: failure(), attempt, at, claimed: false };
+      }
+      if (retry.claimed) return { state: 'claimed' };
+      return {
+        state: 'scheduled',
+        messageId: retry.failed,
+        attempt: retry.attempt,
+        at: retry.at,
+      };
+    }),
+    claim: vi.fn(async () => {
+      if (retry.claimed) return false;
+      retry.claimed = true;
+      return true;
+    }),
   };
 }
 
@@ -955,56 +993,143 @@ describe('registerSessionEventHandlers', () => {
     }
   });
 
-  it('backs off provider failures and stops after three automatic retries', async () => {
+  it('waits as long as the host says and stops when no attempt is left', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
-    flushSolid();
     const handlers = installHandlers();
     flushSolid();
+    let messages: MessageEntry[] = [createAssistantEntry()];
     const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
     const deps = createDefaultDeps({
       getActiveSessionId: () => 'session-1',
+      getMessages: () => messages,
       continueInterruptedSession,
     });
     const cleanups = registerSessionEventHandlers(deps);
-    const fail = () =>
-      handlers.get('session.error')?.({
-        properties: {
-          sessionID: 'session-1',
-          error: {
-            name: 'APIError',
-            data: { message: 'Not Found', statusCode: 404, isRetryable: false },
-          },
-        },
-      });
+    const fail = async () => {
+      failProvider(handlers);
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+    };
     try {
-      fail();
       for (const [index, delay] of [5_000, 10_000, 20_000].entries()) {
+        await fail();
         expect(deps.getSessionStatus('session-1')).toMatchObject({
           type: 'retry',
           attempt: index + 1,
           next: Date.now() + delay,
         });
         await vi.advanceTimersByTimeAsync(delay - 1);
-        flushSolid();
         // Duplicate error notifications must not postpone the retry or consume its budget.
-        fail();
+        await fail();
         expect(continueInterruptedSession).toHaveBeenCalledTimes(index);
         await vi.advanceTimersByTimeAsync(1);
         flushSolid();
         expect(continueInterruptedSession).toHaveBeenCalledTimes(index + 1);
-        fail();
+        messages = [createAssistantEntry({ id: `attempt-${index}` })];
+        deps.setSessionStatusEntry('session-1', { type: 'idle' });
       }
+      await fail();
       expect(deps.getSessionStatus('session-1')).toEqual({ type: 'idle' });
       await vi.advanceTimersByTimeAsync(120_000);
-      flushSolid();
       expect(continueInterruptedSession).toHaveBeenCalledTimes(3);
-      handlers.get('message.updated')?.({
-        properties: { info: createUserEntry({ id: 'new-request' }).info },
-      });
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['another view continues the chat', { state: 'claimed' }, true],
+    ['the chat was stopped in another app', { state: 'stopped' }, true],
+    [
+      'another view was faster',
+      { state: 'scheduled', messageId: 'msg_failed', attempt: 1, at: 0 },
+      false,
+    ],
+  ] as const)('does not retry when %s', async (_reason, reservation, claimed) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const handlers = installHandlers();
+    flushSolid();
+    const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
+    const deps = createDefaultDeps({
+      continueInterruptedSession,
+      providerRetries: { reserve: async () => reservation, claim: async () => claimed },
+    });
+    const cleanups = registerSessionEventHandlers(deps);
+    try {
+      failProvider(handlers);
+      await vi.advanceTimersByTimeAsync(60_000);
       flushSolid();
-      fail();
-      expect(deps.getSessionStatus('session-1')).toMatchObject({ type: 'retry', attempt: 1 });
+      expect(continueInterruptedSession).not.toHaveBeenCalled();
+      expect(deps.getSessionStatus('session-1')).toEqual({ type: 'idle' });
+      expect(deps.logError).not.toHaveBeenCalled();
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a new prompt', 'user', 'msg_new', 1],
+    ['a queued prompt that a person resumed', 'user', 'msg_newVrAuto', 1],
+    ['the result of a background command', 'synthetic', 'msg_new', 0],
+  ] as const)(
+    'after a Stop on v2, %s decides about retries',
+    async (_name, type, messageID, retries) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(0);
+      const handlers = installHandlers();
+      flushSolid();
+      const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
+      const deps = createDefaultDeps({ continueInterruptedSession });
+      const cleanups = registerSessionEventHandlers(deps);
+      try {
+        handlers.get('session.error')?.({
+          type: 'session.error',
+          properties: { sessionID: 'session-1', error: { name: 'MessageAbortedError', data: {} } },
+        });
+        handlers.get('session.next.prompt.admitted')?.({
+          type: 'session.next.prompt.admitted',
+          properties: { sessionID: 'session-1', messageID, item: { type } },
+        });
+        // The interrupted turn can report its end after the new prompt.
+        handlers.get('session.error')?.({
+          type: 'session.error',
+          properties: { sessionID: 'session-1', error: { name: 'MessageAbortedError', data: {} } },
+        });
+        flushSolid();
+        failProvider(handlers);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(continueInterruptedSession).toHaveBeenCalledTimes(retries);
+      } finally {
+        cleanups.forEach((cleanup) => cleanup());
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('does not retry when the host cannot be asked', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const handlers = installHandlers();
+    flushSolid();
+    const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
+    const deps = createDefaultDeps({
+      continueInterruptedSession,
+      providerRetries: {
+        reserve: () => Promise.reject(new Error('Timed out')),
+        claim: async () => true,
+      },
+    });
+    const cleanups = registerSessionEventHandlers(deps);
+    try {
+      failProvider(handlers);
+      await vi.advanceTimersByTimeAsync(60_000);
+      flushSolid();
+      expect(continueInterruptedSession).not.toHaveBeenCalled();
+      expect(deps.getSessionStatus('session-1')).toEqual({ type: 'idle' });
     } finally {
       cleanups.forEach((cleanup) => cleanup());
       vi.useRealTimers();
@@ -1097,6 +1222,7 @@ describe('registerSessionEventHandlers', () => {
             },
           },
         });
+        await vi.advanceTimersByTimeAsync(0);
         flushSolid();
         expect(deps.getSessionStatus('session-1')).toMatchObject({
           type: 'retry',
@@ -1127,12 +1253,14 @@ describe('registerSessionEventHandlers', () => {
 
   it('bounds failed retry submissions', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     flushSolid();
     const handlers = installHandlers();
     flushSolid();
     const continueInterruptedSession = vi.fn().mockRejectedValue(new Error('Connection refused'));
-    const deps = createDefaultDeps({ continueInterruptedSession });
+    const deps = createDefaultDeps({
+      getMessages: () => [createAssistantEntry()],
+      continueInterruptedSession,
+    });
     const cleanups = registerSessionEventHandlers(deps);
     try {
       handlers.get('session.error')?.({
@@ -1268,6 +1396,7 @@ describe('registerSessionEventHandlers', () => {
         respondPermission,
       },
       abortRemoteSession: vi.fn().mockResolvedValue(true),
+      providerRetries: createProviderRetries(() => undefined),
       continueInterruptedSession: vi.fn().mockResolvedValue(undefined),
       logError: vi.fn(),
     });

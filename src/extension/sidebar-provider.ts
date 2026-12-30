@@ -1,5 +1,6 @@
 /* oxlint-disable anti-slop/no-runtime-typeof, anti-slop/no-unsafe-dictionary-type -- VS Code and OpenCode boundary values are validated before provider actions. */
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: Provider responses are parsed before command-specific use. */
+import { isAutomaticMessageID } from '../shared/opencode-id';
 import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
 import { basename, isAbsolute, join } from 'node:path';
@@ -28,6 +29,7 @@ import type {
   EditorDiagnostic,
   EditorTabsState,
   ExtensionMessage,
+  QuotaContinuation,
   QueuedMessageSnapshot,
   PermissionMode,
   ServerEvent,
@@ -51,6 +53,8 @@ import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/works
 
 /** Sessions an older Varro kept warm; removed once now that Varro no longer warms caches. */
 const LEGACY_WARM_SESSIONS_KEY = 'varro.promptCacheWarming.sessions';
+/** How long a Stop may wait to reach the other Varro apps before it interrupts the agent. */
+const STOP_SHARE_MS = 250;
 const CHAT_FOCUSED_CONTEXT = 'varro:chatFocused';
 const FOCUSED_CHAT_SURFACE_CONTEXT = 'varro:focusedChatSurface';
 const WORKSPACE_CATALOG_EVENT_TYPES = new Set<ServerEvent['type']>([
@@ -175,6 +179,8 @@ import { PromptCacheLearner } from './prompt-cache-learning';
 import { PromptCacheObserver } from './prompt-cache-observer';
 import { SchedulesPanel } from './schedules-panel';
 import { SchedulesService } from './schedules-service';
+import { ContinuationPool, heldSince } from './continuation-pool';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { QuotaContinuations } from './quota-continuations';
 import { WalkthroughService } from './walkthrough-service';
 import { RalphHost } from './ralph-host';
@@ -364,6 +370,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly ralphHost: RalphHost;
   private readonly promptCacheObserver: PromptCacheObserver;
   private readonly schedules: SchedulesService;
+  private readonly continuations: ContinuationPool;
   private readonly quotaContinuations: QuotaContinuations;
   private readonly schedulesPanel: SchedulesPanel;
   private schedulesUnsupportedContext: boolean | undefined;
@@ -552,6 +559,17 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     });
     this.todoSessions = new TodoSessionManager(persistence, (sessionIds) => {
       this.post({ type: 'todo-sessions/sync', payload: { sessionIds } });
+    });
+    this.continuations = new ContinuationPool({
+      persistence,
+      onChange: (previous, current) => {
+        const scheduled = (state: typeof current) => JSON.stringify([...state.scheduled.values()]);
+        if (scheduled(previous) !== scheduled(current)) this.quotaContinuations.poolChanged();
+        for (const [sessionId, stop] of current.stopped)
+          if (previous.stopped.get(sessionId)?.at !== stop.at)
+            this.quotaContinuations.stopSession(sessionId);
+        this.holdStoppedSessions(heldSince(previous.stopped, current.stopped));
+      },
     });
     this.queuedMessages = new QueuedMessageStore(persistence);
     this.sessionPermissionModes = new SessionPermissionModeStore(persistence);
@@ -920,8 +938,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         this.quotaContinuations.cancelSession(parsed.properties.sessionID);
       if (parsed.type === 'message.updated' && parsed.properties.info?.role === 'user')
         this.quotaContinuations.cancelSession(parsed.properties.info.sessionID);
-      if (parsed.type === 'session.deleted' && parsed.properties.info?.id)
-        this.quotaContinuations.cancelSession(parsed.properties.info.id);
+      this.updateContinuations(parsed);
     };
 
     this.refreshSharedSessionState();
@@ -1011,16 +1028,20 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       }
     });
 
-    this.quotaContinuations = new QuotaContinuations(persistence, {
+    this.quotaContinuations = new QuotaContinuations(this.continuations, {
+      owns: (entry) => this.getOpenSessionDirectory(entry.directory) !== null,
       connected: () =>
         server.status.state === 'running' && server.status.eventStream !== 'degraded',
       prepare: (entry, signal) => this.restProxy.prepareQuotaContinuation(entry, signal),
-      changed: (payload) => this.post({ type: 'quota-continuations/sync', payload }),
+      changed: (entries) => this.post(this.scheduledContinuesMessage(entries)),
       report: (message) => {
         void vscode.window.showWarningMessage(`Scheduled Continue: ${message}`);
       },
     });
     server.on('status', this.quotaContinuations.wake);
+    server.setStopCheck((sessionId) => !!this.continuations.stopSince(sessionId, 0));
+    // Stopped in another app while this one was closed.
+    this.holdStoppedSessions(this.continuations.held());
     this.schedules = new SchedulesService(server, { isChatVisible: () => this.isAnyChatVisible() });
     this.schedulesPanel = new SchedulesPanel({
       extensionUri: this.extensionUri,
@@ -1212,6 +1233,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       sessionTrash: this.sessionTrash,
       pinnedSessions: this.pinnedSessions,
       todoSessions: this.todoSessions,
+      continuations: this.continuations,
       hiddenSessions: this.hiddenSessions,
       internalHelperCleanupCoordinator: this.internalHelperCleanupCoordinator,
       autoApproveJudge: this.autoApproveJudge,
@@ -1269,6 +1291,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       confirmPromptAdmission: (workspacePath) =>
         generatedDependencyTreeGuard.confirmPromptAdmission(workspacePath),
       onPromptRequested: (sessionId) => this.quotaContinuations.cancelSession(sessionId),
+      onPromptAdmitted: (sessionId, messageId, requestedAt) => {
+        // Another app may have stopped the chat before this one noticed.
+        this.continuations.sync();
+        this.saveContinuations(this.continuations.prompted(sessionId, messageId, requestedAt));
+      },
+      onStopRequested: (sessionId, hold) => this.stopContinuations(sessionId, hold),
       trackSessionCreation: (request) => {
         this.pendingSessionCreations.add(request);
         return () => this.pendingSessionCreations.delete(request);
@@ -1331,15 +1359,21 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           requestId,
           messageId
         )),
-      isQueuedMessageDispatchClaimCurrent: (sessionId, itemId, lease, requestId) =>
-        endpointRef.endpoint?.ready === true &&
-        this.queuedMessages.isDispatchAdmissionCurrent(
-          webviewContext.viewId,
-          sessionId,
-          itemId,
-          lease,
-          requestId
-        ),
+      isQueuedMessageDispatchClaimCurrent: (sessionId, itemId, lease, requestId) => {
+        // Revokes the claim if another app stopped the chat since.
+        this.continuations.sync();
+        return (
+          endpointRef.endpoint?.ready === true &&
+          !this.queuedMessages.isDispatchRevoked(sessionId) &&
+          this.queuedMessages.isDispatchAdmissionCurrent(
+            webviewContext.viewId,
+            sessionId,
+            itemId,
+            lease,
+            requestId
+          )
+        );
+      },
       completeQueuedMessageDispatchClaim: async (sessionId, itemId, lease, requestId) => {
         const queuedPdfPaths = (this.queuedMessages.list() ?? [])
           .find((message) => message.sessionId === sessionId && message.id === itemId)
@@ -1607,7 +1641,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           try {
             const ready = await webviewSession.handleReady(documentId);
             if (!ready) return;
-            post({ type: 'quota-continuations/sync', payload: this.quotaContinuations.list() });
+            post(this.scheduledContinuesMessage(this.quotaContinuations.list()));
             if (endpointRef.endpoint) {
               this.setEndpointReady(
                 endpointRef.endpoint,
@@ -1725,7 +1759,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           this.dismissedConnectionNotices.add(kind);
           this.postConnectionNotices();
         },
-        handleRalphMessage: (msg) => this.ralphHost.handleMessage(msg),
+        handleRalphMessage: (msg) => {
+          // Otherwise the next start of Varro would still find the chat stopped and end the run.
+          if (msg.type === 'ralph/start')
+            this.saveContinuations(
+              this.continuations.prompted(msg.payload.config.managerSessionId)
+            );
+          else if (msg.type === 'ralph/resume')
+            this.saveContinuations(this.continuations.prompted(msg.payload.managerSessionId));
+          this.ralphHost.handleMessage(msg);
+        },
         handlePromptCacheMessage: (msg) => {
           if (msg.type === 'promptCache/samples') {
             this.promptCacheObserver.recordHistory(msg.payload.sessionId, msg.payload.samples);
@@ -1750,7 +1793,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         },
         updateQueuedMessages: ({ messages, mutationId }) =>
           this.updateQueuedMessages(webviewContext.viewId, messages, mutationId),
-        claimQueuedMessage: (payload) => this.claimQueuedMessage(webviewContext.viewId, payload),
+        claimQueuedMessage: (payload) => {
+          void this.claimQueuedMessage(webviewContext.viewId, payload);
+        },
         releaseQueuedMessage: (payload) =>
           this.queuedMessages.releaseDispatchClaim(
             webviewContext.viewId,
@@ -3664,10 +3709,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.reconcileInterruptedRecoveryOwners(owners);
   }
 
-  private claimQueuedMessage(
+  private async claimQueuedMessage(
     viewId: string,
     payload: Extract<WebviewMessage, { type: 'queued-messages/claim' }>['payload']
   ) {
+    // A chat that another Varro app just stopped also becomes idle. Pick up its Stop first.
+    if (payload.mode !== 'steer') await this.continuations.refresh();
     const endpoint = [...this.endpoints].find((item) => item.viewId === viewId);
     const claim = endpoint?.ready
       ? this.queuedMessages.claimDispatch(
@@ -4000,6 +4047,84 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (agent && this.sessionPlanState.restoreAgent(sessionId, agent)) {
       this.post({ type: 'session-plan-state/update', payload: { sessionId, agent } });
     }
+  }
+
+  /** Other hosts' chats and folders stay private to them. */
+  private scheduledContinuesMessage(entries: QuotaContinuation[]): ExtensionMessage {
+    return {
+      type: 'quota-continuations/sync',
+      payload: entries.filter((entry) => this.getOpenSessionDirectory(entry.directory) !== null),
+    };
+  }
+
+  /** Keeps the shared retry budget in step with what OpenCode reports. */
+  private updateContinuations(event: ServerEvent) {
+    const info = asRecord(asRecord(event.properties)?.info);
+    if (event.type === 'session.deleted' && typeof info?.id === 'string')
+      return this.saveContinuations(this.continuations.forget(info.id));
+    const admitted =
+      event.type === 'session.next.prompt.admitted' ? asRecord(event.properties) : null;
+    // OpenCode v2 also admits its own messages, such as the result of a background command.
+    if (admitted && asRecord(admitted.item)?.type === 'user')
+      this.personPrompted(admitted.sessionID, admitted.messageID, admitted.timestamp);
+    else if (event.type === 'message.updated' && info?.role === 'user')
+      this.personPrompted(info.sessionID, info.id, asRecord(info.time)?.created);
+  }
+
+  private personPrompted<T>(sessionId: T, messageId: T, sentAt: T) {
+    if (
+      typeof sessionId === 'string' &&
+      typeof messageId === 'string' &&
+      // Whoever sent it by itself checks for a Stop. Its arrival must not end that Stop.
+      !isAutomaticMessageID(messageId) &&
+      typeof sentAt === 'number'
+    )
+      this.saveContinuations(this.continuations.prompted(sessionId, messageId, sentAt));
+  }
+
+  private saveContinuations(saved: Promise<void>) {
+    // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejection reasons are only logged here.
+    void saved.catch((error: unknown) => {
+      if (!this.disposing) logger.warn('Could not update automatic continuations', error);
+    });
+  }
+
+  /** The chat's Stop button, for hosts that offer it without an open view. */
+  async stopSession(sessionId: string, directory?: string): Promise<void> {
+    const results = await Promise.allSettled(
+      this.sessionState.runningTree(sessionId).map(async (id) => {
+        const known = this.sessionState.directoryFor(id);
+        await this.restProxy.stopSession(
+          id,
+          id === sessionId ? (directory ?? known) : (known ?? directory)
+        );
+      })
+    );
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+
+  /** Nothing may continue this chat by itself any more, here or in another Varro app. */
+  private async stopContinuations(sessionId: string, hold: boolean): Promise<void> {
+    this.quotaContinuations.stopSession(sessionId);
+    const at = Date.now();
+    if (hold) this.holdStoppedSessions(new Map([[sessionId, at]]));
+    const saved = this.continuations.stop(sessionId, hold, at);
+    this.saveContinuations(saved);
+    // Other hosts learn it before the chat goes idle, but a busy file must not delay the interrupt.
+    await Promise.race([
+      saved.catch(() => undefined),
+      sleep(STOP_SHARE_MS, undefined, { ref: false }),
+    ]);
+  }
+
+  private holdStoppedSessions(stops: ReadonlyMap<string, number>) {
+    if (stops.size === 0 || this.disposing) return;
+    this.ralphHost.stopRunsOf(new Set(stops.keys()));
+    const paused = this.queuedMessages.pauseSessions(stops);
+    if (!paused) return;
+    this.postQueuedMessageSnapshots();
+    this.observeQueuedMessagePersistence(paused);
   }
 
   private updateSessionSelections(
@@ -4774,7 +4899,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     // An in-flight ownership check could restart the server during the first await.
     this.providerFileRefresh.beginDispose();
     this.server.off('status', this.quotaContinuations.wake);
-    await this.quotaContinuations.dispose();
+    this.quotaContinuations.dispose();
     this.dictationIntegration.dispose();
     this.schedulesPanel.dispose();
     this.contextInspector.dispose();
@@ -4837,6 +4962,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.sessionTrash.dispose();
     await this.pinnedSessions.dispose();
     await this.todoSessions.dispose();
+    await this.continuations.dispose();
     this.configDisposable.dispose();
     this.windowStateDisposable.dispose();
     this.providerFileRefresh.dispose();
@@ -5067,6 +5193,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     void this.sessionTrash.refresh();
     void this.pinnedSessions.refresh();
     void this.todoSessions.refresh();
+    void this.continuations.refresh();
   }
 
   /** Runs in the background: requests await this, and expired chats are hidden either way. */

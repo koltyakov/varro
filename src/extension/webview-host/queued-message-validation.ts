@@ -86,6 +86,7 @@ function isValidQueuedMessageRouting(record: UnknownRecord) {
   if (record.agent !== undefined && !getBoundedString(record.agent, MAX_RALPH_ID_LENGTH))
     return false;
   if (record.paused !== undefined && typeof record.paused !== 'boolean') return false;
+  if (record.heldAt !== undefined && !Number.isSafeInteger(record.heldAt)) return false;
   if (record.followupTitle !== undefined && !parseFollowupTitle(record.followupTitle)) return false;
   if (!Array.isArray(record.droppedFiles) || !Array.isArray(record.clipboardImages)) return false;
   if (record.attachedDiagnostics !== undefined && !asRecord(record.attachedDiagnostics))

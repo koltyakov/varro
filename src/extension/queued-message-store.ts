@@ -32,6 +32,8 @@ export class QueuedMessageStore {
       lease: number;
       viewId: string;
       mode: 'next' | 'steer';
+      /** The chat was stopped after this claim. */
+      revoked?: boolean;
     }
   >();
   private readonly completedDispatches = new Set<string>();
@@ -75,11 +77,17 @@ export class QueuedMessageStore {
       if (this.completedDispatches.has(dispatchKey(message.sessionId, message.id))) continue;
       const existing = current.find((item) => item.id === message.id);
       if (existing && ownerViewId(existing) !== viewId) continue;
-      replacements.push({
+      const replacement = {
         ...message,
         messageId: message.messageId ?? existing?.messageId,
         ownerViewId: viewId,
-      });
+      };
+      // Written before the view learned about the Stop, or it would name it.
+      if (existing?.heldAt !== undefined && message.heldAt !== existing.heldAt) {
+        replacement.paused = existing.paused;
+        replacement.heldAt = existing.heldAt;
+      }
+      replacements.push(replacement);
     }
     let replacementIndex = 0;
     const next = current.flatMap((message) => {
@@ -100,6 +108,30 @@ export class QueuedMessageStore {
       )
       .map((message) => dispatchKey(message.sessionId, message.id));
     return removedKeys.length > 0 ? this.persistRemoval(next) : this.persist(next);
+  }
+
+  /** `stops` has the time of each chat's Stop. Undefined when no message of theirs was waiting. */
+  pauseSessions(stops: ReadonlyMap<string, number>): Promise<void> | undefined {
+    const current = this.messages ?? [];
+    const next = current.map((message) => {
+      const heldAt = stops.get(message.sessionId);
+      // Someone may have resumed it since this Stop.
+      return heldAt === undefined || message.heldAt === heldAt
+        ? message
+        : { ...message, paused: true, heldAt };
+    });
+    for (const claim of this.dispatchClaims.values()) {
+      const index = current.findIndex((item) => item.id === claim.itemId);
+      if (index >= 0 && next[index] !== current[index]) claim.revoked = true;
+    }
+    if (next.every((message, index) => message === current[index])) return undefined;
+    this.messages = next;
+    return this.persist(next);
+  }
+
+  /** Whether a claimed message may still be sent, or a Stop has overtaken it. */
+  isDispatchRevoked(sessionId: string): boolean {
+    return this.dispatchClaims.get(sessionId)?.revoked === true;
   }
 
   transferOwner(fromViewId: string, toViewId: string): Promise<void> {

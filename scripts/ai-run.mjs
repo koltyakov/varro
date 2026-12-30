@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify, stripVTControlCharacters } from 'node:util';
 import { spawn as crossSpawn } from 'cross-spawn';
 
-import { killProcessTree } from './process-tree.mjs';
+import { ProcessTree, SAMPLE_MS, SurvivorError, processMarker } from './process-tree.mjs';
 
 const MINUTE = 60_000;
 const DEFAULT_BUDGET_MINUTES = 90;
@@ -179,7 +179,7 @@ export async function runPlan({
   tickMs = 1_000,
   progressMs = MINUTE,
   suspendGapMs = SUSPEND_GAP_MS,
-  killTree = killProcessTree,
+  killTree = (tree) => tree.stop(),
   print = (line) => process.stdout.write(`${line}\n`),
   signal,
   abort,
@@ -257,12 +257,13 @@ export async function runPlan({
     report(`START ${step.id} (limit ${formatDuration(limitMs)})`);
     let exit = null;
     let child;
+    const marker = processMarker();
     const fd = openSync(record.log, 'wx');
     try {
       const [command, ...args] = step.command;
       child = crossSpawn(command === 'node' ? process.execPath : command, args, {
         cwd: step.cwd ?? process.cwd(),
-        env: { ...process.env, ...step.env },
+        env: { ...process.env, ...step.env, [marker]: '1' },
         detached: process.platform !== 'win32',
         // A file cannot fill up or stay open like a pipe inherited by a surviving grandchild.
         stdio: ['ignore', fd, fd],
@@ -277,24 +278,19 @@ export async function runPlan({
     } finally {
       closeSync(fd);
     }
+    const tree = child.pid && new ProcessTree(child.pid, { marker, startedAt: record.startedAt });
+    let nextSample = 0;
     const finish = async (state, reason) => {
-      if (!exit && child.pid) {
+      if (tree) {
         try {
-          await killTree(child.pid);
+          await killTree(tree);
         } catch (error) {
           record.cleanupError = error.message;
-        }
-        for (let i = 0; i < 20; i++) {
-          if (exit) break;
-          await delay(100);
-        }
-        // A process that survives SIGKILL must not turn the deadline into another wait.
-        if (!exit) {
-          record.cleanupError ??= `process ${String(child.pid)} is still running`;
-          child.unref();
-          // It may still drive the editor, which would corrupt every later scenario.
+          record.survivors = error instanceof SurvivorError;
+          // Even a detached server can interfere with the next scenario.
           stopReason ??= `${step.id} could not be stopped`;
         }
+        child.unref();
       }
       record.state = state;
       if (reason) record.reason = reason;
@@ -304,6 +300,10 @@ export async function runPlan({
     let outputAt = activeStart;
     try {
       for (;;) {
+        if (tree && !exit && Date.now() >= nextSample) {
+          await tree.sample();
+          nextSample = Date.now() + SAMPLE_MS;
+        }
         const tail = await readTail(record.log, logSize);
         const now = activeNow();
         if (tail.size !== logSize) {
@@ -457,7 +457,8 @@ export function runEvents(results) {
     if (!result.status) continue;
     for (const step of result.status.steps) {
       if (step.cleanupError) {
-        events.push(`${result.name}: ${step.id} left a process behind (${step.cleanupError})`);
+        const detail = step.survivors ? 'left a process behind' : 'cleanup could not be verified';
+        events.push(`${result.name}: ${step.id} ${detail} (${step.cleanupError})`);
       }
       if (ATTENTION_STEP.has(step.state)) {
         events.push(`${result.name}: ${step.id} ${step.state} (${step.reason}), log ${step.log}`);
@@ -612,7 +613,9 @@ async function main() {
       abort: aborted.signal,
     });
     // Exit even if a killed child left a handle behind; that is the failure this runner prevents.
-    process.exit(status.steps.every((step) => step.state === 'passed') ? 0 : 1);
+    process.exit(
+      status.steps.every((step) => step.state === 'passed' && !step.cleanupError) ? 0 : 1
+    );
   }
   if (command === 'status' && values.json) {
     process.stdout.write(

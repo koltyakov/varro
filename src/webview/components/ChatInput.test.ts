@@ -11100,7 +11100,7 @@ describe('ChatInput', () => {
     pressComposerEnter();
     await settle();
 
-    expect(abortSessionMock).toHaveBeenCalledTimes(1);
+    expect(abortSessionMock.mock.calls).toEqual([[undefined, { hold: true }]]);
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(inputText()).toBe('/abort');
     expect(state.droppedFiles).toEqual([expect.objectContaining({ path: '/repo/question.ts' })]);

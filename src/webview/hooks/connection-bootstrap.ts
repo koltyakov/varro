@@ -1,3 +1,4 @@
+import { toAutomaticMessageID } from '../../shared/opencode-id';
 import type { HealthResponse } from '../../shared/health';
 import { normalizeModelVariant } from '../../shared/model-variant';
 import type { WebviewRoute } from '../../shared/protocol';
@@ -80,7 +81,7 @@ export function buildInterruptedSessionMessageID(sessionId: string, message: Mes
   if (sourceMatch) {
     const encoded = BigInt(`0x${sourceMatch[1]}`) + 1n;
     if (encoded < 1n << 48n) {
-      return `msg_${encoded.toString(16).padStart(12, '0')}${sourceMatch[2]}`;
+      return toAutomaticMessageID(`msg_${encoded.toString(16).padStart(12, '0')}${sourceMatch[2]}`);
     }
   }
 
@@ -96,7 +97,9 @@ export function buildInterruptedSessionMessageID(sessionId: string, message: Mes
     suffix += alphabet[Number(hash % 62n)];
     hash = BigInt.asUintN(64, hash / 62n + 0x9e3779b97f4a7c15n);
   }
-  return `msg_${(timestamp * 0x1000n + 1n).toString(16).padStart(12, '0')}${suffix}`;
+  return toAutomaticMessageID(
+    `msg_${(timestamp * 0x1000n + 1n).toString(16).padStart(12, '0')}${suffix}`
+  );
 }
 
 export async function continueInterruptedSessionWithDependencies(

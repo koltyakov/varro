@@ -213,6 +213,10 @@ export class OpenCodeTransport {
     return this.apiVersion === 2 && this.v2.supportsEditorMcp;
   }
 
+  setStopCheck(isStopped: (sessionID: string) => boolean): void {
+    this.v2.isStopped = isStopped;
+  }
+
   editorDirectory(directory: string) {
     return this.pathAliases.toServerDirectory(directory) ?? directory;
   }

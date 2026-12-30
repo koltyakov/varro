@@ -64,6 +64,9 @@ export async function reviewSessionWithDependencies(
   return (await deps.sendMessage(prompt)) !== false;
 }
 
+/** `hold` is for a Stop by a person: queued prompts and automatic retries then wait too. */
+export type StopOptions = { hold?: boolean };
+
 export async function abortSessionWithDependencies(
   deps: {
     getActiveSessionId(): string | null;
@@ -76,14 +79,15 @@ export async function abortSessionWithDependencies(
     markPendingAbortTree(sessionIds: string[]): void;
     setSessionStatusEntry(sessionId: string, status: SessionStatus): void;
     stopLoading(): void;
-    abortRemoteSession(sessionId: string): Promise<void | boolean | object>;
+    abortRemoteSession(sessionId: string, options?: StopOptions): Promise<void | boolean | object>;
     syncSessionMessages?(sessionId: string): Promise<void | boolean | object>;
     clearPendingAbortTree(sessionIds: string[]): void;
     setSessionUsageLimit(sessionId: string, notice: SessionUsageLimitSnapshot): void;
     setError?(message: string): void;
     logError(context: string, cause: unknown): void;
   },
-  targetSessionId = deps.getActiveSessionId()
+  targetSessionId = deps.getActiveSessionId(),
+  options?: StopOptions
 ) {
   const sessionId = targetSessionId;
   if (!sessionId) return;
@@ -99,7 +103,7 @@ export async function abortSessionWithDependencies(
 
   const results = await Promise.allSettled(
     sessionTreeIds.map(async (id) => {
-      await deps.abortRemoteSession(id);
+      await deps.abortRemoteSession(id, options);
       deps.setSessionStatusEntry(id, { type: 'idle' });
       if (id === sessionId && deps.getActiveSessionId() === id) deps.stopLoading();
       // An acknowledged stop must reconcile even if its SSE completion was lost.
@@ -592,7 +596,7 @@ type SessionControlDependencies = {
   markPendingAbortTree(sessionIds: string[]): void;
   setSessionStatusEntry(sessionId: string, status: SessionStatus): void;
   stopLoading(): void;
-  abortRemoteSession(sessionId: string): Promise<void | boolean | object>;
+  abortRemoteSession(sessionId: string, options?: StopOptions): Promise<void | boolean | object>;
   clearPendingAbortTree(sessionIds: string[]): void;
   setSessionUsageLimit(sessionId: string, notice: SessionUsageLimitSnapshot): void;
   logError(context: string, cause: unknown): void;
@@ -644,9 +648,12 @@ export class SessionControlOperations {
     return reviewSessionWithDependencies(this.deps);
   };
 
-  readonly abortSession = async (sessionId = this.deps.getActiveSessionId()) => {
+  readonly abortSession = async (
+    sessionId = this.deps.getActiveSessionId(),
+    options?: StopOptions
+  ) => {
     if (!sessionId) return;
-    await abortSessionWithDependencies(this.deps, sessionId);
+    await abortSessionWithDependencies(this.deps, sessionId, options);
   };
 
   private readonly abortActiveSessionTree = async (sessionId: string) => {

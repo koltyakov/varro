@@ -173,25 +173,29 @@ describe('session-controls helpers', () => {
     const abortRemoteSession = vi.fn(async () => true);
     const ids = ['root', 'child-a', 'child-b', 'grandchild'];
     const markPendingAbortTree = vi.fn();
-    await abortSessionWithDependencies({
-      getActiveSessionId: () => 'grandchild',
-      getSessionTreeRootId: () => 'root',
-      getSessionTreeIds: () => ids,
-      getSelectedAgentForSession: () => 'build',
-      skipPlanSession: vi.fn(),
-      getSessionStatus: () => ({ type: 'busy' }),
-      getSessionUsageLimit: () => null,
-      markPendingAbortTree,
-      setSessionStatusEntry: vi.fn(),
-      stopLoading: vi.fn(),
-      abortRemoteSession,
-      clearPendingAbortTree: vi.fn(),
-      setSessionUsageLimit: vi.fn(),
-      logError: vi.fn(),
-    });
+    await abortSessionWithDependencies(
+      {
+        getActiveSessionId: () => 'grandchild',
+        getSessionTreeRootId: () => 'root',
+        getSessionTreeIds: () => ids,
+        getSelectedAgentForSession: () => 'build',
+        skipPlanSession: vi.fn(),
+        getSessionStatus: () => ({ type: 'busy' }),
+        getSessionUsageLimit: () => null,
+        markPendingAbortTree,
+        setSessionStatusEntry: vi.fn(),
+        stopLoading: vi.fn(),
+        abortRemoteSession,
+        clearPendingAbortTree: vi.fn(),
+        setSessionUsageLimit: vi.fn(),
+        logError: vi.fn(),
+      },
+      'grandchild',
+      { hold: true }
+    );
     flushSolid();
     expect(markPendingAbortTree).toHaveBeenCalledWith(ids);
-    expect(abortRemoteSession.mock.calls).toEqual(ids.map((id) => [id]));
+    expect(abortRemoteSession.mock.calls).toEqual(ids.map((id) => [id, { hold: true }]));
   });
   afterEach(() => setSessionHistoryPrompts('session-1', []));
   it('sends the review prompt so the send path can create a session', async () => {
@@ -1715,8 +1719,8 @@ describe('session-controls helpers', () => {
 
     expect(skipPlanSession).not.toHaveBeenCalled();
     expect(abortRemoteSession).toHaveBeenCalledTimes(3);
-    expect(abortRemoteSession).toHaveBeenNthCalledWith(1, 'session-1');
-    expect(abortRemoteSession).toHaveBeenNthCalledWith(2, 'child-1');
-    expect(abortRemoteSession).toHaveBeenNthCalledWith(3, 'child-2');
+    expect(abortRemoteSession).toHaveBeenNthCalledWith(1, 'session-1', undefined);
+    expect(abortRemoteSession).toHaveBeenNthCalledWith(2, 'child-1', undefined);
+    expect(abortRemoteSession).toHaveBeenNthCalledWith(3, 'child-2', undefined);
   });
 });

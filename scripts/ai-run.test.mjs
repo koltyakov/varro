@@ -16,10 +16,11 @@ import {
   runPlan,
   watchSources,
 } from './ai-run.mjs';
+import { processSnapshot } from './process-tree.mjs';
 
 const cli = fileURLToPath(new URL('ai-run.mjs', import.meta.url));
 const script = (code) => ['node', '-e', code];
-const HANG = 'setInterval(() => {}, 1000)';
+const HANG = 'setTimeout(() => {}, 15000)';
 const seconds = (value) => value / 60;
 let root;
 let attempt = 0;
@@ -43,16 +44,9 @@ async function run(plan, options = {}) {
 }
 
 async function assertStopped(pid) {
-  for (let i = 0; i < 100; i++) {
-    try {
-      process.kill(pid, 0);
-    } catch (error) {
-      assert.equal(error.code, 'ESRCH');
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.fail(`process ${String(pid)} is still running`);
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
+  const processInfo = (await processSnapshot()).find((row) => row.pid === pid);
+  assert.ok(!processInfo || processInfo.zombie, `process ${String(pid)} is still running`);
 }
 
 test('reaps a step that prints its result but never exits, then runs the next step', async () => {
@@ -96,6 +90,41 @@ test('a timeout kills the whole process tree and independent steps continue', as
   assert.equal(step('dependent').reason, 'needs stuck');
   assert.equal(step('independent').state, 'passed');
   await assertStopped(Number.parseInt(await readFile(step('stuck').log, 'utf8'), 10));
+});
+
+test('cleans up a detached grandchild even when the direct child exits between ticks', async () => {
+  for (const code of [0, 3]) {
+    const flag = path.join(root, `sleep-${String(code)}`);
+    await writeFile(flag, '');
+    const sleeper = `
+      const fs = require('node:fs');
+      const flag = ${JSON.stringify(flag)};
+      fs.watchFile(flag, { interval: 100 }, () => process.exit());
+      if (!fs.existsSync(flag)) process.exit();
+      setTimeout(() => process.exit(), 12000);
+    `;
+    try {
+      const { step } = await run({
+        steps: [
+          {
+            id: 'quick',
+            command: script(`
+              const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(sleeper)}], { detached: true, stdio: 'ignore' });
+              console.log(child.pid);
+              child.unref();
+              process.exitCode = ${String(code)};
+            `),
+          },
+        ],
+      });
+      const result = step('quick');
+      assert.equal(result.state, code ? 'failed' : 'passed');
+      assert.equal(result.cleanupError, undefined);
+      await assertStopped(Number(result.lastLine));
+    } finally {
+      await rm(flag, { force: true });
+    }
+  }
 });
 
 test('an exhausted run budget skips remaining work but still cleans up', async () => {
@@ -249,24 +278,23 @@ test('a runner error stops the active step before the next one starts', async ()
   await assertStopped(pid);
 });
 
-test('a failed process cleanup is reported', async () => {
+test('a verification error is not reported as a confirmed survivor', async () => {
   const { status, step } = await run(
     { steps: [{ id: 'stuck', command: script(HANG), timeoutMinutes: seconds(0.2) }] },
     {
-      killTree: async (pid) => {
-        process.kill(pid, 'SIGKILL');
-        throw new Error('access denied');
+      killTree: async (tree) => {
+        await tree.stop();
+        throw new Error('inventory unavailable');
       },
     }
   );
-  assert.equal(step('stuck').cleanupError, 'access denied');
-  assert.ok(
-    runEvents([{ name: 'x', status }]).includes('x: stuck left a process behind (access denied)')
-  );
+  assert.equal(step('stuck').cleanupError, 'inventory unavailable');
+  const events = runEvents([{ name: 'x', status }]).join('\n');
+  assert.match(events, /inventory unavailable/);
+  assert.doesNotMatch(events, /left a process behind/);
 });
 
 test('a step that cannot be stopped ends ordinary work but not cleanup', async () => {
-  let pid;
   const { status, step } = await run(
     {
       steps: [
@@ -276,13 +304,19 @@ test('a step that cannot be stopped ends ordinary work but not cleanup', async (
       ],
     },
     {
-      killTree: async (value) => {
-        pid = value;
+      killTree: async (tree) => {
+        try {
+          await tree.stop(() => {
+            throw new Error('kill EPERM');
+          });
+        } finally {
+          await tree.stop();
+        }
       },
     }
   );
-  process.kill(pid, 'SIGKILL');
-  assert.match(step('stuck').cleanupError, /still running/);
+  assert.match(step('stuck').cleanupError, /EPERM/);
+  assert.match(runEvents([{ name: 'x', status }]).join('\n'), /left a process behind.*EPERM/);
   assert.equal(step('next').reason, 'stuck could not be stopped');
   assert.equal(step('cleanup').state, 'passed');
   assert.equal(status.state, 'stopped');

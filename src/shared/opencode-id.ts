@@ -21,6 +21,18 @@ export function createOpenCodeMessageID(): string {
   return `msg_${encoded.toString(16).padStart(12, '0')}${randomBase62(14)}`;
 }
 
+/** Replaces the end of the random part, so that every Varro app recognizes the prompt. */
+const AUTOMATIC_SUFFIX = 'VrAuto';
+
+/** The ID of a prompt that Varro sends by itself. Unlike one from a person, it never ends a Stop. */
+export function toAutomaticMessageID(messageID: string): string {
+  return `${messageID.slice(0, -AUTOMATIC_SUFFIX.length)}${AUTOMATIC_SUFFIX}`;
+}
+
+export function isAutomaticMessageID(messageID: string): boolean {
+  return messageID.endsWith(AUTOMATIC_SUFFIX);
+}
+
 function randomBase62(length: number): string {
   const bytes = new Uint8Array(length);
   if (globalThis.crypto?.getRandomValues) {

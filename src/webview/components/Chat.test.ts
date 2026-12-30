@@ -5081,23 +5081,18 @@ describe('header status badges', () => {
     const planRow = Array.from(container?.querySelectorAll('.session-item') ?? []).find(
       (item) => item.querySelector('.session-item-title')?.textContent?.trim() === 'plan-1'
     );
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const trailing = planRow?.querySelector('.session-item-trailing') as HTMLDivElement | null;
+    const trailing = planRow?.querySelector('.session-item-trailing');
+    // The time has a wrapper of its own, so compare the document order.
+    const order = Array.from(
+      trailing?.querySelectorAll(
+        '.session-item-plan-tag, .session-item-subagents, .session-item-age'
+      ) ?? []
+    );
     const planTag = trailing?.querySelector('.session-item-plan-tag');
-    const subagentsButton = trailing?.querySelector('.session-item-subagents');
-    const age = trailing?.querySelector('.session-item-age');
-    const trailingChildren = Array.from(trailing?.children ?? []);
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const planTagIndex = trailingChildren.indexOf(planTag as Element);
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const subagentsIndex = trailingChildren.indexOf(subagentsButton as Element);
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const ageIndex = trailingChildren.indexOf(age as Element);
 
     expect(planTag?.textContent?.trim()).toBe('Plan');
-    expect(planTagIndex).toBeGreaterThanOrEqual(0);
-    if (subagentsIndex >= 0) expect(planTagIndex).toBeLessThan(subagentsIndex);
-    expect(planTagIndex).toBeLessThan(ageIndex);
+    expect(order[0]).toBe(planTag);
+    expect(order.at(-1)?.classList.contains('session-item-age')).toBe(true);
   });
 
   it('hides the indicator but keeps the plan tag for seen plan-ready sessions', () => {

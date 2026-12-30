@@ -55,3 +55,13 @@ subagent result linked to that child. Interrupting the parent is not a new child
 If the connection drops after admission, the outcome is uncertain. Varro reads session state without
 automatically invoking the command again. Reconnect restores native history and children through the
 existing refresh path. Check them before manually retrying; no second prompt is sent to collect results.
+
+## Cancelled and killed commands
+
+Cancelling a job or deleting its shell sends the agent a "Cancelled" message, which wakes an idle
+agent. Stopping a whole chat therefore cancels with `quiet=true` and interrupts the agent again
+afterwards. Stopping a single command does tell the agent.
+
+A command that ends with a signal or with exit code 137 or 143 was usually killed from outside.
+Varro's instructions allow the agent to run it once more and then require it to ask. This is only an
+instruction: OpenCode does not report who ended a command, so Varro cannot enforce it.

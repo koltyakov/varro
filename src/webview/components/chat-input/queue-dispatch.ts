@@ -20,7 +20,7 @@ import {
 } from '../../lib/state';
 import { client, serverEvents } from '../../lib/client';
 import { sendMessage } from '../../hooks/useOpenCode';
-import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { createOpenCodeMessageID, toAutomaticMessageID } from '../../../shared/opencode-id';
 import { resendMessageId } from '../../lib/admitted-prompt';
 import { beginPrompt, promptStopped } from '../../lib/prompt-admission';
 import { captureSessionStatusSnapshotTime, sessionStore } from '../../lib/stores/session-store';
@@ -94,7 +94,7 @@ export function createQueueDispatch(deps: QueueOptions) {
     if (!claimed) return;
     setQueuedMessageFailed(item.id, false);
     const priorAttemptId = item.messageId;
-    let messageId = priorAttemptId ?? createOpenCodeMessageID();
+    let messageId = priorAttemptId ?? toAutomaticMessageID(createOpenCodeMessageID());
     const workspaceDirectory = getQueuedMessageWorkspaceDirectory(item);
     const currentWorkspaceDirectory = state.editorContext.workspacePath;
     const isForeignWorkspace =
@@ -125,7 +125,7 @@ export function createQueueDispatch(deps: QueueOptions) {
         const resendId = resendMessageId(messageId);
         if (resendId !== messageId) {
           finish();
-          messageId = resendId;
+          messageId = toAutomaticMessageID(resendId);
           finish = beginPrompt(messageId, item.sessionId);
           replaceQueuedMessage(item.id, { ...item, messageId });
         }

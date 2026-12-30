@@ -21,6 +21,7 @@ import type { LocalSessionSummaryData } from '../local-session-summary';
 import { type SessionStepRecord } from '../session-step-files';
 import type { ProviderLimitService } from '../provider-limits/service';
 import type { PinnedSessionManager } from '../pinned-session-manager';
+import type { ContinuationPool } from '../continuation-pool';
 import type { TodoSessionManager } from '../todo-session-manager';
 import type { OpenCodeServer } from '../server';
 import type { SessionStateManager } from '../session-state-manager';
@@ -135,6 +136,16 @@ export interface RestProxyCallbacks {
   >;
   pinnedSessions: Pick<PinnedSessionManager, 'reorder' | 'setPinned'>;
   todoSessions: Pick<TodoSessionManager, 'setTodo'>;
+  continuations: Pick<
+    ContinuationPool,
+    | 'reserveRetry'
+    | 'claimRetry'
+    | 'retryAt'
+    | 'isClaimed'
+    | 'mayContinue'
+    | 'mayStart'
+    | 'stopSince'
+  >;
   hiddenSessions: Pick<
     HiddenSessionManager,
     | 'hiddenSessionIds'
@@ -176,6 +187,10 @@ export interface RestProxyCallbacks {
   internalHelperCleanupCoordinator?: InternalHelperCleanupCoordinator;
   confirmPromptAdmission(workspacePath: string): Promise<boolean>;
   onPromptRequested?(sessionId: string): void;
+  /** OpenCode accepted a prompt that a person requested at `requestedAt`. */
+  onPromptAdmitted?(sessionId: string, messageId: string | undefined, requestedAt: number): void;
+  /** Runs before the interrupt, and must not hold it up. `hold` marks a Stop by a person. */
+  onStopRequested?(sessionId: string, hold: boolean): Promise<void>;
   refreshOpenCodeConfig?(
     previousRouting: OpenCodeModelRouting | undefined,
     currentRouting: OpenCodeModelRouting | undefined,

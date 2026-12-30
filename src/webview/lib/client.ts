@@ -43,6 +43,7 @@ import type {
   OpenCodePermissionConfig,
   OpenCodeGlobalPermissionConfig,
   OpenCodeServerMemoryPermissions,
+  RetryReservation,
 } from '../../shared/protocol';
 import {
   parseBackgroundProcess,
@@ -378,11 +379,12 @@ export const client = {
         withDirectory(`/session/${encodeURIComponent(id)}`, options?.directory)
       );
     },
-    async abort(id: string, options?: { directory?: string }): Promise<boolean> {
+    /** `hold` is for a Stop by a person: queued prompts and automatic retries then wait too. */
+    async abort(id: string, options?: { directory?: string; hold?: boolean }): Promise<boolean> {
       return apiCall(
         'POST',
         withDirectory(`/session/${encodeURIComponent(id)}/abort`, options?.directory),
-        undefined,
+        options?.hold ? { hold: true } : undefined,
         { retries: 0 }
       );
     },
@@ -975,6 +977,32 @@ export const client = {
           'POST',
           withDirectory(buildVarroSessionEndpoint(sessionID, 'pin'), options?.directory),
           { pinned }
+        );
+      },
+      /** `unsent` is an earlier retry that could not be submitted. */
+      async reserveRetry(
+        sessionID: string,
+        options?: { directory?: string; unsent?: string }
+      ): Promise<RetryReservation> {
+        return apiCall(
+          'POST',
+          withDirectory(buildVarroSessionEndpoint(sessionID, 'retry'), options?.directory),
+          { unsent: options?.unsent },
+          { retries: 0 }
+        );
+      },
+      /** Whether this view may send `messageID` as the retry reserved for `failedMessageID`. */
+      async claimRetry(
+        sessionID: string,
+        failedMessageID: string,
+        messageID: string,
+        options?: { directory?: string }
+      ): Promise<boolean> {
+        return apiCall(
+          'POST',
+          withDirectory(buildVarroSessionEndpoint(sessionID, 'retry'), options?.directory),
+          { claim: messageID, failed: failedMessageID },
+          { retries: 0 }
         );
       },
       async setTodo(

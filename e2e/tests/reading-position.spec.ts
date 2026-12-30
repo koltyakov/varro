@@ -493,7 +493,12 @@ for (const distance of [4_000, 0]) {
     });
     await expect(page.locator('.interactive-list [data-msg-id]')).toHaveCount(0);
     await sampleReveal(page, block);
-    await expect(page.getByText('Unknown session: missing-chat')).toBeVisible();
+    // The notice splits the message at its colon into a title and a summary.
+    await expect(
+      page
+        .locator('.chat-transport-notice.is-error')
+        .filter({ hasText: 'Unknown session missing-chat' })
+    ).toBeVisible();
     await expect.poll(async () => (await samples(page)).length).toBe(45);
     // The end follows small composer changes; a scroll through the chat moves much further.
     for (const top of await samples(page)) {

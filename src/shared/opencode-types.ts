@@ -1028,6 +1028,8 @@ export type ServerEventPropertiesByName = {
     sessionID: string;
     messageID?: string;
     prompt?: UnknownRecord;
+    /** What OpenCode v2 queued. Only `type: 'user'` comes from a person. */
+    item?: UnknownRecord;
     delivery?: 'steer' | 'queue';
   };
   'session.next.inbox.updated': {

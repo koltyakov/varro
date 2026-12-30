@@ -115,6 +115,21 @@ export class SharedMarksStore<State extends object> {
     return this.snapshot;
   }
 
+  /**
+   * Reads other hosts' changes at once, for a decision that cannot wait for the watcher. False when
+   * the file could not be read, so `state` may be outdated.
+   */
+  sync(): boolean {
+    if (this.disposed) return false;
+    try {
+      this.adopt(this.load(), true);
+      return true;
+    } catch (error) {
+      logger.warn(`Could not read ${this.path}`, error);
+      return false;
+    }
+  }
+
   /** Picks up other windows' changes, starts watching for more, and migrates old storage. */
   refresh(): Promise<void> {
     if (this.refreshQueued || this.disposed) return this.queue;

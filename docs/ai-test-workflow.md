@@ -138,9 +138,10 @@ interactive checks still need those sessions. After rollback and deleting extra 
 | `always` | false | Runs even after a stop request, an interrupt, or an exhausted budget. Use it for cleanup. |
 | `cleanupMinutes` | 15 | Shared limit for all `always` steps, on top of the budget. |
 
-Custom probes must exit nonzero on failure. Track detached processes even on success, including
-the editor, for cleanup. Limits exclude machine sleep. On macOS the runner prevents idle sleep;
-closing the lid still suspends it.
+Custom probes must exit nonzero on failure. The supervisor tracks descendants and stops them
+after every step, even when the command has already exited. Keep any helper that needs to stay
+alive in the same step as its consumer. Limits exclude machine sleep. On macOS the runner
+prevents idle sleep; closing the lid still suspends it.
 
 1. Start the run in a background shell on its machine. Use a new `--out` directory for each attempt.
    On a worker, use a tracked Control task with a timeout above the run and cleanup limits combined:
@@ -186,11 +187,20 @@ closing the lid still suspends it.
 | --- | --- |
 | `QUIET` | Inspect log and process. If stuck, `node scripts/ai-run.mjs skip --out <directory> --step <id>` advances. `stop --out <directory>` ends the run with `always` cleanup. |
 | Timeout or `lingered` | Treat as a controller problem until evidence shows otherwise. Count logged checks before the stop and block the rest. |
-| `left a process behind` | A survivor may hold the editor. The runner skips to cleanup if the step's own process survives. Verify and stop owned leftovers before more work. |
+| `left a process behind` | The runner confirmed a live survivor and reports its PID and command. It skips to cleanup. Verify ownership before stopping it. |
+| `cleanup could not be verified` | Process inspection failed. Check the recorded step and its descendants before continuing. |
 | `RUNNER DIED` | Verify no interrupted process remains, then rerun unfinished steps with `--only`. |
 | Other long Control tasks | Check `outputProgress.silentSeconds` via `control task get` on current workers. Running state alone cannot show progress. |
 
 ### Keep the run in proportion
+
+`npm run test:e2e` allows one run per checkout, including raster and diagnostics. A second run
+prints the owner's PID, start time and stop command. Use Ctrl+C in the original terminal and
+wait for cleanup. The next run reclaims a stale `tmp/e2e.lock` after checking the PID and start
+time. `--list`, CI shards and playback are exempt. Set `VARRO_E2E_ALLOW_CONCURRENT=1` only for
+intentional parallel runs. A different `VARRO_E2E_PORT` alone does not bypass the lock.
+If a Vite process from this checkout already holds port 4174, verify the reported PID before
+stopping it. The launcher leaves existing servers alone.
 
 - State the plan before starting: machines, steps, time budget, and what is left out.
 - Run the complete preflight once per source revision. After a fix, run its focused tests. Run the

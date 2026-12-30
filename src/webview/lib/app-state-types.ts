@@ -37,6 +37,7 @@ export interface QueuedMessage {
   followupTitle?: string;
   agent?: string;
   paused?: boolean;
+  heldAt?: number;
   droppedFiles?: DroppedFile[];
   clipboardImages?: ClipboardImage[];
   nativePdfs?: NativePdfAttachment[];

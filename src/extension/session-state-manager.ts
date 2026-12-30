@@ -304,6 +304,14 @@ export class SessionStateManager {
     return sessionID;
   }
 
+  /** This session and its subagents that are at work. */
+  runningTree(sessionID: string): string[] {
+    const running = [...this.busySessions].filter(
+      (id) => id !== sessionID && this.sessionLineageFor(id).includes(sessionID)
+    );
+    return [sessionID, ...running];
+  }
+
   sessionLineageFor(sessionID: string): string[] {
     const lineage: string[] = [];
     const visited = new Set<string>();

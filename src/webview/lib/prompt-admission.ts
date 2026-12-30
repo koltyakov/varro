@@ -6,7 +6,7 @@ import { forgetStoppedSends } from './unconfirmed-send';
 // Register before the first await, including queue claims and edits. The ID
 // follows the send across lazy creation, where no session ID exists yet.
 const preparing = new Map<string, { stopped: boolean; sessionId: string | null; draft?: number }>();
-const stopping = new Map<string, Promise<void>>();
+const stopping = new Map<string, { pending: Promise<void>; hold: boolean }>();
 const [revision, changed] = createSignal(0);
 
 export function beginPrompt(messageID: string, sessionID: string | null) {
@@ -69,10 +69,11 @@ export function adoptPreparingPrompts(sessionID: string) {
 
 export function pendingStop(id: string | null) {
   revision();
-  return id ? stopping.get(id) : undefined;
+  return id ? stopping.get(id)?.pending : undefined;
 }
 
-export function stopPrompts(ids: string[], abort: () => Promise<void>) {
+/** A Stop by a person holds more than Varro's own interrupt, so it does not join one. */
+export function stopPrompts(ids: string[], abort: () => Promise<void>, hold = false) {
   forgetStoppedSends(ids);
   const draft = getNewChatDraftGeneration();
   for (const prompt of preparing.values()) {
@@ -80,15 +81,15 @@ export function stopPrompts(ids: string[], abort: () => Promise<void>) {
     if (id ? ids.includes(id) : !ids.length && prompt.draft === draft) prompt.stopped = true;
   }
   const active = ids.length ? stopping.get(ids[0]!) : undefined;
-  if (!ids.length || active) {
+  if (!ids.length || (active && (active.hold || !hold))) {
     changed((value) => value + 1);
-    return active ?? Promise.resolve();
+    return active?.pending ?? Promise.resolve();
   }
   const pending = abort().finally(() => {
-    for (const id of ids) if (stopping.get(id) === pending) stopping.delete(id);
+    for (const id of ids) if (stopping.get(id)?.pending === pending) stopping.delete(id);
     changed((value) => value + 1);
   });
-  for (const id of ids) stopping.set(id, pending);
+  for (const id of ids) stopping.set(id, { pending, hold });
   changed((value) => value + 1);
   return pending;
 }

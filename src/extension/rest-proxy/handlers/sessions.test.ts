@@ -11,6 +11,7 @@ import {
   recycleBinEntry,
 } from '../../rest-proxy.test-support';
 import { describe, expect, it, vi } from 'vitest';
+import type { RestProxyCallbacks } from '../types';
 
 describe('RestProxy sessions', () => {
   it('updates pinned sessions without starting OpenCode', async () => {
@@ -43,6 +44,142 @@ describe('RestProxy sessions', () => {
     );
     expect(callbacks.todoSessions.setTodo).toHaveBeenCalledTimes(1);
     expectApiResponse(callbacks, { id: 11, error: 'Invalid todo request' });
+  });
+
+  it('reserves and claims retries for the last message the server knows', async () => {
+    const reserveRetry = vi.fn(async () => ({
+      state: 'scheduled' as const,
+      messageId: 'msg_failed',
+      attempt: 2,
+      at: 5,
+    }));
+    const claimRetry = vi.fn(async () => true);
+    const { proxy, callbacks } = createProxy({
+      continuations: { ...createCallbacks().continuations, reserveRetry, claimRetry },
+      server: serverWith(vi.fn(async () => [{ info: { id: 'msg_failed' }, parts: [] }])),
+    });
+    const retry = (
+      id: number,
+      body: { unsent?: string; claim?: string | number; failed?: string }
+    ) => proxy.handleRequest(makePayload(id, 'POST', '/varro/session/session-1/retry', body));
+
+    await retry(20, {});
+    expect(reserveRetry).toHaveBeenCalledWith('session-1', 'msg_failed', { unsent: undefined });
+    expectApiResponse(callbacks, { id: 20, data: await reserveRetry() });
+    await retry(21, { unsent: 'msg_retry' });
+    expect(reserveRetry).toHaveBeenLastCalledWith('session-1', 'msg_failed', {
+      unsent: 'msg_retry',
+    });
+    // The view reserved a retry for a failure that is no longer the last one.
+    await retry(26, { claim: 'msg_retry', failed: 'msg_older' });
+    expect(claimRetry).not.toHaveBeenCalled();
+    expectApiResponse(callbacks, { id: 26, data: false });
+    await retry(22, { claim: 'msg_retry', failed: 'msg_failed' });
+    expect(claimRetry).toHaveBeenCalledWith('session-1', 'msg_failed', 'msg_retry');
+    expectApiResponse(callbacks, { id: 22, data: true });
+    await retry(23, { claim: 7 });
+    expectApiResponse(callbacks, { id: 23, error: 'Invalid retry request' });
+    await retry(27, { claim: 'msg_retry' });
+    expectApiResponse(callbacks, { id: 27, error: 'Invalid retry request' });
+  });
+
+  describe('an automatic retry that a Stop overtakes', () => {
+    const send = (
+      request: Parameters<typeof serverWith>[0],
+      pool: Partial<RestProxyCallbacks['continuations']>
+    ) => {
+      const proxy = createProxy({
+        continuations: { ...createCallbacks().continuations, isClaimed: () => true, ...pool },
+        onPromptAdmitted: vi.fn(),
+        server: serverWith(request),
+      });
+      return proxy.proxy
+        .handleRequest(
+          makePayload(30, 'POST', '/session/session-1/prompt_async', {
+            messageID: 'msg_retry',
+            parts: [],
+          })
+        )
+        .then(() => proxy.callbacks);
+    };
+    const paths = (request: { mock: { calls: [string, string, ...unknown[]][] } }) =>
+      request.mock.calls.map(([, path]) => path).filter((path) => /prompt_async|abort/.test(path));
+
+    it('is not sent when the Stop came first', async () => {
+      const request = vi.fn(async (_method: string, _path: string) => ({}));
+      const callbacks = await send(request, { mayContinue: () => false });
+      expect(paths(request)).toEqual([]);
+      expect(callbacks.onPromptAdmitted).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      'is interrupted by a Stop while it was sent (hold: %s)',
+      async (hold) => {
+        const request = vi.fn(
+          async (_method: string, _path: string, _body?: { hold?: true }) => ({})
+        );
+        const callbacks = await send(request, { stopSince: () => ({ at: 1, hold }) });
+        expect(paths(request)).toEqual([
+          '/session/session-1/prompt_async',
+          '/session/session-1/abort',
+        ]);
+        // Varro's own interrupt must not become a Stop of the whole chat.
+        expect(request.mock.calls.at(-1)?.[2]).toEqual(hold ? { hold: true } : undefined);
+        expect(callbacks.onPromptAdmitted).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it('a Stop by a person does not get lost in an interrupt by Varro', async () => {
+    const bodies: ({ hold?: boolean } | undefined)[] = [];
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onStopRequested = vi.fn(async () => {});
+    const { proxy } = createProxy({
+      onStopRequested,
+      server: serverWith(
+        vi.fn(async (_method: string, path: string, body?: { hold?: boolean }) => {
+          if (!path.endsWith('/abort')) return true;
+          bodies.push(body);
+          if (bodies.length === 1) await first;
+          return true;
+        })
+      ),
+    });
+    const internal = proxy.handleRequest(makePayload(31, 'POST', '/session/session-1/abort'));
+    await vi.waitFor(() => expect(bodies).toHaveLength(1));
+    const person = proxy.handleRequest(
+      makePayload(32, 'POST', '/session/session-1/abort', { hold: true })
+    );
+    await vi.waitFor(() => expect(onStopRequested).toHaveBeenLastCalledWith('session-1', true));
+    release();
+    await Promise.all([internal, person]);
+    expect(bodies).toEqual([undefined, { hold: true }]);
+  });
+
+  it('shares a Stop before it interrupts the agent', async () => {
+    const order: string[] = [];
+    const { proxy } = createProxy({
+      onStopRequested: async (sessionId, hold) => {
+        order.push(`${sessionId} ${String(hold)}`);
+      },
+      server: serverWith(
+        vi.fn(async (_method: string, path: string) => {
+          order.push(path);
+          return true;
+        })
+      ),
+    });
+    await proxy.handleRequest(makePayload(24, 'POST', '/session/session-1/abort', { hold: true }));
+    await proxy.handleRequest(makePayload(25, 'POST', '/session/session-1/abort'));
+    expect(order).toEqual([
+      'session-1 true',
+      '/session/session-1/abort',
+      'session-1 false',
+      '/session/session-1/abort',
+    ]);
   });
 
   it('reorders pinned sessions without starting OpenCode', async () => {
@@ -465,7 +602,7 @@ describe('RestProxy sessions', () => {
     expect(serverRequest).toHaveBeenCalledWith(
       'POST',
       '/session/running-session/abort',
-      undefined,
+      { hold: true },
       expect.objectContaining({ directory: '/repo' })
     );
     expect(serverRequest.mock.invocationCallOrder.at(-1)).toBeLessThan(

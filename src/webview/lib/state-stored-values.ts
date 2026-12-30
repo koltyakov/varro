@@ -340,6 +340,7 @@ function normalizeStoredQueuedMessage<T>(value: T): QueuedMessage | null {
     followupTitle: parseFollowupTitle(record.followupTitle) ?? undefined,
     agent: agent || undefined,
     paused: record.paused === true ? true : undefined,
+    heldAt: isNumber(record.heldAt) ? record.heldAt : undefined,
     droppedFiles,
     clipboardImages,
     nativePdfs: nativePdfs.length > 0 ? nativePdfs : undefined,

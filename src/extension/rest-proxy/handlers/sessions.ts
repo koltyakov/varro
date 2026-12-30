@@ -6,14 +6,22 @@ import {
   parsePinRequest,
   parseTodoRequest,
   parseReorderPinRequest,
+  parseRetryRequest,
   parsePlanOpenRequest,
   openPlanDocument,
 } from '../request-parsers';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { RetryReservation } from '../../../shared/protocol';
 import type { RouteContext, RouteHandler } from '../request-context';
+
+const MAX_CLAIM_WAIT_MS = 20_000;
 
 export function matchSessionChanges(
   { payload, method, requestGeneration, explicitWorkspaceDirectory }: RouteContext,
-  callbacks: Pick<RestProxyCallbacks, 'postApiResponse' | 'pinnedSessions' | 'todoSessions'>,
+  callbacks: Pick<
+    RestProxyCallbacks,
+    'postApiResponse' | 'pinnedSessions' | 'todoSessions' | 'continuations'
+  >,
   catalog: Pick<
     SessionCatalog,
     | 'handleRecycleBinRequest'
@@ -21,6 +29,7 @@ export function matchSessionChanges(
     | 'assertSessionInWorkspace'
     | 'getCurrentWorkspacePath'
     | 'requireAuthorizedSessionDirectory'
+    | 'failedMessageID'
   >
 ): RouteHandler | undefined {
   const recycleBinRequest = parseRecycleBinRequest(method, payload.path, payload.body);
@@ -64,6 +73,36 @@ export function matchSessionChanges(
         explicitWorkspaceDirectory ?? undefined
       );
       const data = await callbacks.todoSessions.setTodo(todoRequest.sessionID, todoRequest.todo);
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
+    };
+
+  const retryRequest = parseRetryRequest(method, payload.path, payload.body);
+  if (retryRequest)
+    return async () => {
+      const { sessionID, claim, failed: reserved, unsent } = retryRequest;
+      await catalog.assertSessionInWorkspace(
+        sessionID,
+        explicitWorkspaceDirectory ?? catalog.getCurrentWorkspacePath(),
+        explicitWorkspaceDirectory ?? undefined
+      );
+      // Views may not have loaded the chat, or not up to the failure. All hosts agree on this one.
+      const failed = await catalog.failedMessageID(
+        sessionID,
+        explicitWorkspaceDirectory ?? undefined
+      );
+      const pool = callbacks.continuations;
+      const reserve = (): Promise<RetryReservation> =>
+        failed
+          ? pool.reserveRetry(sessionID, failed, { unsent })
+          : Promise.resolve({ state: 'exhausted' });
+      const claimReserved = async (continuationID: string) => {
+        if (!failed || failed !== reserved) return false;
+        // The view may run on a device whose clock is ahead.
+        const early = (pool.retryAt(sessionID, failed) ?? 0) - Date.now();
+        if (early > 0) await delay(Math.min(early, MAX_CLAIM_WAIT_MS), undefined, { ref: false });
+        return pool.claimRetry(sessionID, failed, continuationID);
+      };
+      const data = claim ? await claimReserved(claim) : await reserve();
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
     };
 

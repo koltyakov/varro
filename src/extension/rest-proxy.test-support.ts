@@ -186,6 +186,15 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
         Promise.resolve(todo ? ['session-1'] : [])
       ),
     },
+    continuations: {
+      reserveRetry: vi.fn(async () => ({ state: 'exhausted' as const })),
+      claimRetry: vi.fn(async () => false),
+      retryAt: vi.fn(() => undefined),
+      isClaimed: vi.fn(() => false),
+      mayContinue: vi.fn(() => true),
+      mayStart: vi.fn(() => true),
+      stopSince: vi.fn(() => undefined),
+    },
     hiddenSessions: {
       hiddenSessionIds: () => new Set<string>(),
       registerPendingTitle: vi.fn(),

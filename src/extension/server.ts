@@ -404,6 +404,11 @@ export class OpenCodeServer extends EventEmitter {
     this.backgroundJudgeModel = resolver;
   }
 
+  /** Lets a Stop end when another Varro app continues the chat. */
+  setStopCheck(isStopped: (sessionID: string) => boolean): void {
+    this.transport.setStopCheck(isStopped);
+  }
+
   get apiVersion() {
     return this.transport.version;
   }

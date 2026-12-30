@@ -1,94 +1,106 @@
-import type { Persistence } from '../shared/persistence';
 import type { QuotaContinuation, QuotaContinuationUpdate } from '../shared/protocol';
-import { parseQuotaContinuation } from '../shared/quota-continuation';
+import type { ContinuationPool } from './continuation-pool';
 
-const KEY = 'varro.quotaContinuations';
 const MAX_TIMER_DELAY = 2_147_483_647;
-const STORAGE_RETRY_MS = 30_000;
+const RETRY_MS = 30_000;
+const MAX_PREPARATIONS = 3;
 
+/** The pool replaces its entries on every change, so they are compared by what they continue. */
+const keyOf = ({ sessionId, messageId }: { sessionId: string; messageId: string }) =>
+  JSON.stringify([sessionId, messageId]);
+
+/** Sends the scheduled Continues of the shared pool that belong to this host's workspaces. */
 export class QuotaContinuations {
-  private entries: QuotaContinuation[];
   private timer?: ReturnType<typeof setTimeout>;
-  private readonly checking = new Map<QuotaContinuation, AbortController>();
-  private readonly cancelled = new WeakSet<QuotaContinuation>();
-  private readonly retryAt = new WeakMap<QuotaContinuation, number>();
-  private writes = Promise.resolve();
+  private readonly checking = new Map<string, { sessionId: string; controller: AbortController }>();
+  /** Being taken out of the pool by this host, so their removal is not a cancellation. */
+  private readonly taking = new Set<string>();
+  private readonly cancelled = new Set<string>();
+  private readonly retryAt = new Map<string, number>();
+  private readonly failedPreparations = new Map<string, number>();
   private disposed = false;
 
   constructor(
-    private readonly persistence: Persistence,
+    private readonly pool: Pick<ContinuationPool, 'scheduled' | 'schedule' | 'take'>,
     private readonly deps: {
       connected(): boolean;
+      /** Whether this host may continue the chat. Another host keeps those it may not. */
+      owns(entry: QuotaContinuation): boolean;
       prepare(entry: QuotaContinuation, signal: AbortSignal): Promise<(() => Promise<void>) | null>;
       changed(entries: QuotaContinuation[]): void;
       report(message: string): void;
     }
   ) {
-    const stored = persistence.get<unknown>(KEY);
-    this.entries = Array.isArray(stored)
-      ? stored
-          .map(parseQuotaContinuation)
-          .filter((entry) => entry !== null && entry.resetAt !== null)
-      : [];
     this.wake();
   }
 
   list() {
-    return this.entries.slice();
+    return this.pool.scheduled();
   }
 
-  update(update: QuotaContinuationUpdate): Promise<void> {
-    // Cancel even if a due attempt is awaiting its final storage write.
-    if (update.resetAt === null) {
-      for (const [entry, controller] of this.checking) {
-        if (entry.sessionId === update.sessionId && entry.messageId === update.messageId)
-          controller.abort();
-      }
+  /** The pool changed here or in another host. */
+  poolChanged() {
+    const waiting = new Set(this.list().map(keyOf));
+    for (const [key, { controller }] of this.checking) {
+      if (!waiting.has(key) && !this.taking.has(key)) controller.abort();
     }
-    return this.write(async () => {
-      const current = this.entries.find((entry) => entry.sessionId === update.sessionId);
-      if (update.resetAt === null) {
-        if (current?.messageId !== update.messageId) return;
-        // Even if saving the cancellation fails, do not send it in this host.
-        this.cancelled.add(current);
-      } else {
-        if (current || this.disposed) return;
-        if (update.resetAt <= Date.now())
-          throw new Error('The quota reset time has already passed.');
-      }
-      const next = this.entries.filter((entry) => entry !== current);
-      if (update.resetAt !== null) next.push(update);
-      await this.save(next);
-      this.wake();
-    });
+    for (const entries of [this.retryAt, this.failedPreparations])
+      for (const key of entries.keys()) if (!waiting.has(key)) entries.delete(key);
+    this.deps.changed(this.list());
+    this.wake();
+  }
+
+  async update(update: QuotaContinuationUpdate): Promise<void> {
+    const key = keyOf(update);
+    if (update.resetAt === null) {
+      // Even if saving the cancellation fails, do not send it in this host.
+      this.cancelled.add(key);
+      this.checking.get(key)?.controller.abort();
+      await this.pool.take(update.sessionId, update.messageId);
+      // Another host may schedule it again.
+      this.cancelled.delete(key);
+      return;
+    }
+    if (this.disposed || this.list().some((entry) => entry.sessionId === update.sessionId)) return;
+    if (update.resetAt <= Date.now()) throw new Error('The quota reset time has already passed.');
+    this.cancelled.delete(key);
+    await this.pool.schedule(update);
+    this.wake();
   }
 
   cancelSession(sessionId: string) {
-    const entry = this.entries.find((item) => item.sessionId === sessionId);
+    const entry = this.list().find((item) => item.sessionId === sessionId);
     if (entry)
       void this.update({ ...entry, resetAt: null }).catch((error) =>
         this.deps.report(String(error))
       );
   }
 
+  /** Also ends a Continue that this host took out of the pool but has not sent yet. */
+  stopSession(sessionId: string) {
+    this.cancelSession(sessionId);
+    for (const [key, { sessionId: id, controller }] of this.checking)
+      if (id === sessionId) {
+        this.taking.delete(key);
+        controller.abort();
+      }
+  }
+
   readonly wake = () => {
     clearTimeout(this.timer);
     if (this.disposed || !this.deps.connected()) return;
-    const waiting = this.entries.filter(
-      (entry) => !this.checking.has(entry) && !this.cancelled.has(entry)
-    );
+    const entries = this.list();
+    const listed = new Set(entries.map(keyOf));
+    const waiting = entries.filter((entry) => this.isWaiting(entry, listed));
     if (!waiting.length) return;
     const dueAt = (entry: QuotaContinuation) =>
-      Math.max(entry.resetAt, this.retryAt.get(entry) ?? 0);
+      Math.max(entry.resetAt, this.retryAt.get(keyOf(entry)) ?? 0);
     const at = Math.min(...waiting.map(dueAt));
     this.timer = setTimeout(
       () => {
+        const stillListed = new Set(this.list().map(keyOf));
         for (const entry of waiting) {
-          if (
-            dueAt(entry) <= Date.now() &&
-            this.entries.includes(entry) &&
-            !this.cancelled.has(entry)
-          )
+          if (dueAt(entry) <= Date.now() && this.isWaiting(entry, stillListed))
             void this.run(entry);
         }
         this.wake();
@@ -97,57 +109,59 @@ export class QuotaContinuations {
     );
   };
 
+  private isWaiting(entry: QuotaContinuation, listed: ReadonlySet<string>) {
+    const key = keyOf(entry);
+    return (
+      listed.has(key) &&
+      !this.checking.has(key) &&
+      !this.cancelled.has(key) &&
+      this.deps.owns(entry)
+    );
+  }
+
   private async run(entry: QuotaContinuation) {
+    const key = keyOf(entry);
     const controller = new AbortController();
-    this.checking.set(entry, controller);
+    const { signal } = controller;
+    this.checking.set(key, { sessionId: entry.sessionId, controller });
     try {
       let send: (() => Promise<void>) | null = null;
       try {
-        send = await this.deps.prepare(entry, controller.signal);
+        send = await this.deps.prepare(entry, signal);
       } catch (error) {
-        if (!controller.signal.aborted && this.deps.connected()) this.deps.report(String(error));
+        if (this.disposed || signal.aborted || !this.deps.connected()) return;
+        const failures = (this.failedPreparations.get(key) ?? 0) + 1;
+        if (failures < MAX_PREPARATIONS) {
+          // Another host may be able to send it.
+          this.failedPreparations.set(key, failures);
+          this.retryAt.set(key, Date.now() + RETRY_MS);
+          return;
+        }
+        this.deps.report(String(error));
       }
       // Reconcile after reconnect if only read-only preparation ran.
-      if (this.disposed || controller.signal.aborted || !this.deps.connected()) return;
-      const claimed = await this.write(async () => {
-        if (!this.entries.includes(entry) || controller.signal.aborted) return false;
-        // Consume durably before admission. A crash or ambiguous response must never replay a send.
-        await this.save(this.entries.filter((item) => item !== entry));
-        return true;
-      });
-      if (claimed && !controller.signal.aborted && this.deps.connected() && send) {
-        this.checking.delete(entry);
-        await send();
-      }
+      if (this.disposed || signal.aborted || !this.deps.connected()) return;
+      // Consume durably before admission. A crash or ambiguous response must never replay a send,
+      // and other hosts prepared the same one.
+      this.taking.add(key);
+      const taken = await this.pool.take(entry.sessionId, entry.messageId, entry.resetAt);
+      if (taken && !signal.aborted && this.deps.connected() && send) await send();
     } catch (error) {
+      if (signal.aborted) return;
       this.deps.report(String(error));
       // Only an unconsumed entry can be retried. Never replay an ambiguous send.
-      if (this.entries.includes(entry)) this.retryAt.set(entry, Date.now() + STORAGE_RETRY_MS);
+      if (this.list().some((item) => keyOf(item) === key))
+        this.retryAt.set(key, Date.now() + RETRY_MS);
     } finally {
-      this.checking.delete(entry);
+      this.taking.delete(key);
+      this.checking.delete(key);
       this.wake();
     }
-  }
-
-  private async save(next: QuotaContinuation[]) {
-    await this.persistence.set(KEY, next);
-    this.entries = next;
-    this.deps.changed(this.list());
-  }
-
-  private write<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.writes.then(operation);
-    this.writes = result.then(
-      () => {},
-      () => {}
-    );
-    return result;
   }
 
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
-    for (const controller of this.checking.values()) controller.abort();
-    return this.writes;
+    for (const { controller } of this.checking.values()) controller.abort();
   }
 }

@@ -367,7 +367,7 @@ describe('connection-bootstrap helpers', () => {
     };
 
     expect(buildInterruptedSessionMessageID('session-1', source)).toBe(
-      'msg_000000001001AbCdEf01234567'
+      'msg_000000001001AbCdEf01VrAuto'
     );
     expect(buildInterruptedSessionMessageID('session-1', source)).toBe(
       buildInterruptedSessionMessageID('session-1', source)

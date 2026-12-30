@@ -4,7 +4,7 @@ import {
   CURRENT_OPENCODE_ENDPOINTS,
   STOPPED_BEFORE_ADMISSION,
 } from '../../../shared/opencode-endpoints';
-import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { createOpenCodeMessageID, toAutomaticMessageID } from '../../../shared/opencode-id';
 import { isExhaustedQuotaMessage } from '../../../shared/quota-continuation';
 import {
   readSessionAgentMetadata,
@@ -122,7 +122,7 @@ export class PromptRequests {
       return null;
     const body = this.withSessionSystemPrompt(
       {
-        messageID: createOpenCodeMessageID(),
+        messageID: toAutomaticMessageID(createOpenCodeMessageID()),
         agent,
         model: { providerID: model.providerID, modelID: model.modelID },
         variant: model.variant,
@@ -138,6 +138,9 @@ export class PromptRequests {
       signal.throwIfAborted();
       this.catalog.requireAuthorizedSessionDirectory(sessionId, directory);
       if (this.catalog.isHiddenSession(sessionId)) return;
+      const { continuations } = this.callbacks;
+      // Scheduling it cleared earlier Stops, so any that is there now came later.
+      if (!continuations.mayStart(sessionId)) return;
       const attempt = this.callbacks.sessionState.markSessionBusy(sessionId);
       try {
         await this.scope.request(
@@ -146,6 +149,17 @@ export class PromptRequests {
           body,
           options
         );
+        // Another app may have interrupted the chat just before the prompt got there.
+        const stop = continuations.stopSince(sessionId, 0);
+        if (stop)
+          await this.scope.request(
+            'POST',
+            `${path}/abort`,
+            stop.hold ? { hold: true } : undefined,
+            {
+              directory,
+            }
+          );
       } catch (error) {
         if (attempt) await this.reconcileFailedPrompt(attempt, error, directory);
         throw error;
@@ -310,7 +324,7 @@ export class PromptRequests {
       'When referencing existing local files or folders, use complete paths relative to the session working directory shown above. Do not use a basename unless the file is directly in that directory, and do not use paths relative to a deeper subdirectory. For locations outside that directory, use absolute paths. File citations are linked only when the exact path exists. Include line ranges when relevant. To cite a function, class, or module, use a Markdown link with the symbol as its label and the verified file path and line as its target, such as [`loss_weights()`](src/loss.py:12). Bare symbols and grouped labels such as `transporter / franka / clip` do not identify a file. Do not invent targets for symbols you have not located. Label hypothetical paths and placeholders as examples and keep them in fenced code blocks, not file links.';
     const processPrompt =
       this.callbacks.server.apiVersion === 2
-        ? 'A background shell result with state="cancelled" and the message "Cancelled" means the process was stopped intentionally. Older servers may report a manual stop as Shell.NotFoundError. In either case, do not investigate, restart, or replace the process unless the user asks. Continue unrelated work.'
+        ? 'A background shell result with state="cancelled" and the message "Cancelled" means the process was stopped intentionally. Older servers may report a manual stop as Shell.NotFoundError. In either case, do not investigate, restart, or replace the process unless the user asks. Continue unrelated work. A command that ended with a signal, or with exit code 137 or 143, was killed from outside unless you stopped it yourself. Someone or the system may have stopped it on purpose, for example because the machine was overloaded. It is not a test or build failure. You may run it once more, with less load if possible. If it is killed again, do not run it or a variant of it in any form, including through a subagent. Stop, report what was killed, and ask the user how to proceed.'
         : '';
     const setupPrompt = this.catalog.sessionSetupPrompt(sessionID, workingDirectory);
     const context = [

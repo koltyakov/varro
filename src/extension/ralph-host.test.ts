@@ -762,6 +762,42 @@ describe('RalphHost', () => {
     expect(server.request).not.toHaveBeenCalled();
   });
 
+  it('does not start a run after its chat was stopped during server startup', async () => {
+    useLateWorkClock();
+    const serverStart = deferred<void>();
+    const { host, server } = createHost({ ensureServerStarted: () => serverStart.promise });
+    const config = createConfig();
+    host.handleMessage({ type: 'ralph/start', payload: { config } });
+    host.stopRunsOf(new Set([config.managerSessionId]));
+    serverStart.resolve();
+    await passLateWorkWindow();
+    expect(host.getStatePayload().runs[config.managerSessionId]).toBeUndefined();
+    expect(server.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its chat', 'manager', 'stopped'],
+    ['its current iteration', 'child', 'stopped'],
+    ['another chat', 'other', 'running'],
+  ] as const)('after a Stop of %s, the run of the %s is %s', async (_name, target, status) => {
+    const { host, server } = createHost();
+    const config = createConfig();
+    server.request.mockImplementation(async (method: string, path: string) => {
+      const pathname = requestPath(path);
+      if (method === 'POST' && pathname === '/session') return { id: 'child-1' };
+      if (pathname.endsWith('/abort')) return {};
+      // The iteration stays at work.
+      return new Promise(() => undefined);
+    });
+    host.handleMessage({ type: 'ralph/start', payload: { config } });
+    const run = () => host.getStatePayload().runs[config.managerSessionId];
+    await settle(() => expect(run()?.iterations.at(-1)?.childSessionId).toBe('child-1'));
+    const ids = { manager: config.managerSessionId, child: 'child-1', other: 'ses_other' };
+    host.stopRunsOf(new Set([ids[target]]));
+    expect(run()?.status).toBe(status);
+    await host.dispose();
+  });
+
   it('aborts a child that is created after the run was cancelled', async () => {
     useLateWorkClock();
     const { host, server } = createHost();

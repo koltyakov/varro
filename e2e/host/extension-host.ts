@@ -45,6 +45,10 @@ class AttachedServer extends EventEmitter {
     this.transport.stopEventStream();
   }
 
+  setStopCheck(isStopped: (sessionID: string) => boolean) {
+    this.transport.setStopCheck(isStopped);
+  }
+
   readServerInfo() {
     return Promise.resolve({ managedProcess: false });
   }

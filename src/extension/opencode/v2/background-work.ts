@@ -10,7 +10,10 @@ export type BackgroundWorkSummary = {
   childSessionID?: string;
 };
 
-type PendingBackgroundWork = BackgroundWorkSummary & { directory?: string; startedAt?: number };
+type PendingBackgroundWork = BackgroundWorkSummary & {
+  directory?: string;
+  startedAt?: number;
+};
 
 /** Background tools settle before their jobs and automatic follow-up turns do. */
 export class OpenCodeV2BackgroundWork {
@@ -153,6 +156,10 @@ export class OpenCodeV2BackgroundWork {
     );
   }
 
+  commandOf(id: string): string | undefined {
+    return this.shells.get(id)?.command;
+  }
+
   setService(id: string, service: boolean): void {
     const shell = this.shells.get(id);
     if (!shell) return;
@@ -197,7 +204,13 @@ export class OpenCodeV2BackgroundWork {
 
   private leadWork(sessionID: string): BackgroundWorkSummary | undefined {
     const work = this.pending(sessionID).find((candidate) => candidate.command);
-    return work && { command: work.command, kind: work.kind, childSessionID: work.childSessionID };
+    return (
+      work && {
+        command: work.command,
+        kind: work.kind,
+        childSessionID: work.childSessionID,
+      }
+    );
   }
 
   snapshotVersion(): number {
@@ -321,16 +334,7 @@ export class OpenCodeV2BackgroundWork {
         const work: PendingBackgroundWork = {
           directory: native.directory,
           startedAt: job.time.started,
-          command: summarizeCommand(
-            job.kind === 'shell'
-              ? job.command
-              : (job.title ??
-                  (job.kind === 'subagent'
-                    ? job.description
-                    : job.kind === 'image' || job.kind === 'video'
-                      ? job.path
-                      : 'Code Mode script'))
-          ),
+          command: describeJob(job),
         };
         if (job.kind === 'subagent') {
           work.kind = 'subagent';
@@ -361,6 +365,13 @@ export class OpenCodeV2BackgroundWork {
     this.snapshots.clear();
     this.revision = 0;
   }
+}
+
+export function describeJob(job: JobInfo): string {
+  if (job.kind === 'shell') return summarizeCommand(job.command);
+  if (job.title) return summarizeCommand(job.title);
+  if (job.kind === 'subagent') return summarizeCommand(job.description);
+  return summarizeCommand(job.kind === 'codemode' ? 'Code Mode script' : job.path);
 }
 
 function summarizeCommand(command: string): string {

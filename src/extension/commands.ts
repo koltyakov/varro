@@ -321,6 +321,13 @@ export function registerCommands(
       await revealSidebar();
     }),
 
+    // Not contributed to VS Code. Varro Remote stops chats with it that have no open view.
+    vscode.commands.registerCommand('varro.session.stop', async (args: unknown) => {
+      const { sessionId, directory } = asRecord(args) ?? {};
+      if (!isSafePersistedSessionId(sessionId)) throw new Error('Invalid session');
+      await sidebar.stopSession(sessionId, typeof directory === 'string' ? directory : undefined);
+    }),
+
     vscode.commands.registerCommand('varro.chat.previousSession', async () => {
       sidebar.switchSession('previous');
       await revealSidebar();

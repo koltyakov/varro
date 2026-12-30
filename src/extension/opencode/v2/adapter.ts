@@ -87,7 +87,7 @@ import { PromptAdmissions } from '../../prompt-admissions';
 import { OpenCodeResponseTooLargeError } from '../../opencode-response-error';
 import { OpenCodeV2SessionState } from './session-state';
 import { getOpenCodeApiCapabilities } from '../../opencode-api-capabilities';
-import { OpenCodeV2BackgroundWork } from './background-work';
+import { describeJob, OpenCodeV2BackgroundWork } from './background-work';
 import {
   BACKGROUND_OUTPUT_CHUNK_BYTES,
   parseBackgroundProcessOutput,
@@ -103,6 +103,7 @@ import type {
 import type { ProcessTreeSample } from '../../background-process-tree';
 import { OpenCodeV2GenerationTiming } from './generation-timing';
 import { logger } from '../../logger';
+import { isAutomaticMessageID } from '../../../shared/opencode-id';
 import {
   projectV2Agent,
   projectV2Form,
@@ -119,6 +120,24 @@ import {
   normalizeV2Error,
   type V2MessageContext,
 } from './projection';
+
+const STOP_PASSES = 3;
+/** A cancelled job can stay listed for a moment. */
+const STOP_SETTLE_MS = 250;
+/** How long a finished subagent or command may still wake an agent that was stopped. */
+const STOP_GUARD_MS = 30_000;
+const STOP_GUARD_INTERRUPTS = 5;
+/** Another app that resumes the chat on purpose reports it right after the server accepted it. */
+const STOP_GUARD_DELAY_MS = 300;
+
+type StopGuard = {
+  startedAt: number;
+  until: number;
+  interrupts: number;
+  continued: boolean;
+  /** A request in progress that ends this Stop if it succeeds. */
+  continuing?: Promise<unknown>;
+};
 
 type WireRequest = (
   method: string,
@@ -362,6 +381,16 @@ function v2PermissionReplyMessage(reply: unknown, message: unknown): string | un
   return `The user rejected permission to use this specific tool call with the following feedback: ${message.trim()}`;
 }
 
+type RawRequest = (verb: string, path: string, payload?: unknown) => Promise<unknown>;
+
+/** `id` is the shell's if there is one, because a shell can outlive its job. */
+type StoppableWork = {
+  id: string;
+  name: string;
+  jobID?: string;
+  shellID?: string;
+};
+
 type ClassifyBackgroundProcess = (
   shell: ShellInfo,
   directory: string | undefined,
@@ -478,6 +507,9 @@ export class OpenCodeV2Adapter {
   private readonly failures = new Map<string, V2MessageContext>();
   private readonly submissions = new Map<string, Promise<unknown>>();
   private readonly admissions = new PromptAdmissions();
+  /** Whether the last Stop of a chat still applies, also according to other Varro apps. */
+  isStopped: (sessionID: string) => boolean = () => true;
+  private readonly stopGuards = new Map<string, StopGuard>();
   private readonly deliveries = new Map<string, () => void>();
   private readonly foregroundChildProgress = new Map<string, string>();
   private readonly stepFiles = new OpenCodeV2StepFiles();
@@ -556,6 +588,7 @@ export class OpenCodeV2Adapter {
       )
         this.foregroundChildProgress.delete(key);
     }
+    if (isString(data.sessionID)) this.guardStop(type, data.sessionID, data, created);
     if (isString(data.sessionID)) {
       const context = { ...this.contexts.get(data.sessionID) };
       const directory = asRecord(data.location)?.directory;
@@ -641,6 +674,7 @@ export class OpenCodeV2Adapter {
     this.contexts.clear();
     this.inputTypes.clear();
     this.failures.clear();
+    this.stopGuards.clear();
     this.oauth.clear();
     this.foregroundChildProgress.clear();
     this.stepFiles.reset();
@@ -1352,8 +1386,8 @@ export class OpenCodeV2Adapter {
           throw new Error('404 Background process not found');
         if (method === 'DELETE') {
           // Deleting a shell out from under its job reports a failure to the agent.
-          const cancelled = await this.cancelBackgroundJobs(sessionID, raw, shellID);
-          if (!cancelled.has(shellID)) await raw('DELETE', shellEndpoint);
+          const cancelled = await this.cancelShellJob(sessionID, shellID, raw);
+          if (!cancelled) await raw('DELETE', shellEndpoint);
           this.forgetBackgroundProcess(shellID);
           this.backgroundWork.observe('shell.deleted', { id: shellID }, directory);
           this.notifyBackgroundChange(sessionID, directory);
@@ -1834,18 +1868,20 @@ export class OpenCodeV2Adapter {
         const started = this.admissions.capture();
         const admit = (post: () => Promise<unknown>) => {
           const native = () =>
-            this.admissions.admit(sessionID, started, async () => {
-              // Delivery proves the runner consumed this exact prompt, even if the
-              // admission HTTP response stalls. A generic busy event cannot do that.
-              if (!isString(input.messageID)) return post();
-              const key = `${sessionID}:${input.messageID}`;
-              const delivered = new Promise<void>((resolve) => this.deliveries.set(key, resolve));
-              try {
-                return await Promise.race([post(), delivered]);
-              } finally {
-                this.deliveries.delete(key);
-              }
-            });
+            this.admissions.admit(sessionID, started, () =>
+              this.continueWith(sessionID, async () => {
+                // Delivery proves the runner consumed this exact prompt, even if the
+                // admission HTTP response stalls. A generic busy event cannot do that.
+                if (!isString(input.messageID)) return post();
+                const key = `${sessionID}:${input.messageID}`;
+                const delivered = new Promise<void>((resolve) => this.deliveries.set(key, resolve));
+                try {
+                  return await Promise.race([post(), delivered]);
+                } finally {
+                  this.deliveries.delete(key);
+                }
+              })
+            );
           return options.admitPrompt ? options.admitPrompt(native) : native();
         };
         return this.submit(sessionID, async () => {
@@ -2023,21 +2059,18 @@ export class OpenCodeV2Adapter {
         });
       }
       if (action === 'abort') {
+        // Varro also interrupts a turn itself, for example to switch the model. That must not end
+        // the commands of the chat, unless they are all that is left to stop.
+        const hold = input.hold === true;
         return this.admissions.reserveStop(sessionID, options.signal).run(async () => {
-          if (this.backgroundWork.isWaiting(sessionID)) {
-            const handledShells = await this.cancelBackgroundJobs(sessionID, raw);
-            await Promise.all(
-              this.backgroundWork
-                .shellIDs(sessionID)
-                .filter((id) => !handledShells.has(id))
-                .map((id) => raw('DELETE', query(`/api/shell/${encodeURIComponent(id)}`, true)))
-            );
-            this.backgroundWork.clearSession(sessionID);
-          }
-          await raw('POST', `${endpoint}/interrupt?resume=false`, {});
+          if (hold || this.backgroundWork.isWaiting(sessionID))
+            await this.stopSession(sessionID, directory, raw);
+          else await raw('POST', `${endpoint}/interrupt?resume=false`, {});
           return true;
-        });
+        }, hold);
       }
+      if (method === 'POST' && ['summarize', 'unrevert'].includes(action))
+        this.continueAfterStop(sessionID);
       if (action === 'resume-steering' && method === 'POST') {
         const inbox = await data<SessionInboxInfo[]>('GET', `${endpoint}/inbox`);
         if (!Array.isArray(inbox)) throw new Error('Invalid OpenCode v2 session inbox');
@@ -2053,7 +2086,9 @@ export class OpenCodeV2Adapter {
             'Cannot resume steering separately while OpenCode has queued prompts. Review and clear the queue in OpenCode, then retry.'
           );
         }
-        await raw('POST', `${endpoint}/interrupt?resume=true`, {});
+        await this.continueWith(sessionID, () =>
+          raw('POST', `${endpoint}/interrupt?resume=true`, {})
+        );
         return true;
       }
       if (action === 'summarize') {
@@ -2377,67 +2412,280 @@ export class OpenCodeV2Adapter {
     return grouped;
   }
 
-  /** Stop one selected process, or all non-service jobs in a waiting session's tree. */
-  private async cancelBackgroundJobs(
-    sessionID: string,
-    raw: (verb: string, path: string, payload?: unknown) => Promise<unknown>,
-    shellID?: string
-  ): Promise<ReadonlySet<string>> {
-    // Native cancellation first shipped in 2.4.0. Older servers keep shell-only Stop.
+  /** Undefined when the server cannot cancel jobs, which leaves deleting their shells. */
+  private async listRunningJobs(
+    raw: RawRequest,
+    filter: Readonly<Record<string, string>>
+  ): Promise<JobInfo[] | undefined> {
+    // Native cancellation first shipped in 2.4.0.
     if (
       !this.serverVersion ||
       compareVersions(this.serverVersion, '2.4.0') < 0 ||
       this.backgroundJobsAvailable === false
     )
-      return new Set();
-    const target = new URL('/api/experimental/job', 'http://localhost');
-    target.searchParams.set('sessionID', sessionID);
-    if (shellID === undefined) target.searchParams.set('descendants', 'true');
-    else target.searchParams.set('kind', 'shell');
-    target.searchParams.set('status', 'running');
-    let jobs: JobInfo[];
+      return undefined;
+    const query = new URLSearchParams({ ...filter, status: 'running' });
     try {
-      const response = asRecord(await raw('GET', target.pathname + target.search));
-      jobs = parseBackgroundJobs(response?.data).filter((job) => job.status === 'running');
+      const response = asRecord(await raw('GET', `/api/experimental/job?${query}`));
+      return parseBackgroundJobs(response?.data).filter((job) => job.status === 'running');
     } catch (error: unknown) {
       // A deleted session or unavailable route leaves the shell-only fallback.
-      if (isNotFoundError(error)) return new Set();
+      if (isNotFoundError(error)) return undefined;
       throw error;
     }
-    const handled = new Set<string>();
-    if (shellID !== undefined) {
-      // An explicit process stop includes services but never other jobs or descendants.
-      jobs = jobs.filter(
-        (job) => job.kind === 'shell' && job.sessionID === sessionID && job.shellID === shellID
-      );
-    } else {
-      const services = await this.readBackgroundServiceChoices(
-        [],
-        jobs.filter((job) => job.kind === 'shell').map((job) => job.sessionID)
-      );
-      jobs = jobs.filter((job) => {
-        if (
-          job.kind !== 'shell' ||
-          !isShellService(services.get(job.sessionID), job.shellID, job.persistent)
-        )
-          return true;
-        // Keep the shell-only fallback from deleting a service learned about during Stop.
-        handled.add(job.shellID);
-        return false;
-      });
+  }
+
+  /** An explicit process stop includes services but never other jobs or descendants. */
+  private async cancelShellJob(
+    sessionID: string,
+    shellID: string,
+    raw: RawRequest
+  ): Promise<boolean> {
+    const jobs = await this.listRunningJobs(raw, { sessionID, kind: 'shell' });
+    const job = jobs?.find(
+      (item) => item.kind === 'shell' && item.sessionID === sessionID && item.shellID === shellID
+    );
+    if (!job) return false;
+    try {
+      await raw('POST', `/api/experimental/job/${encodeURIComponent(job.id)}/cancel`, {});
+      return true;
+    } catch (error) {
+      if (isNotFoundError(error)) return false;
+      throw error;
     }
-    const results = await Promise.allSettled(
-      jobs.map(async (job) => {
-        await raw('POST', `/api/experimental/job/${encodeURIComponent(job.id)}/cancel`, {});
-        if (job.kind === 'shell') handled.add(job.shellID);
-      })
+  }
+
+  /**
+   * Stops the agent, then everything it left running in its tree except services.
+   *
+   * The interrupt comes first, so that no slow or failing cancellation leaves the agent free to
+   * start more. It is repeated after each cancellation, because work that ends in between wakes
+   * the agent with its result.
+   */
+  private async stopSession(
+    sessionID: string,
+    directory: string | undefined,
+    raw: RawRequest
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const guard: StopGuard = { startedAt, until: Infinity, interrupts: 0, continued: false };
+    for (const [id, { until }] of this.stopGuards)
+      if (until < startedAt) this.stopGuards.delete(id);
+    this.stopGuards.set(sessionID, guard);
+    try {
+      await this.stopTree(sessionID, directory, raw, guard);
+    } finally {
+      guard.until = Date.now() + STOP_GUARD_MS;
+    }
+  }
+
+  /** Something other than leftover work continues the chat, so its Stop is over. */
+  private continueAfterStop(sessionID: string): void {
+    const guard = this.stopGuards.get(sessionID);
+    if (guard) guard.continued = true;
+    this.stopGuards.delete(sessionID);
+  }
+
+  /** The guard waits for `send`, and stays if it fails. A Stop meanwhile has a guard of its own. */
+  private continueWith<T>(sessionID: string, send: () => Promise<T>): Promise<T> {
+    const guard = this.stopGuards.get(sessionID);
+    if (!guard) return send();
+    const sent = send().then((response) => {
+      if (this.stopGuards.get(sessionID) === guard) this.continueAfterStop(sessionID);
+      return response;
+    });
+    guard.continuing = sent;
+    return sent;
+  }
+
+  /**
+   * OpenCode acknowledges an interrupt before its cleanup ends. A subagent or command that finishes
+   * during that cleanup still reports to the agent, which wakes it up again.
+   */
+  private guardStop(type: string, sessionID: string, data: UnknownRecord, created: unknown): void {
+    const guard = this.stopGuards.get(sessionID);
+    if (!guard) return;
+    if (Date.now() > guard.until) {
+      this.stopGuards.delete(sessionID);
+      return;
+    }
+    if (isNumber(created) && created < guard.startedAt) return;
+    if (type === 'session.inbox.enqueued') {
+      const item = asRecord(data.item);
+      const goal = asRecord(asRecord(item?.payload)?.metadata)?.source === 'goal';
+      const automatic = isString(data.inboxID) && isAutomaticMessageID(data.inboxID);
+      if (!automatic && (item?.type !== 'synthetic' || goal)) this.continueAfterStop(sessionID);
+    } else if (type === 'session.execution.started' && guard.interrupts++ < STOP_GUARD_INTERRUPTS) {
+      const interrupt = async () => {
+        await guard.continuing?.catch(() => {});
+        if (this.stopGuards.get(sessionID) !== guard || !this.isStopped(sessionID)) return;
+        await this.wire(
+          'POST',
+          `/api/session/${encodeURIComponent(sessionID)}/interrupt?resume=false`,
+          {},
+          { unscoped: true }
+        );
+      };
+      setTimeout(() => {
+        void interrupt().catch((error) =>
+          logger.warn('Could not stop a chat that continued by itself', error)
+        );
+      }, STOP_GUARD_DELAY_MS).unref();
+    }
+  }
+
+  private async stopTree(
+    sessionID: string,
+    directory: string | undefined,
+    raw: RawRequest,
+    guard: StopGuard
+  ): Promise<void> {
+    // The Stop may not have reached the shared file, so only its removal means something.
+    const shared = this.isStopped(sessionID);
+    const continued = async () => {
+      await guard.continuing?.catch(() => {});
+      if (shared && !this.isStopped(sessionID)) {
+        guard.continued = true;
+        if (this.stopGuards.get(sessionID) === guard) this.stopGuards.delete(sessionID);
+      }
+      return guard.continued;
+    };
+    let interruptError: unknown;
+    const interrupt = async () => {
+      try {
+        await raw(
+          'POST',
+          `/api/session/${encodeURIComponent(sessionID)}/interrupt?resume=false`,
+          {}
+        );
+        interruptError = undefined;
+      } catch (error) {
+        interruptError = error ?? new Error('OpenCode did not confirm the interrupt');
+      }
+    };
+    await interrupt();
+    const attempted = new Set<string>();
+    let surviving: string[] = [];
+    let failure: unknown;
+    try {
+      // The interrupted step may start one more command while the first ones are cancelled.
+      for (let pass = 0, waited = false; ; pass++) {
+        const { running, native } = await this.listStoppableWork(sessionID, raw);
+        // Whatever runs now can belong to a newer prompt from another app.
+        if (await continued()) return;
+        const pending = running.filter((work) => !attempted.has(work.id));
+        // A tracked shell without a job only waits for the event that reports its end.
+        const left = running.filter((work) => work.jobID !== undefined || pending.includes(work));
+        if (left.length === 0) break;
+        if (pass >= STOP_PASSES || (pending.length === 0 && waited)) {
+          surviving = left.map((work) => work.name);
+          break;
+        }
+        if (pending.length === 0) {
+          waited = true;
+          await delay(STOP_SETTLE_MS);
+          continue;
+        }
+        const results = await Promise.allSettled(
+          pending.map((work) => this.stopWork(work, directory, raw))
+        );
+        if (await continued()) return;
+        await interrupt();
+        for (const [index, result] of results.entries()) {
+          const work = pending[index]!;
+          attempted.add(work.id);
+          if (result.status === 'rejected') {
+            surviving.push(work.name);
+            failure ??= result.reason;
+          }
+        }
+        if (failure !== undefined || !native) break;
+      }
+    } catch (error) {
+      failure ??= error;
+    }
+    if (interruptError !== undefined) throw interruptError;
+    const reason = failure instanceof Error ? failure.message : failure && String(failure);
+    if (surviving.length > 0) {
+      throw new Error(
+        `The agent was stopped, but this is still running: ${surviving.join(', ')}${reason ? ` (${reason})` : ''}`
+      );
+    }
+    if (failure !== undefined)
+      throw new Error(`The agent was stopped, but its commands could not be checked: ${reason}`);
+    this.backgroundWork.clearSession(sessionID);
+  }
+
+  /** Commands of this session, and with native jobs all work in its tree, except services. */
+  private async listStoppableWork(
+    sessionID: string,
+    raw: RawRequest
+  ): Promise<{ running: StoppableWork[]; native: boolean }> {
+    const jobs = await this.listRunningJobs(raw, {
+      sessionID,
+      descendants: 'true',
+    });
+    const shellIDs = this.backgroundWork.shellIDs(sessionID);
+    const choices = await this.readBackgroundServiceChoices(
+      [],
+      [
+        ...(shellIDs.length > 0 ? [sessionID] : []),
+        ...(jobs ?? []).filter((job) => job.kind === 'shell').map((job) => job.sessionID),
+      ]
     );
-    const failure = results.find(
-      (result): result is PromiseRejectedResult =>
-        result.status === 'rejected' && !isNotFoundError(result.reason)
-    );
-    if (failure) throw failure.reason;
-    return handled;
+    const listed = new Set<string>();
+    const running: StoppableWork[] = [];
+    for (const job of jobs ?? []) {
+      if (job.kind === 'shell') {
+        listed.add(job.shellID);
+        if (isShellService(choices.get(job.sessionID), job.shellID, job.persistent)) continue;
+        running.push({
+          id: job.shellID,
+          name: describeJob(job),
+          jobID: job.id,
+          shellID: job.shellID,
+        });
+      } else running.push({ id: job.id, name: describeJob(job), jobID: job.id });
+    }
+    for (const id of shellIDs) {
+      if (!listed.has(id) && !isShellService(choices.get(sessionID), id))
+        running.push({
+          id,
+          name: this.backgroundWork.commandOf(id) ?? id,
+          shellID: id,
+        });
+    }
+    return { running, native: jobs !== undefined };
+  }
+
+  private async stopWork(
+    { jobID, shellID }: StoppableWork,
+    directory: string | undefined,
+    raw: RawRequest
+  ): Promise<void> {
+    if (jobID !== undefined) {
+      try {
+        // Without `quiet`, OpenCode reports the cancellation to the agent, which wakes it up.
+        await raw(
+          'POST',
+          `/api/experimental/job/${encodeURIComponent(jobID)}/cancel?quiet=true`,
+          {}
+        );
+        return;
+      } catch (error) {
+        if (!isNotFoundError(error)) throw error;
+      }
+    }
+    if (shellID === undefined) return;
+    const location = directory
+      ? `?${new URLSearchParams({ 'location[directory]': directory })}`
+      : '';
+    try {
+      await raw('DELETE', `/api/shell/${encodeURIComponent(shellID)}${location}`);
+    } catch (error) {
+      // It ended together with the agent's turn.
+      if (!isNotFoundError(error)) throw error;
+    }
   }
 
   private scheduleBackgroundJudgment(

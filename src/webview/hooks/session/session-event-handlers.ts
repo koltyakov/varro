@@ -7,8 +7,12 @@ import {
   isProviderAuthFailure,
   isTransientProviderConnectionError,
 } from '../../../shared/error-classification';
-import type { ServerEvent } from '../../../shared/protocol';
-import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import type { RetryReservation, ServerEvent } from '../../../shared/protocol';
+import {
+  createOpenCodeMessageID,
+  isAutomaticMessageID,
+  toAutomaticMessageID,
+} from '../../../shared/opencode-id';
 import { serverEvents } from '../../lib/client';
 import {
   hasUnsettledToolPart,
@@ -105,7 +109,8 @@ const MAX_TOOL_EXECUTION_TIMES = 1_024;
 const DIRTY_GAP_RETRY_MIN_MS = 100;
 const DIRTY_GAP_RETRY_MAX_MS = 30_000;
 const TRANSIENT_CONNECTION_RETRY_DELAY_MS = 5_000;
-const MAX_PROVIDER_RETRIES = 3;
+/** Without a timer while the host is asked for an attempt. */
+type PendingProviderRetry = { timer?: ReturnType<typeof setTimeout> };
 
 type SequenceStatus = 'unknown' | 'ok' | 'gap';
 
@@ -198,6 +203,11 @@ type EventHandlerDependencies = {
     sessionId: string,
     options?: { messageID: string }
   ): Promise<void | boolean | object>;
+  /** The retry budget that all views and Varro apps share. Without it nothing is retried. */
+  providerRetries?: {
+    reserve(sessionId: string, unsent?: string): Promise<RetryReservation>;
+    claim(sessionId: string, failedMessageID: string, messageID: string): Promise<boolean>;
+  };
   logError(context: string, cause: unknown): void;
   isPermissionAutomationOwner?(): boolean;
 };
@@ -247,6 +257,7 @@ type EventHandlerOperationDependencies = {
   isMessageRemovalDeferred?: EventHandlerDependencies['isMessageRemovalDeferred'];
   abortRemoteSession: EventHandlerDependencies['abortRemoteSession'];
   continueInterruptedSession: NonNullable<EventHandlerDependencies['continueInterruptedSession']>;
+  providerRetries: NonNullable<EventHandlerDependencies['providerRetries']>;
   logError: EventHandlerDependencies['logError'];
   isPermissionAutomationOwner?(): boolean;
 };
@@ -327,6 +338,7 @@ export class SessionEventHandlerOperations {
       setDiffs: sessionStore.setDiffs,
       abortRemoteSession: this.deps.abortRemoteSession,
       continueInterruptedSession: this.deps.continueInterruptedSession,
+      providerRetries: this.deps.providerRetries,
       isPermissionAutomationOwner: this.deps.isPermissionAutomationOwner,
       logError: this.deps.logError,
     });
@@ -339,10 +351,11 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const pendingTranscriptMessageSyncs = new Set<string>();
   const pendingMissingPartDeltas = new Map<string, MissingPartRecovery>();
   const toolExecutionTimes = new Map<string, ToolExecutionTime>();
-  const transientConnectionRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const providerRetryAttempts = new Map<string, number>();
+  const pendingProviderRetries = new Map<string, PendingProviderRetry>();
   const providerRetryMessageIDs = new Map<string, string>();
   const cancelledProviderRetries = new Set<string>();
+  /** Chats with a new prompt on OpenCode v2 that has not started. The stopped turn can end later. */
+  const admittedPrompts = new Set<string>();
   // Per-session debounce timers for the optimistic streamed-completion settle.
   const streamedCompletionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const settledIdleSessions = new Set<string>();
@@ -368,13 +381,12 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const removeDeletedSession = (sessionId: string) => {
     archiveRefreshes.delete(sessionId);
     settledIdleSessions.delete(sessionId);
-    const retryTimer = transientConnectionRetryTimers.get(sessionId);
-    if (retryTimer !== undefined) clearTimeout(retryTimer);
-    transientConnectionRetryTimers.delete(sessionId);
+    clearTimeout(pendingProviderRetries.get(sessionId)?.timer);
+    pendingProviderRetries.delete(sessionId);
     sessionStore.retainProviderRetryStatus(sessionId, null);
-    providerRetryAttempts.delete(sessionId);
     providerRetryMessageIDs.delete(sessionId);
     cancelledProviderRetries.delete(sessionId);
+    admittedPrompts.delete(sessionId);
     const dirtyGap = dirtyGaps.get(sessionId);
     if (dirtyGap?.retryTimer !== undefined) clearTimeout(dirtyGap.retryTimer);
     dirtyGaps.delete(sessionId);
@@ -876,88 +888,124 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     }
   };
   const cancelTransientConnectionRetry = (sessionId: string) => {
-    const timer = transientConnectionRetryTimers.get(sessionId);
-    if (timer) clearTimeout(timer);
-    transientConnectionRetryTimers.delete(sessionId);
+    const retry = pendingProviderRetries.get(sessionId);
+    clearTimeout(retry?.timer);
+    pendingProviderRetries.delete(sessionId);
     sessionStore.retainProviderRetryStatus(sessionId, null);
-    if (timer && deps.getSessionStatus(sessionId)?.type === 'retry') {
+    if (retry && deps.getSessionStatus(sessionId)?.type === 'retry') {
       deps.setSessionStatusEntry(sessionId, { type: 'idle' });
       if (sessionId === deps.getActiveSessionId() && !isActiveTreeWorking()) uiStore.stopLoading();
     }
   };
-  const scheduleTransientConnectionRetry = (sessionId: string, message: string) => {
+  const cancelProviderRetries = (sessionId: string) => {
+    if (!admittedPrompts.has(sessionId)) cancelledProviderRetries.add(sessionId);
+  };
+  /** A person continued the chat, so an earlier Stop no longer prevents retries. */
+  const allowProviderRetries = (sessionId: string) => {
+    cancelTransientConnectionRetry(sessionId);
+    providerRetryMessageIDs.delete(sessionId);
+    cancelledProviderRetries.delete(sessionId);
+  };
+  const showProviderRetry = (
+    sessionId: string,
+    { attempt, at }: { attempt: number; at: number },
+    message: string
+  ) => {
+    const status: Extract<SessionStatus, { type: 'retry' }> = {
+      type: 'retry',
+      attempt,
+      message,
+      next: at,
+    };
+    sessionStore.retainProviderRetryStatus(sessionId, status, () => {
+      cancelledProviderRetries.add(sessionId);
+      cancelTransientConnectionRetry(sessionId);
+    });
+    deps.setSessionStatusEntry(sessionId, status);
+    if (sessionId === deps.getActiveSessionId()) uiStore.startLoading();
+  };
+  /**
+   * The attempts are shared by every view and Varro app that sees this failure, so the host decides
+   * whether there is one left and which view sends it.
+   */
+  const scheduleTransientConnectionRetry = (
+    sessionId: string,
+    message: string,
+    unsent?: string
+  ) => {
+    const retries = deps.providerRetries;
     if (
       disposed ||
       !deps.continueInterruptedSession ||
+      !retries ||
       deps.isPermissionAutomationOwner?.() === false ||
       deps.hasPendingAbort(sessionId) ||
       cancelledProviderRetries.has(sessionId) ||
       deps.getSessionStatus(sessionId)?.type === 'busy' ||
-      transientConnectionRetryTimers.has(sessionId)
+      pendingProviderRetries.has(sessionId)
     )
       return;
-    const attempt = (providerRetryAttempts.get(sessionId) ?? 0) + 1;
-    if (attempt > MAX_PROVIDER_RETRIES) {
-      deps.setSessionStatusEntry(sessionId, { type: 'idle' });
-      if (sessionId === deps.getActiveSessionId()) uiStore.stopLoading();
-      return;
-    }
-    const delay = TRANSIENT_CONNECTION_RETRY_DELAY_MS * 2 ** (attempt - 1);
-    const retryAt = Date.now() + delay;
-    const latestMessage = messagesForSession(sessionId).at(-1);
-    const latestMessageID = latestMessage?.info.id;
-    const retryStatus: Extract<SessionStatus, { type: 'retry' }> = {
-      type: 'retry',
-      attempt,
-      message,
-      next: retryAt,
-    };
-    sessionStore.retainProviderRetryStatus(sessionId, retryStatus, () => {
-      cancelledProviderRetries.add(sessionId);
-      cancelTransientConnectionRetry(sessionId);
-    });
-    deps.setSessionStatusEntry(sessionId, retryStatus);
-    if (sessionId === deps.getActiveSessionId()) uiStore.startLoading();
-    const timer = setTimeout(() => {
-      transientConnectionRetryTimers.delete(sessionId);
-      sessionStore.retainProviderRetryStatus(sessionId, null);
-      if (
-        disposed ||
-        deps.hasPendingAbort(sessionId) ||
-        deps.isPermissionAutomationOwner?.() === false ||
-        deps.getSessionStatus(sessionId)?.type === 'busy' ||
-        messagesForSession(sessionId).at(-1)?.info.id !== latestMessageID
-      ) {
-        const status = deps.getSessionStatus(sessionId);
-        if (status?.type === 'retry' && status.next === retryAt) {
-          deps.setSessionStatusEntry(sessionId, { type: 'idle' });
-          if (sessionId === deps.getActiveSessionId()) uiStore.stopLoading();
-        }
+    const retry: PendingProviderRetry = {};
+    pendingProviderRetries.set(sessionId, retry);
+    const isCurrent = () => !disposed && pendingProviderRetries.get(sessionId) === retry;
+    const latestMessageID = messagesForSession(sessionId).at(-1)?.info.id;
+    // Shown at once, so that the chat does not look finished until the host answers.
+    showProviderRetry(
+      sessionId,
+      { attempt: 1, at: Date.now() + TRANSIENT_CONNECTION_RETRY_DELAY_MS },
+      message
+    );
+    const run = async () => {
+      const reservation = await retries.reserve(sessionId, unsent);
+      if (!isCurrent()) return;
+      if (reservation.state !== 'scheduled') {
+        cancelTransientConnectionRetry(sessionId);
         return;
       }
-      providerRetryAttempts.set(sessionId, attempt);
+      showProviderRetry(sessionId, reservation, message);
+      await new Promise<void>((resolve) => {
+        retry.timer = setTimeout(resolve, Math.max(0, reservation.at - Date.now()));
+      });
+      if (!isCurrent()) return;
+      const latestMessage = messagesForSession(sessionId).at(-1);
+      const messageID = latestMessage
+        ? buildInterruptedSessionMessageID(sessionId, latestMessage)
+        : toAutomaticMessageID(createOpenCodeMessageID());
+      const mayContinue = () =>
+        !deps.hasPendingAbort(sessionId) &&
+        deps.isPermissionAutomationOwner?.() !== false &&
+        deps.getSessionStatus(sessionId)?.type !== 'busy' &&
+        messagesForSession(sessionId).at(-1)?.info.id === latestMessageID;
+      const claimed =
+        mayContinue() && (await retries.claim(sessionId, reservation.messageId, messageID));
+      if (!isCurrent()) return;
+      if (!claimed || !mayContinue()) {
+        cancelTransientConnectionRetry(sessionId);
+        return;
+      }
+      pendingProviderRetries.delete(sessionId);
+      sessionStore.retainProviderRetryStatus(sessionId, null);
       deps.setSessionStatusEntry(sessionId, { type: 'busy' });
-      const options = {
-        messageID: latestMessage
-          ? buildInterruptedSessionMessageID(sessionId, latestMessage)
-          : createOpenCodeMessageID(),
-      };
-      providerRetryMessageIDs.set(sessionId, options.messageID);
-      const operation = deps.continueInterruptedSession!(sessionId, options);
-      void operation.catch((err) => {
+      providerRetryMessageIDs.set(sessionId, messageID);
+      try {
+        await deps.continueInterruptedSession!(sessionId, { messageID });
+      } catch (err) {
         deps.logError('continueInterruptedSession after connection failure', err);
         if (
           disposed ||
           deps.hasPendingAbort(sessionId) ||
           cancelledProviderRetries.has(sessionId) ||
-          providerRetryMessageIDs.get(sessionId) !== options.messageID
+          providerRetryMessageIDs.get(sessionId) !== messageID
         )
           return;
         deps.setSessionStatusEntry(sessionId, { type: 'idle' });
-        scheduleTransientConnectionRetry(sessionId, message);
-      });
-    }, delay);
-    transientConnectionRetryTimers.set(sessionId, timer);
+        scheduleTransientConnectionRetry(sessionId, message, messageID);
+      }
+    };
+    void run().catch((err) => {
+      deps.logError('automatic retry after connection failure', err);
+      if (isCurrent()) cancelTransientConnectionRetry(sessionId);
+    });
   };
   const recordSessionInterruption = (sessionId: string, interruptedAt?: number) => {
     sessionStore.markSessionResponseInterrupted(sessionId, interruptedAt);
@@ -967,10 +1015,9 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   };
   const markSessionError = (sessionId: string, error: AssistantMessage['error'] | undefined) => {
     const aborted = deps.hasPendingAbort(sessionId);
-    if (aborted || isAbortedAssistantError(error)) cancelledProviderRetries.add(sessionId);
+    if (aborted || isAbortedAssistantError(error)) cancelProviderRetries(sessionId);
     const serverRetry =
-      deps.getSessionStatus(sessionId)?.type === 'retry' &&
-      !transientConnectionRetryTimers.has(sessionId);
+      deps.getSessionStatus(sessionId)?.type === 'retry' && !pendingProviderRetries.has(sessionId);
     if (error) {
       const messages = deps.getMessages();
       for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -984,7 +1031,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         break;
       }
     }
-    if (!serverRetry && !transientConnectionRetryTimers.has(sessionId)) {
+    if (!serverRetry && !pendingProviderRetries.has(sessionId)) {
       deps.setSessionStatusEntry(sessionId, { type: 'idle' });
     }
     deps.clearPendingAbort(sessionId);
@@ -1438,10 +1485,10 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       const abortedRetry = deps.hasPendingAbort(sessionID);
       if (status.type === 'idle') {
         if (abortedRetry) {
-          cancelledProviderRetries.add(sessionID);
+          cancelProviderRetries(sessionID);
           cancelTransientConnectionRetry(sessionID);
         }
-        if (transientConnectionRetryTimers.has(sessionID)) return;
+        if (pendingProviderRetries.has(sessionID)) return;
         const timestamp = props.timestamp;
         handleSessionIdle(
           sessionID,
@@ -1459,6 +1506,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       settledIdleSessions.delete(sessionID);
       deps.setSessionStatusEntry(sessionID, status);
       if (status.type === 'busy') {
+        admittedPrompts.delete(sessionID);
         deps.clearUsageLimitOnResumedProgress(sessionID, status);
       }
       deps.updateUsageLimitState(sessionID, status);
@@ -1481,10 +1529,10 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       if (!sid) return;
       const abortedRetry = deps.hasPendingAbort(sid);
       if (abortedRetry) {
-        cancelledProviderRetries.add(sid);
+        cancelProviderRetries(sid);
         cancelTransientConnectionRetry(sid);
       }
-      if (!transientConnectionRetryTimers.has(sid)) handleSessionIdle(sid, abortedRetry);
+      if (!pendingProviderRetries.has(sid)) handleSessionIdle(sid, abortedRetry);
     })
   );
 
@@ -1548,17 +1596,13 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       }
       if (assistantCompleted) {
         cancelTransientConnectionRetry(sessionID);
-        providerRetryAttempts.delete(sessionID);
         providerRetryMessageIDs.delete(sessionID);
       }
       if (
         partialMessage.role === 'user' &&
         partialMessage.id !== providerRetryMessageIDs.get(sessionID)
       ) {
-        cancelTransientConnectionRetry(sessionID);
-        providerRetryAttempts.delete(sessionID);
-        providerRetryMessageIDs.delete(sessionID);
-        cancelledProviderRetries.delete(sessionID);
+        allowProviderRetries(sessionID);
       }
       // SAFETY: The surrounding shape or discriminator check establishes the owner type contract used below.
       const agent = (partialMessage as { agent?: unknown }).agent;
@@ -1745,6 +1789,19 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     cleanups.push(
       serverEvents.on(name, (event) => {
         const sessionID = getServerEventSessionId(event);
+        // OpenCode v2 also admits its own messages, such as the result of a background command.
+        if (
+          sessionID &&
+          name === 'session.next.prompt.admitted' &&
+          asRecord(asRecord(event.properties)?.item)?.type === 'user'
+        ) {
+          // Varro sends one of these only if the chat is not stopped, for example when a person
+          // resumes the queue. The host still refuses a retry after a newer Stop.
+          if (isAutomaticMessageID(getEventString(event.properties, 'messageID') ?? ''))
+            cancelledProviderRetries.delete(sessionID);
+          else allowProviderRetries(sessionID);
+          admittedPrompts.add(sessionID);
+        }
         if (!sessionID || !isSessionInActiveTree(sessionID)) return;
         if (
           name === 'session.next.prompt.admitted' &&
@@ -1987,11 +2044,11 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   );
 
   cleanups.push(() => {
-    for (const [sessionId, timer] of transientConnectionRetryTimers) {
-      clearTimeout(timer);
+    for (const [sessionId, retry] of pendingProviderRetries) {
+      clearTimeout(retry.timer);
       sessionStore.retainProviderRetryStatus(sessionId, null);
     }
-    transientConnectionRetryTimers.clear();
+    pendingProviderRetries.clear();
   });
   return cleanups;
 }

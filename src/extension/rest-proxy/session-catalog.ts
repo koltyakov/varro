@@ -3055,6 +3055,20 @@ export class SessionCatalog {
     }
   }
 
+  /** The message to retry after. Undefined when the chat has ended well since. */
+  async failedMessageID(sessionID: string, directory?: string): Promise<string | undefined> {
+    const messages = await this.scope.request(
+      'GET',
+      `/session/${encodeURIComponent(sessionID)}/message?limit=1`,
+      undefined,
+      directory ? { directory } : undefined
+    );
+    const info = asRecord(asRecord(Array.isArray(messages) ? messages.at(-1) : null)?.info);
+    // The report of a failure can arrive after the chat went on and finished.
+    if (info?.role === 'assistant' && !info.error && info.finish === 'stop') return undefined;
+    return typeof info?.id === 'string' ? info.id : undefined;
+  }
+
   requireOpenWorkspaceRoot(workspaceDirectory: string): string {
     const matchedWorkspacePath =
       this.callbacks.contextProvider.getOpenWorkspaceRoot(workspaceDirectory);
@@ -3434,7 +3448,8 @@ export class SessionCatalog {
       await this.scope.request(
         'POST',
         `/session/${encodeURIComponent(candidateID)}/abort`,
-        undefined,
+        // Nobody can stop its commands once the chat is in the bin.
+        { hold: true },
         directory ? { directory } : undefined
       );
     }

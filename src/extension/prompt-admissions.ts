@@ -7,6 +7,7 @@ type Request = () => ReturnType<OpenCodeTransport['request']>;
 class Stop {
   reservations = 0;
   result?: Promise<unknown>;
+  whole = false;
   release!: () => void;
   readonly done = new Promise<void>((resolve) => {
     this.release = resolve;
@@ -63,12 +64,17 @@ export class PromptAdmissions {
     signal?.addEventListener('abort', release, { once: true });
     return {
       release,
-      run: async (interrupt: Request) => {
+      /** `whole` stops more than the current turn, so it cannot join an interrupt that does not. */
+      run: async (interrupt: Request, whole = false) => {
         try {
           signal?.removeEventListener('abort', release);
           signal?.throwIfAborted();
           this.stopped.set(id, Math.max(cutoff, this.stopped.get(id) ?? 0));
-          stop.result ??= (async () => {
+          const previous = stop.result;
+          if (previous && (stop.whole || !whole)) return await previous;
+          stop.whole = whole;
+          stop.result = (async () => {
+            await previous?.catch(() => {});
             const pending = this.posting.get(id);
             if (pending) await raceAgainstAbort(Promise.allSettled(pending), signal);
             signal?.throwIfAborted();

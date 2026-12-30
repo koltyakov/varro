@@ -9,6 +9,7 @@ import type { PermissionMode, QuestionAnswer, RecycleBinEntry } from '../../../s
 import type { SessionSelectionOptions } from '../../lib/app-state-types';
 import type { SessionLoadOptions } from '../data-loaders';
 import type { SessionCommandOptions } from '../session/session-actions';
+import type { StopOptions } from '../session/session-controls';
 import type { SessionStatusCheck, SessionStatusCheckOptions } from '../session/session-status';
 
 let currentOpenCodeRuntime = createOpenCodeRuntime();
@@ -150,9 +151,8 @@ export async function openPlan(markdown: string, sessionId?: string | null) {
   await getCurrentOpenCodeRuntime().openPlan(markdown, sessionId);
 }
 
-export async function abortSession(sessionId?: string) {
-  if (sessionId) await getCurrentOpenCodeRuntime().abortSession(sessionId);
-  else await getCurrentOpenCodeRuntime().abortSession();
+export async function abortSession(sessionId?: string, options?: StopOptions) {
+  await getCurrentOpenCodeRuntime().abortSession(sessionId, options);
 }
 
 export async function manageChildTask(sessionId: string, action: 'stop' | 'background') {

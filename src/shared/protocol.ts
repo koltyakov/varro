@@ -621,6 +621,15 @@ export type QuotaContinuationUpdate =
   | QuotaContinuation
   | { sessionId: string; messageId: string; resetAt: null };
 
+/** What the retry budget shared by all Varro hosts allows after one failure. */
+export type RetryReservation =
+  /** `messageId` is the failed message, which the claim must name again. */
+  | { state: 'scheduled'; messageId: string; attempt: number; at: number }
+  /** Another view or host continues this chat. */
+  | { state: 'claimed' }
+  | { state: 'exhausted' }
+  | { state: 'stopped' };
+
 export type ServerStatus =
   | {
       state: 'starting';
@@ -757,6 +766,7 @@ export type VarroSessionEndpointAction =
   | 'pin'
   | 'reorder-pin'
   | 'todo'
+  | 'retry'
   | 'rename-if-untitled';
 
 export function buildVarroSessionEndpoint(
@@ -1128,6 +1138,8 @@ export type QueuedMessageSnapshot = {
   followupTitle?: string;
   agent?: string;
   paused?: boolean;
+  /** The Stop that paused it. A view that resumes the message has seen that Stop. */
+  heldAt?: number;
   droppedFiles: DroppedFile[];
   clipboardImages: ClipboardImageSnapshot[];
   nativePdfs?: NativePdfAttachment[];
