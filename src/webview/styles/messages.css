@@ -2660,6 +2660,29 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
   border: 0;
 }
 
+.rendered-markdown .link-with-punctuation,
+.rendered-markdown .link-with-punctuation > code.citation-path,
+.rendered-markdown .link-with-opening {
+  white-space: nowrap;
+}
+
+/* Allow a long URL or a multi-word title to wrap after its icon and first glyph. */
+.rendered-markdown .link-with-opening > a {
+  white-space: normal;
+}
+
+/* Reserve the punctuation's actual width before eliding a long directory. */
+.rendered-markdown .path-with-punctuation {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  white-space: nowrap;
+}
+
+.rendered-markdown .path-with-punctuation > span {
+  min-width: 0;
+}
+
 /* Long paths elide their middle so the file name stays visible. The anchor stays inline,
    keeping its border at the text baseline. Overflow clip preserves the label baseline. */
 .rendered-markdown .path-middle-truncate {
@@ -2685,6 +2708,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) .chat-empty-logo {
 }
 
 /* Flex items copy as blocks; inline layout keeps copied paths on one line. */
+.is-copying-truncated-paths .rendered-markdown .path-with-punctuation,
 .is-copying-truncated-paths .rendered-markdown .path-middle-truncate,
 .is-copying-truncated-paths .rendered-markdown .path-middle-truncate > * {
   display: inline;

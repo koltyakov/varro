@@ -1030,6 +1030,40 @@ function prependLinkIcon(anchor: HTMLAnchorElement, icon: HTMLElement, keepFirst
   firstText.before(leadingContent);
 }
 
+// Chromium allows breaks on either side of atomic inline boxes, even next to brackets or
+// commas. Group the punctuation outside the anchor so it stays plain, selectable prose.
+function keepLinkPunctuation(anchor: HTMLAnchorElement) {
+  const before = anchor.previousSibling;
+  const after = anchor.nextSibling;
+  const opening = before instanceof Text ? before.data.match(/[\p{Ps}\p{Pi}]$/u)?.[0] : undefined;
+  const closing =
+    after instanceof Text
+      ? after.data.match(/^[\p{Pe}\p{Pf}.,;:!?…。，、！？；：]+/u)?.[0]
+      : undefined;
+  if ((!opening && !closing) || anchor.closest('table')) return;
+
+  const path = anchor.firstElementChild?.classList.contains('path-middle-truncate');
+  const atomic =
+    path || anchor.querySelector('.link-leading-label')?.textContent === anchor.textContent;
+  if (!atomic && !opening) return;
+
+  const group = document.createElement('span');
+  anchor.replaceWith(group);
+  if (opening && before instanceof Text)
+    before.deleteData(before.length - opening.length, opening.length);
+  if (closing && after instanceof Text) after.deleteData(0, closing.length);
+  if (path) {
+    // Keep the anchor inline inside the shrinking flex item so its hover border stays on the text.
+    group.className = 'path-with-punctuation';
+    const label = document.createElement('span');
+    label.append(anchor);
+    group.append(opening ?? '', label, closing ?? '');
+  } else {
+    group.className = atomic ? 'link-with-punctuation' : 'link-with-opening';
+    group.append(opening ?? '', anchor, closing ?? '');
+  }
+}
+
 function linkifySessionReferences(fragment: DocumentFragment) {
   const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
   const textNodes: Text[] = [];
@@ -1199,6 +1233,11 @@ function sanitizeHtml(
   }
   if (!disablePathLinkify) linkifyPaths(fragment);
   linkifySessionReferences(fragment);
+  for (const anchor of fragment.querySelectorAll<HTMLAnchorElement>(
+    'a.file-path-link, a.external-link, a.session-reference-link'
+  )) {
+    keepLinkPunctuation(anchor);
+  }
 
   const container = document.createElement('div');
   container.append(fragment);

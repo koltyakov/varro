@@ -545,6 +545,73 @@ test('hides streamed inline commands until the closing backtick arrives', async 
   await expect(markdown.locator('.streaming-markdown-pending')).toHaveCount(0);
 });
 
+test('keeps punctuation beside inline links at line breaks', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter&theme=dark');
+  const markdown = page.locator(`${ROW} .rendered-markdown`);
+  await expect(markdown).toHaveText('Starting...');
+  const path = 'src/webview/styles/messages.css';
+  await completeResponse(
+    page,
+    [
+      `The tool circle change is staged: \`${path}\`, 4 lines added`,
+      `Check the style changes (${path}), then review`,
+      'Check the instructions (`README.md`).',
+      'Check the instructions ([docs](https://example.test)).',
+    ].join('\n\n')
+  );
+  await expect(markdown.locator('a')).toHaveText([path, path, 'README.md', 'docs']);
+  await page.evaluate(() => document.fonts.ready);
+
+  const misplaced = await markdown.locator('p').evaluateAll((paragraphs) => {
+    const failures = [];
+    for (const paragraph of paragraphs) {
+      const link = paragraph.querySelector('a')!;
+      const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+      const punctuation: Range[] = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!(node instanceof Text) || link.contains(node)) continue;
+        for (const match of node.data.matchAll(/[(),.]/g)) {
+          const range = document.createRange();
+          range.setStart(node, match.index);
+          range.setEnd(node, match.index + 1);
+          punctuation.push(range);
+        }
+      }
+      const left = paragraph.getBoundingClientRect().left;
+      const box = link.getBoundingClientRect();
+      // Leave room for just the opening parenthesis or just the link, then force truncation.
+      const widths = [box.right - left + 0.5];
+      if (punctuation[0]?.toString() === '(') widths.push(box.left - left + 1);
+      if (link.querySelector('.path-middle-truncate')) widths.push(165);
+      for (const width of widths) {
+        paragraph.style.width = `${width}px`;
+        const boxes = link.getClientRects();
+        for (const range of punctuation) {
+          const mark = range.toString();
+          const edge = mark === '(' ? boxes[0]! : boxes[boxes.length - 1]!;
+          if (
+            Math.abs(range.getBoundingClientRect().top - edge.top) > 2 ||
+            paragraph.scrollWidth > paragraph.clientWidth
+          )
+            failures.push({ text: paragraph.textContent, width, mark });
+        }
+      }
+    }
+    return failures;
+  });
+  expect(misplaced).toEqual([]);
+
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await markdown
+    .locator('p')
+    .nth(1)
+    .evaluate((element) => window.getSelection()?.selectAllChildren(element));
+  await page.keyboard.press('ControlOrMeta+C');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    `Check the style changes (${path}), then review`
+  );
+});
+
 const INLINE_ICON_TABLE = [
   '| Screenshot | What the trace shows |',
   '|---|---|',
