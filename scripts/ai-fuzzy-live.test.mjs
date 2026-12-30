@@ -281,26 +281,28 @@ test('reveals an unmounted current-turn disclosure without substituting another 
   const { revealRetainedActivity } = await import('./ai-fuzzy-live.mjs');
   const scope = { messageIds: ['tool-message'] },
     inputs = [];
-  let step = 0;
+  // The row starts 60 px above a 494 px view whose first 110 px are under the sticky prompt.
+  const clientHeight = 494;
+  let scrollTop = 1000;
   const cdp = {
     snapshot: async () => ({ routeSessionId: 'session' }),
     captureActionState: async (requested) => {
       assert.equal(requested, scope);
+      const y = 940 - scrollTop;
       return {
-        transcript: { scrollTop: 1000 - step * 420 },
-        disclosures: step === 2 ? [{ visible: true }] : [{ visible: false }],
+        transcript: { scrollTop, clientHeight },
+        disclosures: [{ visible: y >= 110 && y < clientHeight - 200 }],
       };
     },
     wheel: async (selector, delta, edge) => {
       inputs.push({ selector, delta, edge });
-      step++;
+      scrollTop += delta;
       return true;
     },
   };
   const result = await revealRetainedActivity(cdp, 'session', scope, { wait: async () => {} });
   assert.equal(result.found, true);
-  assert.equal(inputs.length, 2);
-  assert.ok(inputs.every((input) => input.delta === -420 && input.edge === 'right'));
+  assert.ok(inputs.every((input) => input.delta < 0 && input.edge === 'right'));
 });
 
 test('retained activity navigation stops on missing scope, another route, and its native-input bound', async () => {
@@ -706,6 +708,40 @@ test('a held bottom drag reaches the enlarged transcript when the composer shrin
   const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(1));
   assert.equal(result.attempts.length, 1);
   assert.equal(result.attempts[0].reached, true);
+});
+
+test('a held top drag travels further when the list grows away from the pointer', async (t) => {
+  for (const [growth, reached] of [
+    [79, true],
+    [0, false],
+  ]) {
+    const controller = Object.create(CdpController.prototype);
+    const list = {
+      scrollHeight: 86_271,
+      clientHeight: 517,
+      scrollTop: 85_670,
+      offsetWidth: 430,
+      clientWidth: 420,
+      getBoundingClientRect: () => ({ top: 37, height: list.clientHeight, right: 430 }),
+      hasAttribute: () => true,
+    };
+    controller.evaluate = async (expression) =>
+      vm.runInNewContext(expression, {
+        document: { querySelector: () => list },
+        innerHeight: 799,
+      });
+    controller.call = async (_method, event) => {
+      if (event.type !== 'mouseMoved') return;
+      list.clientHeight = 517 + growth;
+      // The thumb trails the pointer by 60px, as if it had slipped during the drag.
+      list.scrollTop = Math.max(0, (event.y - 1 + 60) * 150);
+    };
+    controller.captureActionState = async () => ({
+      transcript: { ...list, visibleRows: [{ messageId: 'visible', top: 0 }] },
+    });
+    const result = await withFakeClock(t, () => controller.dragTranscriptScrollbar(0));
+    assert.equal(result.attempts[0].reached, reached);
+  }
 });
 
 test('native fractional grabs use distinct thumb endpoints and verify fractional arrival', async (t) => {
@@ -2263,6 +2299,19 @@ test('rejects opposite wheel movement and a delayed reversal', () => {
     ),
     { verified: false, reason: 'transcript movement reversed after the input' }
   );
+});
+
+test('accepts a wheel first painted after the first sample, in the requested direction only', () => {
+  const settle = (scrollTop) =>
+    verifyActionEffect(
+      { action: 'wheel transcript', delta: 96 },
+      transcriptStateAt(100),
+      transcriptStateAt(100),
+      { dispatched: true, settledAfter: transcriptStateAt(scrollTop) }
+    );
+  assert.deepEqual(settle(196), { verified: true });
+  assert.equal(settle(100).verified, false);
+  assert.equal(settle(40).verified, false);
 });
 
 test('uses painted rows instead of raw scroll coordinates for delayed reversal checks', () => {

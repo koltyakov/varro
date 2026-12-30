@@ -1687,6 +1687,7 @@ export class CdpController {
         top: list.scrollTop,
         range: list.scrollHeight - list.clientHeight,
         travel,
+        viewport: list.clientHeight,
         x: rect.right - Math.max(3, (list.offsetWidth - list.clientWidth) / 2),
         start: rect.top + list.scrollTop / (list.scrollHeight - list.clientHeight) * travel + thumb / 2,
         // The composer can shrink while the thumb is held. Aim past the track
@@ -1778,6 +1779,15 @@ export class CdpController {
           }
           held = samples.every((entry) => entry.held);
         } else {
+          // Chromium moves a held thumb away from the pointer when the list grows, on any page.
+          // A person keeps dragging the same way, so travel the growth once more before judging.
+          const viewport = await this.evaluate(
+            `document.querySelector('.interactive-list')?.clientHeight ?? null`
+          );
+          if (viewport > geometry.viewport) {
+            await move(y + (fraction === 0 ? -1 : 1) * (viewport - geometry.viewport));
+            await new Promise((resolve) => setTimeout(resolve, 650));
+          }
           held = await this.evaluate(
             `document.querySelector('.interactive-list')?.hasAttribute('data-pointer-scroll-owned') === true`
           );
@@ -2505,10 +2515,14 @@ export function verifyActionEffect(action, before, after, details = {}) {
     action.action === 'key on transcript'
   ) {
     if (transcriptAtBoundary(action, before)) return { verified: true };
+    const expectedDirection = expectedTranscriptDirection(action);
     if (!transcriptMoved(before, after)) {
+      const { settledAfter, ...rest } = details;
+      // A slow machine can paint the scroll after the first sample. The settled one decides then.
+      if (expectedDirection !== null && transcriptMoved(before, settledAfter))
+        return verifyActionEffect(action, before, settledAfter, rest);
       return { verified: false, reason: 'transcript destination did not move' };
     }
-    const expectedDirection = expectedTranscriptDirection(action);
     const movementDirection = transcriptMovementDirection(before, after, details.messageOrder);
     if (expectedDirection !== null && movementDirection === null) {
       return { verified: false, reason: 'transcript movement direction could not be verified' };
@@ -4551,7 +4565,7 @@ export async function revealRetainedActivity(
   cdp,
   sessionId,
   scope,
-  { maxSteps = 40, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}
+  { maxSteps = 120, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}
 ) {
   const actions = [];
   if (!scope?.messageIds?.length) return { found: false, actions, reason: 'No current-turn scope' };
@@ -4568,7 +4582,10 @@ export async function revealRetainedActivity(
         state,
         reason: 'No visible current-turn retained disclosure',
       };
-    const action = { input: 'wheel', delta: -420, before: state };
+    // The sticky prompt covers the top of the list. Longer steps can carry a row from below
+    // the view to behind it without ever showing it.
+    const delta = -Math.max(40, Math.round((state.transcript.clientHeight ?? 480) / 4));
+    const action = { input: 'wheel', delta, before: state };
     actions.push(action);
     action.dispatched = await cdp.wheel('.interactive-list', action.delta, 'right');
     if (!action.dispatched) return { found: false, actions, reason: 'Native wheel unavailable' };

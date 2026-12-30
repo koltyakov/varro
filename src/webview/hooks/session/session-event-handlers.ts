@@ -974,11 +974,16 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       const messageID = latestMessage
         ? buildInterruptedSessionMessageID(sessionId, latestMessage)
         : toAutomaticMessageID(createOpenCodeMessageID());
-      const mayContinue = () =>
-        !deps.hasPendingAbort(sessionId) &&
-        deps.isPermissionAutomationOwner?.() !== false &&
-        deps.getSessionStatus(sessionId)?.type !== 'busy' &&
-        messagesForSession(sessionId).at(-1)?.info.id === latestMessageID;
+      const mayContinue = () => {
+        const latestID = messagesForSession(sessionId).at(-1)?.info.id;
+        return (
+          !deps.hasPendingAbort(sessionId) &&
+          deps.isPermissionAutomationOwner?.() !== false &&
+          deps.getSessionStatus(sessionId)?.type !== 'busy' &&
+          // The failed reply can load after its error. Anything newer means the chat went on.
+          (latestID === latestMessageID || latestID === reservation.messageId)
+        );
+      };
       const claimed =
         mayContinue() && (await retries.claim(sessionId, reservation.messageId, messageID));
       if (!isCurrent()) return;

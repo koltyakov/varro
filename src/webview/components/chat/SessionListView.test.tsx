@@ -3,7 +3,7 @@ import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../types';
-import type { SessionDiffSummary } from '../../../shared/protocol';
+import type { SessionDiffSummary, WebviewMessage } from '../../../shared/protocol';
 import { client } from '../../lib/client';
 import {
   applyPinnedSessionsSync,
@@ -15,6 +15,7 @@ import {
   setSessions,
   setError,
   setInputText,
+  setSelectedModel,
   setShowSessionPicker,
   setState,
   showSessionPicker,
@@ -2449,6 +2450,32 @@ describe('SessionListView model details', () => {
     expect(selectSession).not.toHaveBeenCalled();
   });
 
+  it('hands its default model to the first editor tab of a chat without one', () => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    // SAFETY: The fixture provides the bridge callback used by postMessage.
+    (window as { __sendToExtension?: (message: WebviewMessage) => void }).__sendToExtension = send;
+    const model = { providerID: 'openai', modelID: 'sidebar-default' };
+    setSelectedModel(model);
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    renderSessionList();
+    const openInEditor = () => {
+      send.mockClear();
+      container
+        .querySelector<HTMLButtonElement>('.session-item-main')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }));
+      flushSolid();
+      return send.mock.calls.find(([message]) => message.type === 'session/open-in-editor')?.[0];
+    };
+
+    expect(openInEditor()).toMatchObject({ payload: { sessionId: 'session-1', model } });
+
+    // An open tab already shows a model, so revealing it must not replace that choice.
+    applyState(storePath('openEditorSessionIds', ['session-1']));
+    expect(openInEditor()).toMatchObject({
+      payload: { sessionId: 'session-1', model: undefined },
+    });
+  });
+
   it('reveals an editor when its session is selected from the sidebar', () => {
     const send = installBridgeSender();
     applyState(storePath('editorTabsOpen', true));
@@ -4350,6 +4377,14 @@ describe('SessionListView selection', () => {
     );
     expect(items[1]?.classList.contains('active')).toBe(false);
     expect(items[1]?.querySelector('.session-item-main')?.getAttribute('aria-current')).toBeNull();
+    const marker = '.session-item-editor-tab[aria-label="Active chat"]';
+    expect(items[0]?.querySelector(marker)).not.toBeNull();
+    expect(items[1]?.querySelector(marker)).toBeNull();
+
+    applyState(storePath('activeSessionId', 'session-2'));
+    flushSolid();
+    expect(items[0]?.querySelector(marker)).toBeNull();
+    expect(items[1]?.querySelector(marker)).not.toBeNull();
   });
 
   it('reports an active session reselect without reloading it', () => {

@@ -5963,6 +5963,86 @@ describe('MessageList detached composer shrink', () => {
     harness.animationFrames.restore();
   });
 
+  it.each([
+    ['lands at the end when the released range hides over a viewport of rows', 30_000, true],
+    ['eases a little output that arrived under the held thumb', 100, false],
+  ])('%s', async (_name, clipped, lands) => {
+    const harness = await mountDetachedNearBottom();
+    const gap = () =>
+      harness.list.scrollHeight - harness.list.clientHeight - harness.list.scrollTop;
+    // The rows fill the track, so the hold has no blank range to give back.
+    mockElementRects((element) =>
+      element === harness.list
+        ? new DOMRect(0, 0, 500, harness.layout.viewportHeight)
+        : new DOMRect(0, 0, 485, harness.layout.contentHeight)
+    );
+    try {
+      // Let the harness's upward wheel expire so reaching the end restores follow.
+      vi.advanceTimersByTime(600);
+      harness.list.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 495 })
+      );
+      harness.list.scrollTop += gap();
+      harness.list.dispatchEvent(new Event('scroll'));
+      flushSolid();
+      // The hold clips rows that measure taller, so they extend the range only on release.
+      harness.layout.contentHeight += clipped;
+      document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      harness.notify([harness.track]);
+      flushSolid();
+      harness.animationFrames.flush(performance.now() + 16);
+      flushSolid();
+      expect(gap() <= 1).toBe(lands);
+      if (!lands) return;
+
+      // Rows mounted at the new end can still correct their estimated heights.
+      harness.layout.contentHeight += 5_000;
+      harness.notify([harness.track]);
+      harness.animationFrames.flush(performance.now() + 32);
+      flushSolid();
+      expect(gap()).toBeLessThanOrEqual(1);
+    } finally {
+      harness.animationFrames.restore();
+    }
+  });
+
+  it.each([
+    ['keeps following when the composer shrinks under a thumb held at the end', 0, true],
+    ['stops following when the held thumb leaves the end', 200, false],
+  ])('%s', async (_name, dragUp, follows) => {
+    const harness = await mountDetachedNearBottom();
+    const gap = () =>
+      harness.list.scrollHeight - harness.list.clientHeight - harness.list.scrollTop;
+    mockElementRects((element) =>
+      element === harness.list
+        ? new DOMRect(0, 0, 500, harness.layout.viewportHeight)
+        : new DOMRect(0, 0, 485, harness.layout.contentHeight)
+    );
+    try {
+      vi.advanceTimersByTime(600);
+      harness.list.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 495 })
+      );
+      harness.list.scrollTop += gap();
+      harness.list.dispatchEvent(new Event('scroll'));
+      flushSolid();
+      harness.growScrollport(79);
+      harness.list.scrollTop -= dragUp;
+      harness.list.dispatchEvent(new Event('scroll'));
+      flushSolid();
+      document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      flushSolid();
+
+      harness.layout.contentHeight += 129;
+      harness.notify([harness.track]);
+      settleBottomFollow(harness.animationFrames, harness.list);
+      flushSolid();
+      expect(gap() <= 1).toBe(follows);
+    } finally {
+      harness.animationFrames.restore();
+    }
+  });
+
   it('yields to inline editing', async () => {
     const harness = await mountDetachedNearBottom();
     startEditingMessage('user-1', 'session-1', 'Prompt');

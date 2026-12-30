@@ -6317,12 +6317,13 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       releaseOffscreenBottomReserve();
     }
     // Reflow can clamp a followed destination before ResizeObserver runs. The prior
-    // PageDown is still recent, but the clamp is not a new upward gesture.
+    // PageDown is still recent, but the clamp is not a new upward gesture. Neither is a held
+    // thumb pulled back by a shrinking composer: a drag upward would leave the physical bottom.
     const clampedAtBottom =
       autoScrollEnabled &&
       scrollDelta < -0.5 &&
       lastObservedScrollInputEpoch === directScrollInputEpoch &&
-      !pointerScrollOwnershipActive &&
+      (!pointerScrollOwnershipActive || nativeScrollbarActive) &&
       top >= containerRef.scrollHeight - currentViewportHeight - 1;
     const userScrolledUp =
       !clampedAtBottom &&
@@ -7202,6 +7203,7 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
       containerRef &&
       ((autoScroll() && pinnedToBottom) || getDistanceFromBottom(containerRef) <= 1);
     releaseScrollFloor();
+    const releasedThumb = nativeScrollbarActive;
     pointerScrollOwnershipActive = false;
     nativeScrollbarActive = false;
     heldPrependHeadId = undefined;
@@ -7236,6 +7238,21 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     if (ownedScroll && containerRef && autoScroll() && pinnedToBottom) {
       lastAutoScrolledBottomScrollTop = containerRef.scrollTop;
       lastAutoScrolledTrackHeight = trackRef?.getBoundingClientRect().height ?? lastTrackHeight;
+      // The hold clips cold rows that measured taller, so its bottom can be tens of thousands of
+      // pixels short of the real one. That is the destination the user dragged to, not new output:
+      // land there and keep late measurements immediate until the layout settles.
+      const sessionId = state.activeSessionId;
+      // Commit the reserve released above first, so blank range does not count as clipped rows.
+      if (releasedThumb) flush();
+      if (
+        releasedThumb &&
+        sessionId &&
+        getDistanceFromBottom(containerRef) > containerRef.clientHeight
+      ) {
+        bottomFollowResumePending = true;
+        performScroll({ force: true, immediate: true });
+        startFollowLoop(sessionId);
+      }
     }
   }
 

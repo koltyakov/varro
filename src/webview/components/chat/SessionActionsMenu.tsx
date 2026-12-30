@@ -11,7 +11,9 @@ import { observePopupViewport } from '../../lib/popup-position';
 import { unshareSession } from '../../lib/session-sharing';
 import { client } from '../../lib/client';
 import {
+  getPersistedSelectedModel,
   getSelectedModelForSession,
+  getSessionTreeRootId,
   sessionListOwnsComposer,
   setError,
   setPersistentShowSessionPicker,
@@ -96,6 +98,16 @@ export function openSessionInSidebar(session: Session): boolean {
   });
 }
 
+/**
+ * The model a chat without one shows here. Each webview stores its own folder default, so a new
+ * editor tab needs this view's default. A tab that is already open keeps the model it shows.
+ */
+export function getDefaultModelForNewEditor(sessionId: string) {
+  const treeRootId = getSessionTreeRootId(sessionId) || sessionId;
+  if (state.openEditorSessionIds.includes(treeRootId)) return undefined;
+  return getPersistedSelectedModel() ?? undefined;
+}
+
 export function openSessionAsEditor(session: Session, inWindow = false): boolean {
   if (!supportsEditors()) return false;
   const model =
@@ -106,7 +118,7 @@ export function openSessionAsEditor(session: Session, inWindow = false): boolean
           modelID: session.model.id,
           variant: session.model.variant,
         }
-      : undefined);
+      : getDefaultModelForNewEditor(session.id));
   return postMessage({
     type: 'session/open-in-editor',
     payload: {

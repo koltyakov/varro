@@ -270,6 +270,10 @@ above the reader.
    top padding to bring the content bottom back to the viewport bottom.
 4. On release or cancellation, transfer blank height to bottom reserve before removing constraints.
    Immediately discard reserve wholly below the viewport and keep intersecting space.
+5. The hold clips cold rows that measure taller. If a release at its bottom reveals more than one
+   viewport, land at the real bottom and keep late measurements immediate until settled. Ease less.
+6. Viewport growth can clamp a thumb held at the bottom. Movement that still ends at the physical
+   bottom is not upward input and keeps follow.
 
 During a slow upward drag, use the same top padding to absorb excess cold-row shrinkage. Spend at
 most three quarters of each step on correction. Cap new corrections at one viewport and half the

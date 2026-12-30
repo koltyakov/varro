@@ -123,6 +123,7 @@ import {
 import {
   SessionActionsMenu,
   createSessionActionsState,
+  getDefaultModelForNewEditor,
   type SessionActionsState,
 } from './SessionActionsMenu';
 import { SharedSessionIcon } from './SharedSessionIcon';
@@ -696,7 +697,8 @@ function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary |
       directory: session.directory,
       rootSessionId: getSessionTreeRootId(session.id) || session.id,
       title: session.title,
-      model: getSessionDisplayModel(session, diffSummary) ?? undefined,
+      model:
+        getSessionDisplayModel(session, diffSummary) ?? getDefaultModelForNewEditor(session.id),
     },
   });
 }
@@ -4137,6 +4139,10 @@ function SessionListItem(props: {
   const isFocused = () => props.focusedIndex() === props.itemIndex();
   const isActive = () =>
     props.embedded ? state.activeSessionId === props.session.id : props.editorTab === 'active';
+  const tabLabel = () => {
+    if (props.editorTab) return EDITOR_TAB_LABELS[props.editorTab];
+    return isActive() ? 'Active chat' : undefined;
+  };
   const showActions = () => props.actions.sessionId() === props.session.id;
   const status = () => state.sessionStatus[props.session.id];
   const backgroundServices = createMemo(() => {
@@ -4767,14 +4773,9 @@ function SessionListItem(props: {
           </button>
         </Show>
         <span class="session-item-stamp">
-          <Show when={props.editorTab}>
-            {(tab) => (
-              <span
-                class="session-item-editor-tab"
-                role="img"
-                aria-label={EDITOR_TAB_LABELS[tab()]}
-                title={EDITOR_TAB_LABELS[tab()]}
-              >
+          <Show when={tabLabel()}>
+            {(label) => (
+              <span class="session-item-editor-tab" role="img" aria-label={label()} title={label()}>
                 <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                   <path
                     d="M1.5 3.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 2.5v3h6.5"
@@ -4785,7 +4786,7 @@ function SessionListItem(props: {
                   />
                   <path
                     d="M2 3h6v3h6v7H2z"
-                    fill={tab() === 'background' ? 'none' : 'currentColor'}
+                    fill={props.editorTab === 'background' ? 'none' : 'currentColor'}
                   />
                 </svg>
               </span>

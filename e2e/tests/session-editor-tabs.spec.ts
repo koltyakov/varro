@@ -1,4 +1,4 @@
-import { expect, test, type Frame } from '@playwright/test';
+import { expect, test, type Frame, type Locator } from '@playwright/test';
 import type { ExtensionMessage } from '../../src/shared/protocol';
 
 const themes = [
@@ -54,6 +54,45 @@ async function publishTabs(frame: Frame, activeSessionId?: string) {
       activeSessionId,
     },
   } satisfies ExtensionMessage);
+}
+
+async function expectTabAboveTimestamp(row: Locator) {
+  const aligned = await row.evaluate((item) => {
+    const mark = item.querySelector('.session-item-editor-tab svg')!.getBoundingClientRect();
+    const age = item.querySelector('.session-item-age')!.getBoundingClientRect();
+    return (
+      mark.bottom <= age.top &&
+      Math.abs(mark.right - age.right) < 1 &&
+      mark.width === 16 &&
+      mark.height === 16 &&
+      item.scrollWidth <= item.clientWidth
+    );
+  });
+  expect(aligned).toBe(true);
+}
+
+for (const theme of themes) {
+  test(`embedded session list: ${theme.name} marks the active chat above the timestamp`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1450, height: 1000 });
+    await page.goto(`/e2e/harness/index.html?scenario=sticky-preview&theme=${theme.kind}`);
+    if (theme.selection) {
+      await page.evaluate((accent) => {
+        document.documentElement.style.setProperty('--vscode-textLink-foreground', accent);
+      }, theme.accent);
+    }
+    const active = page.locator('.session-item.active');
+    await expect(active.locator('.session-item-main')).toHaveAttribute('aria-current', 'page');
+    const icon = active.getByRole('img', { name: 'Active chat' });
+    await expect(icon).toHaveCSS('color', theme.accent);
+    await expect(icon.locator('path').last()).toHaveAttribute('fill', 'currentColor');
+    await expectTabAboveTimestamp(active);
+    await expect(active.locator('.session-item-title')).toHaveCSS('font-weight', '600');
+    if (theme.kind === 'high-contrast') {
+      await expect(active).toHaveCSS('box-shadow', /0px 0px 0px 1px inset/);
+    }
+  });
 }
 
 for (const theme of themes) {
@@ -124,20 +163,7 @@ for (const theme of themes) {
             'fill',
             id === background ? 'none' : 'currentColor'
           );
-          const aligned = await row(id).evaluate((item) => {
-            const mark = item
-              .querySelector('.session-item-editor-tab svg')!
-              .getBoundingClientRect();
-            const age = item.querySelector('.session-item-age')!.getBoundingClientRect();
-            return (
-              mark.bottom <= age.top &&
-              Math.abs(mark.right - age.right) < 1 &&
-              mark.width === 16 &&
-              mark.height === 16 &&
-              item.scrollWidth <= item.clientWidth
-            );
-          });
-          expect(aligned).toBe(true);
+          await expectTabAboveTimestamp(row(id));
         }
         expect(await geometry()).toEqual(before);
         await frame.locator('#root').screenshot({

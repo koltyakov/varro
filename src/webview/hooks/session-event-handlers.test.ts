@@ -1018,6 +1018,36 @@ describe('registerSessionEventHandlers', () => {
     }
   });
 
+  it.each([
+    ['retries when the failed reply loads after its error', 'msg_failed', 1],
+    ['does not retry when the chat went on during the wait', 'msg_newer', 0],
+  ])('%s', async (_name, loadedID, retries) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const handlers = installHandlers();
+    flushSolid();
+    let messages: MessageEntry[] = [createUserEntry()];
+    const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
+    const deps = createDefaultDeps({
+      getActiveSessionId: () => 'session-1',
+      getMessages: () => messages,
+      continueInterruptedSession,
+      providerRetries: createProviderRetries(() => 'msg_failed'),
+    });
+    const cleanups = registerSessionEventHandlers(deps);
+    try {
+      failProvider(handlers);
+      await vi.advanceTimersByTimeAsync(0);
+      messages = [createUserEntry(), createAssistantEntry({ id: loadedID })];
+      await vi.advanceTimersByTimeAsync(5_000);
+      flushSolid();
+      expect(continueInterruptedSession).toHaveBeenCalledTimes(retries);
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+      vi.useRealTimers();
+    }
+  });
+
   it('waits as long as the host says and stops when no attempt is left', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

@@ -20,6 +20,7 @@ import type { SessionDiffSummary, WebviewMessage } from '../../../shared/protoco
 import { client } from '../../lib/client';
 import {
   setManualWorkspaceSelection,
+  setSelectedModel,
   setShowSessionPicker,
   setState,
   showSessionPicker,
@@ -820,6 +821,31 @@ describe('ActiveChatHeader', () => {
     expect(menu?.textContent).toContain('Open in Editor');
     expect(menu?.textContent).toContain('Open in Terminal');
     expect(menu?.textContent).not.toContain('Share session');
+  });
+
+  it('hands the default model to an editor when the chat has none', () => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    // SAFETY: The fixture provides the bridge callback used by postMessage.
+    (window as { __sendToExtension?: (message: WebviewMessage) => void }).__sendToExtension = send;
+    const model = { providerID: 'openai', modelID: 'sidebar-default' };
+    setSelectedModel(model);
+    renderHeader();
+    flushSolid();
+    container
+      .querySelector<HTMLElement>('.chat-header-session-title')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find((button) => button.textContent?.trim() === 'Open in Editor')!
+      .click();
+    flushSolid();
+
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'session/open-in-editor',
+        payload: expect.objectContaining({ sessionId: 'session-1', model }),
+      })
+    );
   });
 
   it('opens the active session as an editor and returns the panel to the sessions list', () => {
