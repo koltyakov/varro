@@ -1730,6 +1730,8 @@ describe('extension manifest', () => {
         'varro.chat.remoteImages',
         'varro.chat.showChangedFiles',
         'varro.chat.sessionsPaneSide',
+        'varro.chat.maxWidth',
+        'varro.chat.inputMaxWidth',
         'varro.chat.fontSize',
         'varro.chat.answerScrollGestures',
       ],
@@ -1803,6 +1805,24 @@ describe('extension manifest', () => {
         pattern: '^$|^[^/\\s]+/[^\\s]+$',
       });
     }
+  });
+
+  it('offers named chat widths with Standard selected by default', () => {
+    expect(configurationProperties()['varro.chat.maxWidth']).toMatchObject({
+      type: 'string',
+      enum: ['narrow', 'standard', 'wide', 'extraWide'],
+      enumItemLabels: ['Narrow', 'Standard', 'Wide', 'Extra Wide'],
+      default: 'standard',
+    });
+  });
+
+  it('matches the chat width unless a composer limit is selected', () => {
+    expect(configurationProperties()['varro.chat.inputMaxWidth']).toMatchObject({
+      type: 'string',
+      enum: ['matchChat', 'compact', 'narrow', 'standard', 'wide'],
+      enumItemLabels: ['Match Chat', 'Compact', 'Narrow', 'Standard', 'Wide'],
+      default: 'matchChat',
+    });
   });
 
   it('contributes a nullable Varro chat font-size override', () => {

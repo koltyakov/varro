@@ -1019,6 +1019,8 @@ describe('SidebarProvider local config routing', () => {
     ['chat.groupActiveEdits', true, { groupActiveEdits: true }],
     ['chat.answerScrollGestures', false, { answerScrollGestures: false }],
     ['chat.sessionsPaneSide', 'left', { desktopSessionPaneSide: 'left' }],
+    ['chat.maxWidth', 'wide', { chatMaxWidth: 'wide' }],
+    ['chat.inputMaxWidth', 'compact', { composerMaxWidth: 'compact' }],
     ['promptCompletion.model', 'openai/fast', { promptCompletionModel: 'openai/fast' }],
     ['chat.cacheWarningTokens', 1234, { promptCacheWarningTokens: 1234 }],
     ['permissions.showAutoApproveDots', true, { showAutoApproveDots: true }],

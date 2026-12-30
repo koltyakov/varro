@@ -5,6 +5,8 @@ import {
   DEFAULT_RESET_WARNING_DAYS,
 } from '../shared/provider-limit-config';
 import {
+  isChatMaxWidth,
+  isComposerMaxWidth,
   isDesktopSessionPaneSide,
   isPermissionMode,
   type BusySendMode,
@@ -29,6 +31,8 @@ export function readExtensionConfigState(
   config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('varro'),
   chatConfig: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('chat')
 ): ExtensionConfigState {
+  const chatMaxWidth = config.get<unknown>('chat.maxWidth');
+  const composerMaxWidth = config.get<unknown>('chat.inputMaxWidth');
   return {
     showFileDiffs: config.get<boolean>('chat.showFileDiffs', false),
     expandThinking: config.get<boolean>('chat.expandThinking', false),
@@ -50,6 +54,8 @@ export function readExtensionConfigState(
     autoAttachActiveFile: config.get<boolean>('chat.autoAttachActiveFile', true),
     desktopSessionPaneSide: readDesktopSessionPaneSide(config),
     defaultPermissionMode: readDefaultPermissionMode(config),
+    chatMaxWidth: isChatMaxWidth(chatMaxWidth) ? chatMaxWidth : 'standard',
+    composerMaxWidth: isComposerMaxWidth(composerMaxWidth) ? composerMaxWidth : 'matchChat',
     chatFontSize: readChatFontSize(config, chatConfig),
     chatEditorFontSize: readFontSize(
       vscode.workspace.getConfiguration('chat.editor').get<unknown>('fontSize'),

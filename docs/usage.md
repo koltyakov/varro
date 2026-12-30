@@ -1387,6 +1387,8 @@ Chat:
 - `varro.chat.remoteImages` - `off`, `ask`, or `on` for HTTPS Markdown image previews; user settings only; defaults to `ask`
 - `varro.chat.showChangedFiles` - show the [changed-files panel](#changed-files-panel) above the chat input; defaults to `false`
 - `varro.chat.sessionsPaneSide` - on large screens, use `left`, `right` (default), or `hidden` (**Hide**)
+- `varro.chat.maxWidth` - maximum width of the conversation and input. Choose Narrow (`narrow`), Standard (`standard`, the default), Wide (`wide`) or Extra Wide (`extraWide`). Wide matches the previous layout.
+- `varro.chat.inputMaxWidth` - choose Match Chat (`matchChat`, the default), Compact (`compact`), Narrow (`narrow`), Standard (`standard`) or Wide (`wide`). The input, panels above it and status row stay centered and never exceed the chat width.
 - `varro.chat.fontSize` - chat text size from `6` through `100`; defaults to `null`, which uses VS Code's `chat.fontSize`. Tool and diff editor content follows `chat.editor.fontSize`
 
 The chat input shows elapsed time during active turns. When three or more panels are visible above the input, Varro groups them into tabs.

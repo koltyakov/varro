@@ -162,6 +162,13 @@ export function createMountBridgeOperations(deps: {
         },
         setConfig: (payload) => {
           applyChatFontConfig(payload);
+          const { dataset } = document.documentElement;
+          if (payload.chatMaxWidth && dataset.chatMaxWidth !== payload.chatMaxWidth) {
+            dataset.chatMaxWidth = payload.chatMaxWidth;
+          }
+          if (payload.composerMaxWidth && dataset.composerMaxWidth !== payload.composerMaxWidth) {
+            dataset.composerMaxWidth = payload.composerMaxWidth;
+          }
           if (payload.autoAttachProblems !== undefined) {
             appStore.setState(storePath('autoAttachProblems', payload.autoAttachProblems));
           }

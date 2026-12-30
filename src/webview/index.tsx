@@ -122,6 +122,8 @@ export function showBootstrapFailure(root: HTMLElement) {
 export function bootstrap(root: HTMLElement) {
   const initialState = readInitialWebviewState();
   const isEditorSurface = initialState.webviewContext?.surface === 'editor';
+  document.documentElement.dataset.chatMaxWidth = initialState.chatMaxWidth ?? 'standard';
+  document.documentElement.dataset.composerMaxWidth = initialState.composerMaxWidth ?? 'matchChat';
   if (
     initialState.chatFontSize !== undefined &&
     initialState.chatEditorFontSize !== undefined &&
@@ -177,6 +179,8 @@ export function bootstrap(root: HTMLElement) {
     disposeWebview();
     stopTrackingEditorLayout?.();
     stopSteppedAnimationClock();
+    delete document.documentElement.dataset.chatMaxWidth;
+    delete document.documentElement.dataset.composerMaxWidth;
     document.documentElement.classList.remove(EDITOR_SURFACE_CLASS);
   };
 }

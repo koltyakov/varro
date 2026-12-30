@@ -1,4 +1,11 @@
-import type { BusySendMode, DesktopSessionPaneSide, DraftScope, PermissionMode } from './protocol';
+import type {
+  BusySendMode,
+  ChatMaxWidth,
+  ComposerMaxWidth,
+  DesktopSessionPaneSide,
+  DraftScope,
+  PermissionMode,
+} from './protocol';
 import type { RemoteImageMode } from './remote-images';
 
 export const DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS = 120;
@@ -34,6 +41,8 @@ export type ExtensionConfigState = {
   autoAttachActiveFile?: boolean;
   desktopSessionPaneSide: DesktopSessionPaneSide;
   defaultPermissionMode: PermissionMode;
+  chatMaxWidth?: ChatMaxWidth;
+  composerMaxWidth?: ComposerMaxWidth;
   chatFontSize: number;
   chatEditorFontSize: number;
   chatFontFamily: string;
@@ -64,6 +73,8 @@ export type ExtensionConfigSnapshot = WebviewConfigUpdatePayload &
   Pick<
     ExtensionConfigState,
     | 'defaultPermissionMode'
+    | 'chatMaxWidth'
+    | 'composerMaxWidth'
     | 'chatFontSize'
     | 'chatEditorFontSize'
     | 'chatFontFamily'

@@ -633,6 +633,8 @@ export class WebviewSession {
       autoAttachActiveFile: config.autoAttachActiveFile,
       desktopSessionPaneSide: config.desktopSessionPaneSide,
       defaultPermissionMode: config.defaultPermissionMode,
+      chatMaxWidth: config.chatMaxWidth,
+      composerMaxWidth: config.composerMaxWidth,
       chatFontSize: config.chatFontSize,
       chatEditorFontSize: config.chatEditorFontSize,
       chatFontFamily: config.chatFontFamily,

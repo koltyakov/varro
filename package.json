@@ -751,8 +751,46 @@
             "default": "right",
             "markdownDescription": "Where to show the sessions pane on wide screens. With Varro focused, press `Ctrl+L` (`Cmd+L` on macOS) to cycle from right to left to hidden and back to right."
           },
-          "varro.chat.fontSize": {
+          "varro.chat.maxWidth": {
             "order": 11,
+            "type": "string",
+            "enum": [
+              "narrow",
+              "standard",
+              "wide",
+              "extraWide"
+            ],
+            "enumItemLabels": [
+              "Narrow",
+              "Standard",
+              "Wide",
+              "Extra Wide"
+            ],
+            "default": "standard",
+            "description": "Maximum width of the chat messages and input. In smaller windows, the chat fits the available space."
+          },
+          "varro.chat.inputMaxWidth": {
+            "order": 12,
+            "type": "string",
+            "enum": [
+              "matchChat",
+              "compact",
+              "narrow",
+              "standard",
+              "wide"
+            ],
+            "enumItemLabels": [
+              "Match Chat",
+              "Compact",
+              "Narrow",
+              "Standard",
+              "Wide"
+            ],
+            "default": "matchChat",
+            "description": "Limit the width of the chat input and the panels above it. They stay centered and never grow wider than the conversation."
+          },
+          "varro.chat.fontSize": {
+            "order": 13,
             "type": [
               "number",
               "null"
@@ -763,7 +801,7 @@
             "markdownDescription": "Font size for Varro chat text, for example `13.5`. Set to `null` to use VS Code's `chat.fontSize` setting."
           },
           "varro.chat.answerScrollGestures": {
-            "order": 12,
+            "order": 14,
             "type": "boolean",
             "default": true,
             "description": "Hold Ctrl (Cmd on macOS) and scroll over an answer to jump to its start or end. Disable this if you use the same gesture for zoom."

@@ -51,6 +51,7 @@ input:focus-visible {
 
 .interactive-session {
   --chat-horizontal-padding: 14px;
+  --turn-navigation-gutter: 0px;
   --interactive-list-scrollbar-inset: 0px;
   --chat-content-fade-height: 16px;
   --chat-sidebar-width: 380px;
@@ -65,6 +66,55 @@ input:focus-visible {
   position: relative;
   font-family: var(--font-chat);
   font-size: var(--varro-chat-font-size, var(--vscode-font-size, 13px));
+}
+
+/* Keep the chat preference separate from settings panels and the session browser. */
+html {
+  --chat-width-narrow: 800px;
+  --chat-width-standard: 880px;
+  --chat-width-wide: 960px;
+  --varro-chat-max-width: var(--chat-width-standard);
+}
+
+html[data-chat-max-width='narrow'] {
+  --varro-chat-max-width: var(--chat-width-narrow);
+}
+
+html[data-chat-max-width='wide'] {
+  --varro-chat-max-width: var(--chat-width-wide);
+}
+
+html[data-chat-max-width='extraWide'] {
+  --varro-chat-max-width: 1120px;
+}
+
+html[data-composer-max-width='compact'] {
+  --varro-composer-max-width: 720px;
+}
+
+html[data-composer-max-width='narrow'] {
+  --varro-composer-max-width: var(--chat-width-narrow);
+}
+
+html[data-composer-max-width='standard'] {
+  --varro-composer-max-width: var(--chat-width-standard);
+}
+
+html[data-composer-max-width='wide'] {
+  --varro-composer-max-width: var(--chat-width-wide);
+}
+
+.chat-main-shell,
+.chat-header-chat-layout,
+.chat-main-column {
+  --chat-content-max-width: var(--varro-chat-max-width);
+}
+
+/* The bottom slot holds the panels, input and status row. Inline edits follow their message. */
+.interactive-session .composer-bottom-slot .interactive-input-part,
+.interactive-session .session-list-new-session .interactive-input-part {
+  width: min(100%, var(--varro-chat-max-width), var(--varro-composer-max-width, 100%));
+  margin-inline: auto;
 }
 
 .chat-main-column {
@@ -267,7 +317,12 @@ input:focus-visible {
   }
 
   .interactive-list-track {
-    width: min(100%, var(--chat-content-max-width));
+    /* Match the header and composer even when the scrollport reserves both gutters. */
+    --track-max-width: min(
+      var(--chat-content-max-width),
+      100% + var(--interactive-list-scrollbar-inset) - 2 * var(--turn-navigation-gutter)
+    );
+    width: min(100%, var(--track-max-width));
     margin-inline: auto;
     padding: 14px var(--chat-horizontal-padding) 24px;
     /* Below the capped width, both scrollbar gutters consume space that the composer
@@ -278,17 +333,21 @@ input:focus-visible {
         var(--chat-horizontal-padding) -
           clamp(
             0px,
-            (var(--chat-content-max-width) - 100%) / 2,
+            (var(--track-max-width) - 100%) / 2,
             var(--interactive-list-scrollbar-inset) / 2
           )
       )
     );
   }
 
-  .interactive-session .chat-main-column-shell .interactive-input-part,
+  .interactive-session .composer-bottom-slot .interactive-input-part,
   .interactive-session .session-list-new-session .interactive-input-part {
-    width: min(100%, var(--chat-content-max-width));
-    margin: 0 auto 4px;
+    margin-bottom: 4px;
+  }
+
+  .composer-bottom-slot .interactive-input-part,
+  .side-question-standalone-row {
+    max-width: calc(100% - 2 * var(--turn-navigation-gutter));
   }
 }
 
@@ -566,6 +625,11 @@ input:focus-visible {
 }
 
 @media (min-width: 1100px) {
+  /* Reserve both sides so the column stays centered as turns appear and disappear. */
+  .interactive-session {
+    --turn-navigation-gutter: 32px;
+  }
+
   .turn-navigation {
     display: flex;
   }

@@ -1,10 +1,67 @@
 import { expect, test } from '@playwright/test';
 import { addPendingSteer, openComposerBlocks } from './composer-block-fixture';
+import { postWebviewMessage } from './helpers';
 
 const TODO_ITEMS = '.todo-block:not(.changed-files-block) .todo-block-item';
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 720 });
+});
+
+test('centers the composer and its panels within the chat width', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1254, height: 640 });
+  await openComposerBlocks(page, { queue: 1, todos: { completed: 2, total: 3 } });
+  const composer = page.locator('.composer-bottom-slot .interactive-input-part');
+  const track = page.locator('.interactive-list-track');
+  await expect(composer).toHaveCSS('width', '880px');
+  for (const [chatMaxWidth, composerMaxWidth, chat, input] of [
+    ['extraWide', 'matchChat', 1120, 1120],
+    ['extraWide', 'wide', 1120, 960],
+    ['extraWide', 'standard', 1120, 880],
+    ['extraWide', 'narrow', 1120, 800],
+    ['extraWide', 'compact', 1120, 720],
+    ['narrow', 'wide', 800, 800],
+    ['standard', 'matchChat', 880, 880],
+  ] as const) {
+    await postWebviewMessage(page, {
+      type: 'config/update',
+      payload: {
+        chatMaxWidth,
+        composerMaxWidth,
+        desktopSessionPaneSide: 'right',
+        defaultPermissionMode: 'default',
+        chatFontSize: 13,
+        chatEditorFontSize: 12,
+        chatFontFamily: 'default',
+      },
+    });
+    await expect(track).toHaveCSS('width', `${chat}px`);
+    await expect(composer).toHaveCSS('width', `${input}px`);
+    const transcript = (await track.boundingBox())!;
+    for (const selector of [
+      '.chat-queue-container',
+      '.todo-block',
+      '.chat-input-shell',
+      '.toolbar-meta',
+    ]) {
+      const item = composer.locator(selector).first();
+      await expect(item).toBeVisible();
+      const box = (await item.boundingBox())!;
+      expect(box.width).toBe(input - 28);
+      expect(box.x + box.width / 2).toBe(transcript.x + transcript.width / 2);
+    }
+    if (chatMaxWidth === 'extraWide') {
+      await page.screenshot({
+        path: testInfo.outputPath(`${composerMaxWidth}.png`),
+        animations: 'disabled',
+      });
+    }
+  }
+  await page.setViewportSize({ width: 460, height: 720 });
+  await expect(composer).toHaveCSS(
+    'width',
+    await page.locator('.chat-main-column-shell').evaluate((shell) => `${shell.clientWidth}px`)
+  );
 });
 
 for (const theme of ['dark', 'light'] as const) {

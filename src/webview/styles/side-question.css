@@ -7,7 +7,11 @@
 }
 
 .interactive-session[data-side-question='column'] .chat-main-shell {
-  grid-template-columns: minmax(0, 1fr) min(40%, 420px);
+  grid-template-columns: minmax(0, 1fr) var(--side-question-column-width);
+}
+
+.interactive-session[data-side-question='column'] {
+  --side-question-column-width: min(40%, 420px);
 }
 
 .interactive-session[data-side-question] .chat-header-chat-desktop {
@@ -241,15 +245,23 @@
 
 /* The turn navigation needs the margin that the column takes from the chat. */
 @media (max-width: 1839px) {
+  .interactive-session[data-side-question='column'] {
+    --turn-navigation-gutter: 0px;
+  }
+
   .interactive-session[data-side-question='column'] .turn-navigation {
     display: none;
   }
 }
 
-/* Beside the column the chat no longer centers, so its title lines up with the narrower chat. */
+/* The shared header spans both columns. Align its title with the remaining chat space. */
 @media (max-width: 1399px) {
   .interactive-session[data-side-question='column'] > .chat-header-centered .chat-header-inner {
     --header-max-width: 100%;
+    padding-left: calc(
+      16px +
+        max(0px, (100% - var(--side-question-column-width) - var(--chat-content-max-width)) / 2)
+    );
   }
 }
 

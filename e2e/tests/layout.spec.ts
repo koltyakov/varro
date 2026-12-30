@@ -10,6 +10,7 @@ import {
   getStickyMessageAlignment,
   getVisibleMessageAnchor,
   installOuterScrollSentinel,
+  postWebviewMessage,
   sampleMessageTopAcrossFrames,
   scrollToBottom,
 } from './helpers';
@@ -71,6 +72,80 @@ test('switches full-screen layouts without a capped or squeezed transcript frame
     samples.every((s) => Math.abs(s.root - s.viewport) <= 1 && s.chat >= 480),
     JSON.stringify(samples)
   ).toBe(true);
+});
+
+test('chat width presets keep the header, messages and composer aligned', async ({ page }) => {
+  await page.setViewportSize({ width: 1668, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const track = page.locator('.interactive-list-track');
+  const composer = page.locator('.chat-main-column-shell .interactive-input-part');
+  const header = page.locator('.chat-header-chat-desktop .chat-header-inner');
+  const sidebar = page.locator('.chat-session-sidebar');
+  await expect(track).toHaveCSS('width', '880px');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
+  for (const [chatMaxWidth, width] of [
+    ['wide', 960],
+    ['narrow', 800],
+    ['extraWide', 1120],
+    ['standard', 880],
+  ] as const) {
+    await postWebviewMessage(page, {
+      type: 'config/update',
+      payload: {
+        chatMaxWidth,
+        desktopSessionPaneSide: 'right',
+        defaultPermissionMode: 'default',
+        chatFontSize: 13,
+        chatEditorFontSize: 12,
+        chatFontFamily: 'default',
+      },
+    });
+    for (const column of [header, track, composer]) {
+      await expect(column).toHaveCSS('width', `${width}px`);
+      expect((await column.boundingBox())?.x).toBe((1668 - 420 - width) / 2);
+    }
+    await expect(sidebar).toHaveCSS('width', '420px');
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
+  }
+  await page.setViewportSize({ width: 486, height: 900 });
+  await expect(sidebar).toBeHidden();
+  const available = await page.locator('.chat-main-shell').evaluate((shell) => shell.clientWidth);
+  expect(available).toBeGreaterThan(480);
+  await expect(composer).toHaveCSS('width', `${available}px`);
+});
+
+test('Extra Wide leaves the turn indicators outside the answer at tight desktop widths', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as Window & { varroInitialStateOverrides?: unknown }).varroInitialStateOverrides = {
+      chatMaxWidth: 'extraWide',
+      desktopSessionPaneSide: 'right',
+    };
+  });
+  await page.setViewportSize({ width: 1132, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=sticky-preview');
+  const rail = page.locator('.turn-navigation');
+  await expect(rail).toBeVisible();
+  for (const width of [1132, 1100, 1400, 1552, 1668]) {
+    await page.setViewportSize({ width, height: 900 });
+    const shell = page.locator('.chat-main-shell');
+    const available = await shell.evaluate((element) => element.clientWidth);
+    const track = page.locator('.interactive-list-track');
+    const header = page.locator(
+      '.chat-header-chat-layout:visible, .chat-header-chat-desktop:visible'
+    );
+    const composer = page.locator('.composer-bottom-slot .interactive-input-part');
+    const bounds = (await track.boundingBox())!;
+    const dots = (await rail.boundingBox())!;
+    expect(bounds.x - (dots.x + dots.width)).toBeGreaterThanOrEqual(8);
+    expect(bounds.width).toBe(Math.min(available - 64, 1120));
+    for (const column of [header.locator('.chat-header-inner'), composer]) {
+      const box = (await column.boundingBox())!;
+      expect(box.x).toBeCloseTo(bounds.x, 0);
+      expect(box.width).toBe(bounds.width);
+    }
+  }
 });
 
 test('resets padding injected by legacy webview hosts', async ({ page }) => {

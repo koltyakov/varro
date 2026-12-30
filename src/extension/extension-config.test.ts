@@ -87,11 +87,36 @@ describe('readExtensionConfigState', () => {
       autoAttachProblems: false,
       autoAttachActiveFile: true,
       desktopSessionPaneSide: 'right',
+      chatMaxWidth: 'standard',
+      composerMaxWidth: 'matchChat',
       defaultPermissionMode: 'auto',
       chatFontSize: 13,
       chatEditorFontSize: 12,
       chatFontFamily: 'default',
     });
+  });
+
+  it('reads named chat widths and falls back to Standard for invalid settings', () => {
+    for (const width of ['narrow', 'standard', 'wide', 'extraWide']) {
+      mocks.values.set('varro.chat.maxWidth', width);
+      expect(readExtensionConfigState().chatMaxWidth).toBe(width);
+    }
+    for (const width of [960, '960px', 'unknown', null]) {
+      mocks.values.set('varro.chat.maxWidth', width);
+      expect(readExtensionConfigState().chatMaxWidth).toBe('standard');
+    }
+  });
+
+  it('keeps the composer limit independent and defaults invalid values to Match Chat', () => {
+    mocks.values.set('varro.chat.maxWidth', 'narrow');
+    for (const width of ['compact', 'narrow', 'standard', 'wide', 'matchChat']) {
+      mocks.values.set('varro.chat.inputMaxWidth', width);
+      expect(readExtensionConfigState().composerMaxWidth).toBe(width);
+    }
+    for (const width of [720, '720px', 'extraWide', null]) {
+      mocks.values.set('varro.chat.inputMaxWidth', width);
+      expect(readExtensionConfigState().composerMaxWidth).toBe('matchChat');
+    }
   });
 
   it('reads the group-active-edits setting', () => {

@@ -7,6 +7,8 @@ import {
   isDatabaseTableReference,
 } from './database-context';
 import {
+  isChatMaxWidth,
+  isComposerMaxWidth,
   isDesktopSessionPaneSide,
   isPermissionMode,
   isSafePersistedSessionId,
@@ -488,6 +490,9 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         chatEditorFontSize: payload.chatEditorFontSize,
         chatFontFamily: payload.chatFontFamily,
       };
+      if (isChatMaxWidth(payload.chatMaxWidth)) config.chatMaxWidth = payload.chatMaxWidth;
+      if (isComposerMaxWidth(payload.composerMaxWidth))
+        config.composerMaxWidth = payload.composerMaxWidth;
       if (isBoolean(payload.showFileDiffs)) {
         config.showFileDiffs = payload.showFileDiffs;
       }

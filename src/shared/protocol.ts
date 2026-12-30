@@ -1046,6 +1046,20 @@ export function isDesktopSessionPaneSide<T>(value: T): value is T & DesktopSessi
   return value === 'left' || value === 'right' || value === 'hidden';
 }
 
+export type ChatMaxWidth = 'narrow' | 'standard' | 'wide' | 'extraWide';
+
+export function isChatMaxWidth<T>(value: T): value is T & ChatMaxWidth {
+  return value === 'narrow' || value === 'standard' || value === 'wide' || value === 'extraWide';
+}
+
+export type ComposerMaxWidth = 'matchChat' | 'compact' | Exclude<ChatMaxWidth, 'extraWide'>;
+
+export function isComposerMaxWidth<T>(value: T): value is T & ComposerMaxWidth {
+  return (
+    value === 'matchChat' || value === 'compact' || (isChatMaxWidth(value) && value !== 'extraWide')
+  );
+}
+
 /** How plain Enter delivers a message while the session is busy; Cmd/Ctrl+Enter uses the other. */
 export type BusySendMode = 'queue' | 'steer';
 export type DraftScope = 'shared' | 'perSession';
@@ -1211,6 +1225,8 @@ export type InitialWebviewState = {
   autoAttachActiveFile?: boolean;
   desktopSessionPaneSide?: DesktopSessionPaneSide;
   defaultPermissionMode?: PermissionMode;
+  chatMaxWidth?: ChatMaxWidth;
+  composerMaxWidth?: ComposerMaxWidth;
   chatFontSize: number;
   chatEditorFontSize: number;
   chatFontFamily: string;

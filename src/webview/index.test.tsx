@@ -117,6 +117,24 @@ describe('webview bootstrap', () => {
     expect(document.documentElement.classList.contains('varro-editor-surface')).toBe(false);
   });
 
+  it('applies saved chat and composer widths before rendering and clears them on disposal', () => {
+    bootstrapWindow.__initialWebviewState = {
+      chatMaxWidth: 'extraWide',
+      composerMaxWidth: 'narrow',
+    };
+    mocks.render.mockImplementationOnce(() => {
+      expect(document.documentElement.dataset.chatMaxWidth).toBe('extraWide');
+      expect(document.documentElement.dataset.composerMaxWidth).toBe('narrow');
+      return mocks.disposeSolid;
+    });
+    cleanup = bootstrap(root);
+    expect(mocks.render).toHaveReturnedWith(mocks.disposeSolid);
+    cleanup();
+    cleanup = undefined;
+    expect(document.documentElement.dataset.chatMaxWidth).toBeUndefined();
+    expect(document.documentElement.dataset.composerMaxWidth).toBeUndefined();
+  });
+
   it('applies initial chat font properties before rendering', () => {
     bootstrapWindow.__initialWebviewState = {
       chatFontSize: 15.5,

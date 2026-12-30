@@ -189,6 +189,8 @@ function createSession(options?: {
       showAutoApproveDots: true,
       debugShowQuotaWarning: true,
       desktopSessionPaneSide: 'left' as const,
+      chatMaxWidth: 'narrow' as const,
+      composerMaxWidth: 'compact' as const,
       defaultPermissionMode: 'default' as const,
       chatFontSize: 13,
       chatEditorFontSize: 12,
@@ -719,7 +721,12 @@ describe('WebviewSession', () => {
     await flushMicrotasks();
 
     expect(bridge.renderHtml).toHaveBeenCalledWith(
-      expect.objectContaining({ showAutoApproveDots: true, debugShowQuotaWarning: true })
+      expect.objectContaining({
+        showAutoApproveDots: true,
+        debugShowQuotaWarning: true,
+        chatMaxWidth: 'narrow',
+        composerMaxWidth: 'compact',
+      })
     );
   });
 
