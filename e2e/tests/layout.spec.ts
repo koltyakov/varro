@@ -1916,7 +1916,7 @@ test('matches the visual incoming Thinking gap to markdown', async ({ page }) =>
   expect(gaps.samples.every((sample) => sample.boxTop >= sample.trayTop - 0.5)).toBe(true);
 });
 
-for (const elapsedSeconds of [0, 31]) {
+for (const elapsedSeconds of [59, 60]) {
   test(`keeps loading text and timer fixed through every ellipsis phase at ${elapsedSeconds}s`, async ({
     page,
   }) => {
@@ -1946,9 +1946,26 @@ for (const elapsedSeconds of [0, 31]) {
     });
     const loading = page.locator('.interactive-loading-row .loading-indicator');
     await expect(loading).toBeVisible();
-    if (elapsedSeconds) {
-      await page.clock.setFixedTime(new Date(startedAt.getTime() + elapsedSeconds * 1000));
-      await expect(loading.locator('.loading-elapsed')).toHaveText(`${elapsedSeconds}s`);
+    const dots = loading.locator('.chat-animated-ellipsis');
+    await expect(dots).toHaveCSS('margin-left', '1px');
+    expect(
+      await dots.evaluate(
+        (element) =>
+          element.getBoundingClientRect().width / parseFloat(getComputedStyle(element).fontSize)
+      )
+    ).toBeCloseTo(1);
+    await page.clock.setFixedTime(new Date(startedAt.getTime() + elapsedSeconds * 1000));
+    const elapsedLabel = loading.locator('.loading-elapsed');
+    if (elapsedSeconds < 60) {
+      await expect(elapsedLabel).toHaveCount(0);
+    } else {
+      await expect(elapsedLabel).toHaveText('1m 00s');
+      const gap = await elapsedLabel.evaluate(
+        (element) =>
+          element.getBoundingClientRect().left -
+          element.previousElementSibling!.getBoundingClientRect().right
+      );
+      expect(gap).toBeCloseTo(6);
     }
     const samples = await loading.evaluate(async (element) => {
       const verb = element.querySelector('.loading-verb')!;

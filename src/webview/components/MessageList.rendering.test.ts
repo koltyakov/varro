@@ -5595,7 +5595,7 @@ describe('MessageList loading row', () => {
   it.each(['text', 'reasoning', 'assistant'] as const)(
     'counts from completed %s events but ignores child-session completions',
     async (kind) => {
-      vi.setSystemTime(100_000);
+      vi.setSystemTime(140_000);
       flushSolid();
       setState(storePath('activeSessionId', 'session-1'));
       flushSolid();
@@ -5638,10 +5638,12 @@ describe('MessageList loading row', () => {
       flushSolid();
       startLoading(50_000);
       flushSolid();
+      markLoadingActivity();
+      flushSolid();
       mountList();
       await vi.advanceTimersByTimeAsync(2_500);
       flushSolid();
-      expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('22s');
+      expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1m 02s');
     }
   );
 
@@ -5670,7 +5672,7 @@ describe('MessageList loading row', () => {
             messageID: 'assistant-1',
             type: 'text',
             text: 'Running tests.',
-            time: { start: 10_000, end: 13_000 },
+            time: { start: 1_000, end: 4_000 },
           },
           tool,
         ],
@@ -5680,7 +5682,7 @@ describe('MessageList loading row', () => {
     startLoading(1);
     flushSolid();
     mountList();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('51s');
+    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1m 00s');
     await vi.advanceTimersByTimeAsync(1_000);
     flushSolid();
     expect(container?.querySelector('.tool-invocation-duration')?.textContent).toBe('1m 5s');
@@ -5699,9 +5701,9 @@ describe('MessageList loading row', () => {
   });
 
   it.each(['completed', 'error'] as const)(
-    'counts from the latest %s tool in the current turn and resets without hiding at completion',
+    'counts from the latest %s tool in the current turn and hides the timer at completion',
     async (status) => {
-      vi.setSystemTime(100_000);
+      vi.setSystemTime(140_000);
       flushSolid();
       setState(storePath('activeSessionId', 'session-1'));
       flushSolid();
@@ -5736,25 +5738,24 @@ describe('MessageList loading row', () => {
       flushSolid();
       startLoading(50_000);
       flushSolid();
+      markLoadingActivity();
+      flushSolid();
       mountList();
       await Promise.resolve();
       flushSolid();
       await vi.advanceTimersByTimeAsync(2_500);
       flushSolid();
-      const elapsed = container?.querySelector('.loading-elapsed');
       const verb = container?.querySelector('.loading-verb')?.textContent;
-      expect(elapsed?.textContent).toBe('22s');
+      expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1m 02s');
       upsertPart({ ...tool, state: { ...tool.state, time: { start: 60_000, end: Date.now() } } });
       flushSolid();
       await Promise.resolve();
       flushSolid();
-      // Only the elapsed value resets; the mounted label and turn's verb cycle continue.
-      expect(container?.querySelector('.loading-elapsed')).toBe(elapsed);
-      expect(elapsed?.textContent).toBe('0s');
+      expect(container?.querySelector('.loading-elapsed')).toBeNull();
       expect(container?.querySelector('.loading-verb')?.textContent).toBe(verb);
       await vi.advanceTimersByTimeAsync(10_500);
       flushSolid();
-      expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('10s');
+      expect(container?.querySelector('.loading-elapsed')).toBeNull();
     }
   );
 

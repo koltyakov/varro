@@ -108,7 +108,7 @@ describe('streaming presentation handoff', () => {
     }
   });
 
-  it('restores the turn verb cycle and duration after hydration with a recent completion', async () => {
+  it('restores the verb cycle with the timer hidden after hydrating a recent completion', async () => {
     vi.setSystemTime(12_001);
     flushSolid();
     const completed = completeSearch(searchPart());
@@ -117,7 +117,7 @@ describe('streaming presentation handoff', () => {
     openChat([completed]);
     flushSolid();
     expect(container?.querySelector('.loading-verb')?.textContent).toBe('Considering');
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('0s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
     await vi.advanceTimersByTimeAsync(6_000);
     flushSolid();
     upsertPart({
@@ -126,7 +126,7 @@ describe('streaming presentation handoff', () => {
     });
     flushSolid();
     expect(container?.querySelector('.loading-verb')?.textContent).toBe('Pondering');
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('0s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
   });
 
   it('keeps one summary around a delayed running tool and its completion', async () => {

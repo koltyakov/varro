@@ -770,18 +770,18 @@ export function LoadingRow(props: {
     return startedAt === null ? 0 : Math.max(0, now() - startedAt);
   };
   const elapsedSeconds = () => Math.floor(totalElapsedMs() / 1000);
-  // Completions reset the elapsed label, not the turn's verb cycle or initial delay.
+  // Completions reset the elapsed label without restarting the turn's verb cycle.
   const turnElapsedSeconds = () => {
     const startedAt = props.turnStartedAt ?? loadingStartedAt() ?? props.elapsedStartedAt;
     return startedAt == null ? 0 : Math.floor(Math.max(0, now() - startedAt) / 1000);
   };
   const verb = () => LOADING_VERBS[Math.floor(turnElapsedSeconds() / 6) % LOADING_VERBS.length];
-  const formatElapsed = () => {
-    if (turnElapsedSeconds() < 1 && !waiting()) return null;
-    return formatElapsedClock(elapsedSeconds());
+  const visibleElapsed = () => {
+    const seconds = elapsedSeconds();
+    if (props.compacting) return turnElapsedSeconds() < 1 ? null : formatElapsedClock(seconds);
+    if (seconds < 60 || (props.toolsRunning && hasPrecedingToolDuration())) return null;
+    return formatElapsedClock(seconds);
   };
-  const visibleElapsed = () =>
-    props.toolsRunning && !props.compacting && hasPrecedingToolDuration() ? null : formatElapsed();
 
   return (
     <div
@@ -898,7 +898,7 @@ export function LoadingRow(props: {
               <Show when={waitingStuck()}>
                 <span class="background-process-stuck-badge">Possibly stuck</span>
               </Show>
-              <span class="tool-invocation-duration">{formatElapsed()}</span>
+              <span class="tool-invocation-duration">{formatElapsedClock(elapsedSeconds())}</span>
               <UiIcon source={navArrowRightIcon} width="14" height="14" aria-hidden="true" />
             </button>
           </Tooltip>

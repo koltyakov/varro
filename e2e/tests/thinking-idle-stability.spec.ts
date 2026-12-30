@@ -96,6 +96,9 @@ for (const scenario of ['blank', 'mixed-small-transcript', 'large-transcript']) 
       }
       // Allow send positioning to finish before checking an untouched, stationary viewport.
       await waitForAnimationFrames(page, 90);
+      await expect(list.locator('.loading-elapsed')).toHaveCount(0);
+      // Start sampling just before the timer appears, keeping the real-time verb rotations.
+      await page.clock.setSystemTime(new Date(Date.now() + 57_000));
       const result = await list.evaluate(async (element) => {
         const prompt = [...element.querySelectorAll('.user-message-card')].at(-1)!;
         const loading = element.querySelector('.interactive-loading-row:not(.is-reserved)')!;

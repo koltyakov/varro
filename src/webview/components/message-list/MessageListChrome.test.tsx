@@ -136,7 +136,7 @@ describe('MessageListChrome', () => {
     flushSolid();
     vi.advanceTimersByTime(10_000);
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('10s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
   });
 
   describe('session without updates', () => {
@@ -553,41 +553,47 @@ describe('MessageListChrome', () => {
     flushSolid();
     markLoadingActivity();
     flushSolid();
-    const [completedAt, setCompletedAt] = createSignal(80_000);
+    const [completedAt, setCompletedAt] = createSignal(40_000);
     cleanup = render(
       () => <LoadingRow compacting={false} visible elapsedStartedAt={completedAt()} />,
       container!
     );
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('20s');
+    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1m 00s');
     markLoadingActivity();
     flushSolid();
     vi.advanceTimersByTime(2_000);
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('22s');
+    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1m 02s');
     setCompletedAt(Date.now());
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('0s');
-    vi.advanceTimersByTime(10_000);
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
+    vi.advanceTimersByTime(59_000);
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('10s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
+    markLoadingActivity();
+    vi.advanceTimersByTime(1_000);
+    flushSolid();
+    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1m 00s');
   });
 
-  it('shows duration after the first second of the turn', () => {
+  it('shows the timer beside Thinking at exactly one minute', () => {
     vi.useFakeTimers();
     startLoading();
     flushSolid();
-    cleanup = render(() => <LoadingRow compacting={false} visible />, container!);
+    cleanup = render(() => <LoadingRow compacting={false} visible keepThinking />, container!);
     flushSolid();
-    vi.advanceTimersByTime(999);
+    vi.advanceTimersByTime(59_999);
     flushSolid();
     expect(container?.querySelector('.loading-elapsed')).toBeNull();
     vi.advanceTimersByTime(1);
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('1s');
+    expect(container?.querySelector('.loading-verb + .loading-elapsed')?.textContent).toBe(
+      '1m 00s'
+    );
   });
 
-  it('keeps rotating verbs and showing duration through frequent completions and hidden previews', () => {
+  it('keeps rotating verbs with the timer hidden through frequent completions and previews', () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     flushSolid();
@@ -615,7 +621,7 @@ describe('MessageListChrome', () => {
               ? 'Considering'
               : 'Pondering'
       );
-      expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('0s');
+      expect(container?.querySelector('.loading-elapsed')).toBeNull();
     }
     setVisible(false);
     flushSolid();
@@ -626,7 +632,7 @@ describe('MessageListChrome', () => {
     setVisible(true);
     flushSolid();
     expect(container?.querySelector('.loading-verb')?.textContent).toBe('Musing');
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('0s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
   });
 
   it('hides loading duration whenever the preceding active tool displays its own timer', async () => {
@@ -747,6 +753,7 @@ describe('MessageListChrome', () => {
     setCompacting(true);
     flushSolid();
     expect(container?.querySelector('.loading-verb')?.textContent).toBe('Compacting');
+    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('7s');
     setCompacting(false);
     flushSolid();
     setToolsRunning(false);
@@ -754,11 +761,11 @@ describe('MessageListChrome', () => {
     expect(container?.querySelector('.loading-verb')?.textContent).toBe('Analyzing');
     vi.advanceTimersByTime(3_000);
     flushSolid();
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('10s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
     setToolsRunning(true);
     flushSolid();
     expect(container?.querySelector('.loading-verb')?.textContent).toBe('Analyzing');
-    expect(container?.querySelector('.loading-elapsed')?.textContent).toBe('10s');
+    expect(container?.querySelector('.loading-elapsed')).toBeNull();
     expect(container?.querySelector('.loading-verb')).toBe(verb);
     expect(container?.querySelector('.chat-animated-ellipsis')).toBe(dots);
     expect(container?.querySelector('.interactive-loading-row')).toBe(row);

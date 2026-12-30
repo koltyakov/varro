@@ -815,10 +815,11 @@ Never show loading and a summary together. Preserve spacing and prevent backward
   Collapse the slot for visible active tools. Reserve it invisibly during brief replacements by
   inline edits, streaming text or retained previews. Debounce label return and reserve release.
 - Count elapsed time from the latest completed text, reasoning, tool or assistant event in the
-  current turn, falling back to loading start. Streaming alone never resets it. Rotate verbs and
-  delay the first elapsed label one second from loading start, using prompt creation on hydration.
-  Completions restart neither. Suppress elapsed time only while the preceding rendered active tool
-  shows its own duration. Completed durations do not count.
+  current turn, falling back to loading start. Streaming alone never resets it. Show the timer
+  beside the Thinking dots once a minute has elapsed. A completion hides the timer and restarts
+  that minute. Rotate verbs from loading start, using prompt creation on hydration. Suppress the
+  timer while the preceding rendered active tool shows its own duration. Completed durations do
+  not count.
 - Worked and the final-answer marker require settled execution **and** drained presentation.
   Timestamps, `finish: stop` and failed partial attempts during retry are insufficient. Revoke both,
   even retained summaries, on resumed work. Keep loading through empty retries, notices and
