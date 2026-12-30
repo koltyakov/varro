@@ -499,7 +499,7 @@ for (const { width, files } of [
     await expect(row).toBeVisible();
     expect(await frame.boundingBox()).toEqual(idle);
     if (width < 300) await page.setViewportSize({ width, height: 800 });
-    await expect(row.getByRole('button')).toHaveText(['Done']);
+    await expect(row.getByRole('button')).toHaveText(['', 'Done']);
     await expectEvenRowInsets(page);
     const overflow = await row
       .locator('.composer-dictation-info')
@@ -603,6 +603,237 @@ test('Hex inserts paused phrases at the caret, drains on finish and protects man
     'cancel',
   ]);
   expect(result.sent).toBe(false);
+});
+
+interface PolishHarnessWindow extends DictationHarnessWindow {
+  polishRequests?: { text: string; before: string; after: string }[];
+  answerPolish?: (response: { data?: { text: string }; error?: string }) => void;
+  /** Lets Hex return the words it was still transcribing when the recording was asked to stop. */
+  drainHex?: () => void;
+}
+
+/** Inserts a transcript the way Handy and Wispr Flow do, through the clipboard. */
+async function pasteTranscript(page: Page, text: string) {
+  await page.evaluate((value) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', value);
+    document.activeElement?.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+    );
+  }, text);
+}
+
+/** Records with `provider` and holds polish requests for the test. Hex reports `spoken` when it stops. */
+async function openPolishComposer(page: Page, provider: 'hex' | 'handy', spoken: string) {
+  await openDictationComposer(page, { provider, running: true, state: 'idle' });
+  await page.evaluate(
+    ({ streams, name, words }) => {
+      // SAFETY: The isolated harness owns the message bridge. No real microphone or model is used.
+      const harness = window as PolishHarnessWindow;
+      const send = harness.__sendToExtension;
+      const post = (data: ExtensionMessage) =>
+        window.dispatchEvent(new MessageEvent('message', { data }));
+      let recording: string | undefined;
+      harness.polishRequests = [];
+      harness.__sendToExtension = (message) => {
+        // SAFETY: The composer sends typed messages through this harness bridge.
+        const request = message as WebviewMessage;
+        if (
+          request.type === 'api/request' &&
+          request.payload.path.startsWith('/varro/dictation-polish')
+        ) {
+          const { id, body } = request.payload;
+          // SAFETY: The client sends the typed polish request.
+          harness.polishRequests?.push(body as { text: string; before: string; after: string });
+          harness.answerPolish = (response) =>
+            post({ type: 'api/response', payload: { id, ...response } });
+          return;
+        }
+        if (request.type !== 'dictation/request') return send?.(message);
+        const { action, requestId } = request.payload;
+        const recordingId = recording;
+        if (action === 'start') recording = requestId;
+        else if (action !== 'status') recording = undefined;
+        const reply = () => {
+          if (action === 'stop' && streams && recordingId)
+            post({ type: 'dictation/phrase', payload: { recordingId, text: words } });
+          post(result);
+        };
+        const result: ExtensionMessage = {
+          type: 'dictation/result',
+          payload: {
+            requestId,
+            recordingId: streams ? recording : undefined,
+            available: true,
+            running: true,
+            provider: name,
+            state: recording ? 'recording' : 'idle',
+          },
+        };
+        if (action === 'stop' && streams) harness.drainHex = reply;
+        else reply();
+      };
+    },
+    { streams: provider === 'hex', name: provider, words: spoken }
+  );
+  const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
+  await composer.fill('Before after');
+  await composer.press('End');
+  for (let i = 0; i < 5; i++) await composer.press('ArrowLeft');
+  await page.locator('.toolbar-dictation-button').click();
+  return {
+    composer,
+    row: page.locator('.composer-dictation-row'),
+    drainHex: () =>
+      page.evaluate(() => {
+        // SAFETY: The harness above holds the last phrase.
+        (window as PolishHarnessWindow).drainHex?.();
+      }),
+    requests: () =>
+      page.evaluate(() => {
+        // SAFETY: The harness above records these requests.
+        return (window as PolishHarnessWindow).polishRequests;
+      }),
+    answer: (response: { data?: { text: string }; error?: string }) =>
+      page.evaluate((value) => {
+        // SAFETY: The harness above holds the response.
+        (window as PolishHarnessWindow).answerPolish?.(value);
+      }, response),
+  };
+}
+
+for (const provider of ['hex', 'handy'] as const) {
+  test(`${provider} dictation can be finished and polished in one click, and undone`, async ({
+    page,
+  }) => {
+    const spoken = provider === 'hex' ? 'um fix the the bug' : 'um fix the the bug ';
+    const { composer, row, drainHex, requests, answer } = await openPolishComposer(
+      page,
+      provider,
+      spoken
+    );
+    const buttons = row.getByRole('button');
+    await expect(buttons).toHaveCount(3);
+    await expect(buttons.first()).toHaveAccessibleName('Finish and polish with AI');
+    await buttons.first().click();
+    // Both apps still have words to deliver when the recording is asked to stop.
+    await expect(row.getByRole('status')).toHaveText('Finishing dictation...');
+    expect(await requests()).toEqual([]);
+    if (provider === 'handy') await pasteTranscript(page, spoken);
+    else await drainHex();
+    await expect(row.getByRole('status')).toHaveText('Polishing dictation...');
+    await expect(composer).toHaveText('Before um fix the the bug after');
+    await expect(composer).toBeFocused();
+    expect(await requests()).toEqual([
+      { text: 'um fix the the bug', before: 'Before ', after: ' after' },
+    ]);
+    await answer({ data: { text: 'fix the bug' } });
+    await expect(composer).toHaveText('Before fix the bug after');
+    await expect(row).toHaveCount(0);
+    await page.keyboard.insertText('!');
+    await expect(composer).toHaveText('Before fix the bug! after');
+    await composer.press('ControlOrMeta+z');
+    await composer.press('ControlOrMeta+z');
+    await expect(composer).toHaveText('Before um fix the the bug after');
+  });
+}
+
+test('polishing never replaces a draft the user changed, cancelled or could not polish', async ({
+  page,
+}) => {
+  const { composer, row, drainHex, answer } = await openPolishComposer(page, 'hex', 'um fix it');
+  const polish = row.getByRole('button', { name: 'Finish and polish with AI' });
+  const mic = page.locator('.toolbar-dictation-button');
+  const polishing = row.getByText('Polishing dictation...');
+  await polish.click();
+  await drainHex();
+  await expect(polishing).toBeVisible();
+  await page.keyboard.insertText('!');
+  await expect(row).toHaveCount(0);
+  await answer({ data: { text: 'Late' } });
+  await expect(composer).toHaveText('Before um fix it! after');
+
+  await mic.click();
+  await polish.click();
+  await drainHex();
+  await expect(polishing).toBeVisible();
+  await row.getByRole('button', { name: 'Cancel' }).click();
+  await expect(row).toHaveCount(0);
+  await answer({ data: { text: 'Late' } });
+  await expect(composer).toHaveText('Before um fix it! um fix it after');
+
+  await mic.click();
+  await polish.click();
+  await drainHex();
+  await expect(polishing).toBeVisible();
+  await answer({ error: 'No model.' });
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('.composer-notice')).toContainText("Couldn't polish the dictation");
+  await expect(composer).toHaveText('Before um fix it! um fix it um fix it after');
+});
+
+test('a long pasted recording is polished as text and joins what was already in the draft', async ({
+  page,
+}) => {
+  const { composer, row, requests, answer } = await openPolishComposer(page, 'handy', '');
+  await composer.fill('Earlier dictation.');
+  await composer.press('End');
+  await row.getByRole('button', { name: 'Finish and polish with AI' }).click();
+  await expect(row.getByRole('status')).toHaveText('Finishing dictation...');
+  // The user can type while the app still transcribes.
+  await page.keyboard.insertText(' Typed.');
+  await expect(row.getByRole('status')).toHaveText('Polishing dictation...');
+  // Pastes this long usually become an attachment.
+  const spoken = 'um so this is the the thing '.repeat(120).trim();
+  await pasteTranscript(page, spoken);
+  await expect.poll(async () => (await requests())?.length).toBe(2);
+  expect((await requests())?.[1]).toEqual({
+    text: `Typed.${spoken}`,
+    before: 'Earlier dictation. ',
+    after: '',
+  });
+  await expect(page.locator('.chat-attachment-chip, .inline-chip')).toHaveCount(0);
+  await answer({ data: { text: 'Typed. This is the thing.' } });
+  await expect(composer).toHaveText('Earlier dictation. Typed. This is the thing.');
+  await expect(row).toHaveCount(0);
+});
+
+test('a missing space between the draft and a pasted recording is added', async ({ page }) => {
+  const { composer, row, requests, answer } = await openPolishComposer(page, 'handy', '');
+  await composer.fill('Earlier dictation.');
+  await composer.press('End');
+  await row.getByRole('button', { name: 'Finish and polish with AI' }).click();
+  await expect(row.getByRole('status')).toHaveText('Finishing dictation...');
+  await pasteTranscript(page, 'um and this');
+  await expect(row.getByRole('status')).toHaveText('Polishing dictation...');
+  expect((await requests())?.[0]?.text).toBe('um and this');
+  await answer({ data: { text: 'And this.' } });
+  await expect(composer).toHaveText('Earlier dictation. And this.');
+});
+
+test('the composer follows dictated text that grows past its height', async ({ page }) => {
+  const sentence = 'What about chat inputs that fill the whole composer while I keep talking? ';
+  const { composer, row, drainHex, answer } = await openPolishComposer(
+    page,
+    'hex',
+    sentence.repeat(12).trim()
+  );
+  const lastLineOverflow = () =>
+    composer.evaluate((editor) => {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      const lines = range.getClientRects();
+      return lines[lines.length - 1]!.bottom - editor.getBoundingClientRect().bottom;
+    });
+  await row.getByRole('button', { name: 'Finish and polish with AI' }).click();
+  await drainHex();
+  await expect(row.getByRole('status')).toHaveText('Polishing dictation...');
+  expect(await composer.evaluate((editor) => editor.scrollTop)).toBeGreaterThan(0);
+  expect(await lastLineOverflow()).toBeLessThan(1);
+  await answer({ data: { text: sentence.repeat(10).trim() } });
+  await expect(row).toHaveCount(0);
+  expect(await composer.evaluate((editor) => editor.scrollTop)).toBeGreaterThan(0);
+  expect(await lastLineOverflow()).toBeLessThan(1);
 });
 
 async function narrowToolbar(page: Page) {

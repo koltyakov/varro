@@ -16,6 +16,7 @@ import {
   parsePromptCompletionRequest,
   parsePromptCompletionTestRequest,
 } from '../../../shared/prompt-completion';
+import { parseDictationPolishRequest } from '../../../shared/dictation-polish';
 import type { RestProxyCallbacks } from '../types';
 import type { SessionCatalog } from '../session-catalog';
 import { parseOpenCodeConfigRequest } from '../request-parsers';
@@ -33,7 +34,11 @@ export function matchConfiguration(
   }: RouteContext,
   callbacks: Pick<
     RestProxyCallbacks,
-    'postApiResponse' | 'server' | 'legacyFollowupPersistence' | 'getRequestGeneration'
+    | 'postApiResponse'
+    | 'server'
+    | 'legacyFollowupPersistence'
+    | 'getRequestGeneration'
+    | 'dictationPolish'
   >,
   catalog: Pick<
     SessionCatalog,
@@ -144,6 +149,15 @@ export function matchConfiguration(
           );
         }
       }
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
+    };
+  if (method === 'POST' && requestPathname === VARRO_API_ENDPOINTS.dictationPolish)
+    return async () => {
+      const data = await callbacks.dictationPolish.polish(
+        parseDictationPolishRequest(payload.body),
+        scopedWorkspaceDirectory ?? catalog.getCurrentWorkspacePath(),
+        requestSignal
+      );
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
     };
   if (method === 'POST' && requestPathname === VARRO_API_ENDPOINTS.promptCompletion)

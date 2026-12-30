@@ -24,6 +24,7 @@ The following describes the routes in the current Varro implementation, based on
 | `side-question` | Existing V2 session `/generate` endpoint | Source session, verified root, and a purpose marker. Session hooks already have identity; the marker distinguishes a side question from other transient generation. |
 | `background-process-judge` | Stateless text generation | Shell owner's session and verified root, plus shell ID as `requestID`. This classification request is not an agent turn or a permission approval. |
 | `walkthrough` | Stateless text generation | Purpose and hashed workspace ID when available. A walkthrough explains a Git diff and does not run in any conversation. |
+| `dictation-polish` | Stateless text generation or hidden-helper fallback | Hashed workspace ID and helper ID when applicable. The request has the dictated draft but no source session ID. |
 | `prompt-completion` | Direct provider Chat Completions, Responses, or Messages API | Purpose and hashed workspace ID when available. The completion boundary has a draft and recent text but no source session ID, so Varro does not infer one from active UI state. Model-picker tests may have purpose-only attribution. |
 
 Ordinary chat sends, commands, tools, subagents, compaction, and OpenCode-owned title generation are unchanged. Their session identity belongs to OpenCode's request hooks.

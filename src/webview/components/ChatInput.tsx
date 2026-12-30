@@ -117,7 +117,8 @@ import { ImagePreviewOverlay } from './ImagePreview';
 import { UiIcon } from './UiIcon';
 import { AttachmentStrip } from './chat-input/AttachmentStrip';
 import type { DictationControls } from './chat-input/DictationButton';
-import { DictationRow } from './chat-input/DictationRow';
+import { createDictationPolish, joinDictation } from './chat-input/dictation-polish';
+import { DictationPolishRow, DictationRow } from './chat-input/DictationRow';
 import {
   ComposerNotice,
   dismissOtherDraftNotice,
@@ -570,15 +571,53 @@ export function ChatInput(
   const compressionOwner = createMemo(draftOwner);
   createEffect(compressionOwner, dismissOtherDraftNotice);
 
+  let dictationStart = { text: '', caret: 0 };
+  const dictationPolish = createDictationPolish({
+    text: inputText,
+    owner: () => `${draftOwner()}:${queuedMessageEdit()?.id ?? ''}`,
+    version: inputTextMutationVersion,
+    blocked: () => composerDisposed || promptComposing() || sendAnimationActive(),
+    markers: () => inlineChips().flatMap((chip) => chip.textMarker ?? []),
+    request: (input, signal) =>
+      client.varro.polishDictation(input, {
+        signal,
+        directory: selectedWorkspacePath() ?? state.editorContext?.workspacePath ?? undefined,
+      }),
+    replace: (text, caret) => {
+      // One undo must bring back the dictated words.
+      composerHistory.breakCoalescing();
+      writeDictatedText(text, caret);
+    },
+    onEnd: () => setDictationMinHeight(0),
+  });
+
+  function writeDictatedText(text: string, caret: number) {
+    setInputText(text);
+    setCaretPosition(caret);
+    setComposerSelectionCollapsed(true);
+    setHistoryIndex(null);
+    setHistoryDraft('');
+  }
+
   function updateDictation(controls: DictationControls | undefined) {
-    // The recording row can be shorter than the attachments it replaces. Hold the
-    // height so that the chat above does not move when they swap.
-    setDictationMinHeight(
-      controls && hasAttachmentStripItems()
-        ? (inputFrameRef?.getBoundingClientRect().height ?? 0)
-        : 0
-    );
+    if (controls) {
+      dictationPolish.cancel();
+      // The recording row can be shorter than the attachments it replaces. Hold the
+      // height so that the chat above does not move when they swap.
+      setDictationMinHeight(
+        hasAttachmentStripItems() ? (inputFrameRef?.getBoundingClientRect().height ?? 0) : 0
+      );
+    } else if (dictationPolish.active()) dictationPolish.recordingEnded();
+    else setDictationMinHeight(0);
     setDictation(controls);
+  }
+
+  function polishDictation(controls: DictationControls) {
+    dictationPolish.begin(
+      controls.streams ? dictationStart : { text: inputText(), caret: caretPosition() },
+      controls.streams
+    );
+    controls.finish();
   }
 
   /** Settings panels, dialogs and side questions can cover a composer that is still mounted. */
@@ -601,13 +640,10 @@ export function ChatInput(
     // Text and route signals can still show the last render when several
     // phrases or a manual edit arrive together. Check the setter's version.
     let version = inputTextMutationVersion();
+    dictationStart = { text: original, caret: start };
     const write = (text: string, caret: number) => {
-      setInputText(text);
+      writeDictatedText(text, caret);
       version = inputTextMutationVersion();
-      setCaretPosition(caret);
-      setComposerSelectionCollapsed(true);
-      setHistoryIndex(null);
-      setHistoryDraft('');
     };
     return {
       current: () =>
@@ -618,16 +654,11 @@ export function ChatInput(
         !promptComposing() &&
         !sendAnimationActive(),
       insert(phrase: string) {
-        // Preserve existing punctuation and avoid adding spaces between CJK words.
         const words = phrase.trim();
         if (!words) return;
-        const separator =
-          /[^\s([{\u200b\u3000-\u9fff\uff00-\uffef]$/u.test(before) && !/^[.,;:!?)]/u.test(words)
-            ? ' '
-            : '';
-        before += separator + words;
-        const suffix = /^[^\s\u200b.,;:!?)\u3000-\u9fff\uff00-\uffef]/u.test(after) ? ' ' : '';
-        write(before + suffix + after, before.length);
+        const joined = joinDictation(before, words, after);
+        before = joined.text.slice(0, joined.caret);
+        write(joined.text, joined.caret);
       },
       discard: () => write(original, start),
     };
@@ -2331,7 +2362,7 @@ export function ChatInput(
             inputFrameRef = el;
           }}
           class={`chat-input-container ${isFocused() ? 'focused' : ''} ${showModelPicker() ? 'showing-model-picker' : ''} ${showAgentPicker() || showVariantPicker() || showBusyMenu() || (isFocused() && showCompletionMenu()) ? 'showing-context-popup' : ''}`}
-          data-dictation-requested={dictation() ? 'true' : undefined}
+          data-dictation-requested={dictation() || dictationPolish.phase() ? 'true' : undefined}
           style={{
             'min-height':
               sendComposerMinHeight() || dictationMinHeight()
@@ -2440,10 +2471,17 @@ export function ChatInput(
             }}
           </Show>
 
-          <Show when={dictation()} keyed>
+          <Show when={!dictationPolish.phase() && dictation()} keyed>
             {(controls) => (
-              <DictationRow controls={controls} attachmentCount={includedAttachmentCount()} />
+              <DictationRow
+                controls={controls}
+                attachmentCount={includedAttachmentCount()}
+                onPolish={() => polishDictation(controls)}
+              />
             )}
+          </Show>
+          <Show when={dictationPolish.phase()}>
+            {(phase) => <DictationPolishRow phase={phase()} onCancel={dictationPolish.cancel} />}
           </Show>
 
           <RichComposerArea
@@ -2510,8 +2548,11 @@ export function ChatInput(
             }}
             onKeyDown={handleKeydown}
             onHistory={applyComposerHistoryAction}
-            onPaste={handlePaste}
+            onPaste={(event) => {
+              if (!dictationPolish.claimPaste(event)) handlePaste(event);
+            }}
             onPasteInsertion={(event, insertion) => {
+              if (dictationPolish.claimPaste(event)) return undefined;
               if (insertion && !insertion.value.slice(0, insertion.start).trim()) {
                 const path = insertion.text.trimStart().match(/^\/[^\s/]+\/\S*/)?.[0];
                 if (path) history.setPastedPath(path);
@@ -2683,6 +2724,7 @@ export function ChatInput(
               toolbarFitter.schedule({ contentChanged: true });
             }}
             onDictationActivationChange={updateDictation}
+            onDictationFailure={dictationPolish.cancel}
             toolbarRef={(el) => {
               toolbarRef = el;
             }}

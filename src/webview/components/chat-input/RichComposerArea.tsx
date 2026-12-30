@@ -1024,6 +1024,7 @@ export function RichComposerArea(props: {
       const regainedFocus = isFocused && !lastSyncedFocused;
       lastSyncedFocused = isFocused;
       const requestedCursorChanged = requestedCursor !== lastSyncedRequestedCursor;
+      const cursorMoved = lastSyncedRequestedCursor !== undefined && requestedCursorChanged;
       lastSyncedRequestedCursor = requestedCursor;
 
       const textChanged = text !== lastSyncedValue;
@@ -1078,7 +1079,9 @@ export function RichComposerArea(props: {
       lastSyncedValue = text;
       lastSyncedChips = chips;
       lastSyncedPendingPaste = pendingPaste;
-      if (pendingPasteChanged && isFocused) revealCaretAfterControlledInput = true;
+      // Dictated phrases and history bring their own caret, which can be below the visible lines.
+      if (isFocused && (pendingPasteChanged || (textChanged && cursorMoved)))
+        revealCaretAfterControlledInput = true;
       const cursorOff =
         textChanged && requestedCursor != null
           ? requestedCursor

@@ -700,6 +700,7 @@ export const VARRO_API_ENDPOINTS = {
   promptCompletion: `${VARRO_API_NAMESPACE}/prompt-completion`,
   promptCompletionModels: `${VARRO_API_NAMESPACE}/prompt-completion/models`,
   promptCompletionTest: `${VARRO_API_NAMESPACE}/prompt-completion/test`,
+  dictationPolish: `${VARRO_API_NAMESPACE}/dictation-polish`,
   modelPricing: `${VARRO_API_NAMESPACE}/model-pricing`,
   startupDiagnostics: `${VARRO_API_NAMESPACE}/startup-diagnostics`,
   providerLimit: `${VARRO_API_NAMESPACE}/provider-limit`,

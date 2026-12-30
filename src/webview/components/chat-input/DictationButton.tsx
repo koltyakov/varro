@@ -59,6 +59,8 @@ export function DictationButton(props: {
   onVisibilityChange?: (available: boolean) => void;
   /** Receives controls when recording starts, and undefined when it ends. */
   onActivationChange?: (controls: DictationControls | undefined) => void;
+  /** The app could not finish the last command, so its text may never arrive. */
+  onFailure?: () => void;
 }) {
   const [available, setAvailable] = createSignal(false);
   const [running, setRunning] = createSignal(false);
@@ -182,6 +184,7 @@ export function DictationButton(props: {
       if (action !== 'status') {
         detach();
         updateStatus(available(), running(), false);
+        props.onFailure?.();
         showComposerNotice(
           `${providerName()} didn't respond. It may still be recording. Check ${providerName()} before you try again.`
         );
@@ -209,8 +212,10 @@ export function DictationButton(props: {
       setBusy(false);
       detach();
       updateStatus(available(), running(), false);
-      if (action !== 'status')
+      if (action !== 'status') {
+        props.onFailure?.();
         showComposerNotice(`Couldn't reach ${providerName()}. Try again in a moment.`);
+      }
     }
   }
 
@@ -293,8 +298,10 @@ export function DictationButton(props: {
     );
     if (message.payload.state === 'idle' || message.payload.state === 'unknown')
       watchedRequestId = undefined;
-    if (message.payload.error && command?.action !== 'status')
+    if (message.payload.error && command?.action !== 'status') {
+      props.onFailure?.();
       showComposerNotice(describeError(message.payload.error));
+    }
     if (command) dispatchQueuedAction();
   });
   const refresh = () => {

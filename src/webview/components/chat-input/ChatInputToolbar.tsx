@@ -170,6 +170,7 @@ type ChatInputMainToolbarProps = ToolbarSharedProps & {
   showMicControl: boolean;
   onDictationVisibilityChange: (available: boolean) => void;
   onDictationActivationChange: (controls: DictationControls | undefined) => void;
+  onDictationFailure: () => void;
   toolbarRef: (el: HTMLDivElement) => void;
   toolbarLeftRef: (el: HTMLDivElement) => void;
   toolbarRightRef: (el: HTMLDivElement) => void;
@@ -368,6 +369,7 @@ export function ChatInputMainToolbar(props: ChatInputMainToolbarProps) {
           hideIdle={!props.showMicControl}
           onVisibilityChange={props.onDictationVisibilityChange}
           onActivationChange={props.onDictationActivationChange}
+          onFailure={props.onDictationFailure}
         />
         <Show when={props.showAttachmentsControl}>
           <AttachButton onAttach={props.onAttach} />

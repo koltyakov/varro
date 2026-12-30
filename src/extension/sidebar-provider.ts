@@ -203,6 +203,7 @@ import { SessionTitleFallback } from './session-title-fallback';
 import { SessionTrashManager } from './session-trash-manager';
 import { createSidebarProviderActions } from './sidebar-provider-actions';
 import { DictationIntegration } from './dictation-integration';
+import { DictationPolishService } from './dictation-polish-service';
 import { LegacySessionImport } from './legacy-session-import';
 import { SidebarProviderBridge } from './sidebar-provider-bridge';
 import { SidebarProviderContextFiles } from './sidebar-provider-context-files';
@@ -360,6 +361,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly sessionReadState: SessionReadStateStore;
   private readonly draftImages: DraftImageStore;
   private readonly hiddenSessions: HiddenSessionManager;
+  private readonly dictationPolish: DictationPolishService;
   private readonly internalHelperCleanupCoordinator = new InternalHelperCleanupCoordinator();
   private readonly autoApproveJudge: AutoApproveJudge;
   private readonly decisionProviders: DecisionProviders;
@@ -825,6 +827,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           .getConfiguration('varro', repository)
           .get<string>('commitMessage.rules', '')
     );
+    this.dictationPolish = new DictationPolishService(
+      server,
+      this.hiddenSessions,
+      () => this.runtime.ensureServerStarted(),
+      () => this.activeChatModel,
+      isOpenAIPro
+    );
     this.walkthroughService = new WalkthroughService(
       server,
       () => this.runtime.ensureServerStarted(),
@@ -1240,6 +1249,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       internalHelperCleanupCoordinator: this.internalHelperCleanupCoordinator,
       autoApproveJudge: this.autoApproveJudge,
       decisionProviders: this.decisionProviders,
+      dictationPolish: this.dictationPolish,
       sessionTitleFallback: this.sessionTitleFallback,
       readLocalSessionSummary: (sessionId) =>
         this.server.isAttachOnly

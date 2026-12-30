@@ -18,6 +18,7 @@ describe('auxiliary prompt tracing', () => {
     { purpose: 'followup' },
     { purpose: 'permission-judge' },
     { purpose: 'commit-message' },
+    { purpose: 'dictation-polish' },
     { purpose: 'session-title' },
     { purpose: 'side-question' },
     { purpose: 'background-process-judge' },

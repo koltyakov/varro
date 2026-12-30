@@ -227,6 +227,10 @@ const API_ROUTES: ApiRoute[] = [
     VARRO_API_ENDPOINTS.promptCompletion,
     ({ method, url }) => method === 'POST' && optionalDirectoryQuery(url)
   ),
+  route(
+    VARRO_API_ENDPOINTS.dictationPolish,
+    ({ method, url }) => method === 'POST' && optionalDirectoryQuery(url)
+  ),
   route(VARRO_API_ENDPOINTS.promptCompletionModels, methodsNoQuery('GET')),
   route(VARRO_API_ENDPOINTS.promptCompletionTest, methodsNoQuery('POST')),
   route(VARRO_API_ENDPOINTS.openCodeConfigDisableProvider, methodsNoQuery('POST')),

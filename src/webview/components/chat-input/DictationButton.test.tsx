@@ -42,6 +42,7 @@ let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
 const focus = vi.fn();
 const activationChange = vi.fn<(controls: DictationControls | undefined) => void>();
+const failure = vi.fn<() => void>();
 const controls = () => {
   const current = activationChange.mock.calls.at(-1)?.[0];
   if (!current) throw new Error('Missing dictation controls');
@@ -106,6 +107,7 @@ function mount(remote = false) {
         focusComposer={focus}
         remote={remote}
         onActivationChange={activationChange}
+        onFailure={failure}
         onVisibilityChange={visibilityChange}
       />
     ),
@@ -434,6 +436,7 @@ describe('DictationButton', () => {
   });
 
   it('ignores unrelated responses and reports failures without replaying commands', () => {
+    failure.mockClear();
     mount();
     flushSolid();
     reply();
@@ -446,6 +449,7 @@ describe('DictationButton', () => {
     expect(button().disabled).toBe(true);
     reply(true, true, 'CLI failed');
     expect(mocks.feedback).toHaveBeenCalledWith('CLI failed');
+    expect(failure).toHaveBeenCalledTimes(1);
     expect(button().getAttribute('aria-pressed')).toBe('false');
     button().click();
     flushSolid();
@@ -454,6 +458,7 @@ describe('DictationButton', () => {
     expect(mocks.feedback).toHaveBeenLastCalledWith(
       "Handy didn't respond. It may still be recording. Check Handy before you try again."
     );
+    expect(failure).toHaveBeenCalledTimes(2);
     expect(mocks.post).toHaveBeenCalledTimes(3);
   });
 

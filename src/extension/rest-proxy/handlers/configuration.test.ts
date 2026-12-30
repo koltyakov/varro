@@ -54,6 +54,23 @@ describe('RestProxy configuration', () => {
     }
   );
 
+  it('polishes only valid dictation, in the workspace of the view', async () => {
+    const { proxy, callbacks } = createProxy();
+    const body = { text: 'um fix the parser', before: '', after: '' };
+    await proxy.handleRequest(makePayload(520, 'POST', '/varro/dictation-polish', body));
+    expect(callbacks.dictationPolish.polish).toHaveBeenCalledWith(
+      body,
+      '/repo',
+      expect.any(AbortSignal)
+    );
+    expectLastApiResponse(callbacks, { id: 520, data: { text: 'Polished.' } });
+    await proxy.handleRequest(
+      makePayload(521, 'POST', '/varro/dictation-polish', { ...body, text: ' ' })
+    );
+    expectLastApiResponse(callbacks, { id: 521, error: 'Invalid dictation polish request' });
+    expect(callbacks.dictationPolish.polish).toHaveBeenCalledOnce();
+  });
+
   it('rejects malformed test requests before inference', async () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(

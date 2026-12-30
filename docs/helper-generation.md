@@ -1,6 +1,6 @@
 # Stateless helper generation
 
-Text-based title fallback and commit-message generation first check the connected v2 server's
+Text-based title fallback, commit-message generation, and dictation polishing first check the connected v2 server's
 OpenAPI document for `/api/experimental/generate/text`, then
 `/api/experimental/generate`. When available, Varro sends one prompt with the
 selected provider, model, and variant, and validates the returned JSON before
@@ -19,7 +19,7 @@ see attachments. This reads the session context and counts toward session usage
 without adding a message. V1 sends the opening inline images to a hidden helper
 using the original model. Both paths respect `varro.chat.fallbackTitle`.
 
-For title fallback and commit messages, the existing helper-session path remains
+For title fallback, commit messages, and dictation polishing, the existing helper-session path remains
 available on v1, when the operation is absent, and when the v2 base runner rejects
 the exact selected model as unavailable (`400 Model unavailable`) or missing
 (`404 Model not found`) before contacting its provider.
@@ -44,6 +44,6 @@ the provider request count and session list using a local fixture provider.
 Run the focused contract checks with:
 
 ```sh
-npm run test -- src/extension/one-shot-generation.test.ts src/extension/followup-service.test.ts src/extension/session-title-fallback.test.ts src/extension/commit-message-service.test.ts src/extension/opencode/v2/adapter.test.ts
+npm run test -- src/extension/one-shot-generation.test.ts src/extension/followup-service.test.ts src/extension/session-title-fallback.test.ts src/extension/commit-message-service.test.ts src/extension/dictation-polish-service.test.ts src/extension/opencode/v2/adapter.test.ts
 VARRO_OPENCODE_TEST_BINARY=/path/to/opencode npm run test -- src/extension/opencode-v2.integration.test.ts
 ```

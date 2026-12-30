@@ -105,6 +105,7 @@ import alignRightIcon from 'iconoir/icons/align-right.svg';
 import xmarkIcon from 'iconoir/icons/xmark.svg';
 import xmarkCircleIcon from 'iconoir/icons/xmark-circle.svg';
 import xmarkCircleSolidIcon from 'iconoir/icons/xmark-circle-solid.svg';
+import smoothOutIcon from '../assets/smooth-out.svg';
 
 export {
   activityIcon,
@@ -192,6 +193,7 @@ export {
   settingsIcon,
   shareAndroidIcon,
   shareIosIcon,
+  smoothOutIcon,
   sparksIcon,
   squareIcon,
   taskListIcon,

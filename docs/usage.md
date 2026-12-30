@@ -352,6 +352,12 @@ Continuous dictation uses Hex's desktop microphone and a temporary local Hex hel
 
 With Handy, remote Hex models or Hex versions without desktop audio streaming, click **Done** or the mic again to have the app insert the recording into the focused composer. Click **Cancel** or right-click the mic to cancel. Disable Handy's Auto Submit to review text before sending.
 
+To clean up what you said, click the icon to the left of **Cancel** in the recording row instead of **Done**. Varro finishes the recording, then asks a helper model to remove filler words, repetitions and false starts and to fix grammar and misheard words. Only the text from this recording changes. Undo brings back your own words. **Cancel**, or any edit while Varro is polishing, keeps the text as dictated.
+
+Handy, Wispr Flow and some Hex setups insert the whole recording only after you stop. The button then waits for that text, however much of the draft was there before, and polishes it when it arrives. While it waits, a long recording stays in the prompt as text instead of becoming an attachment. Text you typed or dictated earlier is kept, and Varro adds a missing space where the two meet.
+
+Polishing sends the dictated text and up to 2,000 characters of the draft on each side to the model. Varro picks the model like [commit messages](#generate-commit-messages) do, but without a setting of its own: OpenCode's `small_model`, then GPT Luna, then the active chat model at low reasoning. It does not add anything to your chats.
+
 Press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) while a Varro chat has focus to start dictating, and again to finish. It does the same as clicking the mic, also when a narrow composer hides the mic. To change the key, open **Preferences: Open Keyboard Shortcuts**, search for `Varro: Toggle Dictation` and edit its keybinding. You can also add it to `keybindings.json`:
 
 ```json

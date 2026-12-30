@@ -52,6 +52,19 @@ describe('HiddenSessionManager', () => {
     expect(manager.isHidden('completion-legacy')).toBe(true);
     expect(manager.isHidden('ordinary')).toBe(false);
   });
+  it('rediscovers dictation helpers after reload', () => {
+    const manager = new HiddenSessionManager();
+    manager.observeSessionList([
+      { id: 'dictation-metadata', metadata: { varroInternal: 'dictation-polish' } },
+      {
+        id: 'dictation-title',
+        title: 'Varro dictation polish: 1',
+        permission: legacyJudgePermission,
+      },
+      { id: 'ordinary', title: 'Varro dictation polish: 1' },
+    ]);
+    expect([...manager.hiddenSessionIds()]).toEqual(['dictation-metadata', 'dictation-title']);
+  });
   it('hides sessions whose create or update event matches a pending title', () => {
     const manager = new HiddenSessionManager();
     manager.registerPendingTitle('Generated title');

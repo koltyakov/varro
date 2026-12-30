@@ -2,6 +2,7 @@ import { resolve as resolvePath } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import {
   COMMIT_MESSAGE_SESSION_METADATA,
+  DICTATION_POLISH_SESSION_METADATA,
   PERMISSION_JUDGE_SESSION_METADATA,
   PROMPT_COMPLETION_SESSION_METADATA,
 } from './hidden-session-manager';
@@ -36,6 +37,7 @@ export function readLocalSessionDirectories(
     hiddenIDs,
     helpers: [
       COMMIT_MESSAGE_SESSION_METADATA.varroInternal,
+      DICTATION_POLISH_SESSION_METADATA.varroInternal,
       PERMISSION_JUDGE_SESSION_METADATA.varroInternal,
       PROMPT_COMPLETION_SESSION_METADATA.varroInternal,
     ],

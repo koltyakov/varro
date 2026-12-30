@@ -55,6 +55,10 @@ import type {
   PromptCompletionRequest,
   PromptCompletionTestResult,
 } from '../../shared/prompt-completion';
+import {
+  POLISH_REQUEST_TIMEOUT_MS,
+  type DictationPolishRequest,
+} from '../../shared/dictation-polish';
 import { validateFileDiffs } from './validate-diffs';
 import type {
   Session,
@@ -1185,6 +1189,17 @@ export const client = {
         withDirectory(VARRO_API_ENDPOINTS.promptCompletion, options.directory),
         body,
         { signal: options.signal, timeoutMs: 10_000, retries: 0 }
+      );
+    },
+    async polishDictation(
+      body: DictationPolishRequest,
+      options: { signal: AbortSignal; directory?: string }
+    ): Promise<{ text: string }> {
+      return apiCall(
+        'POST',
+        withDirectory(VARRO_API_ENDPOINTS.dictationPolish, options.directory),
+        body,
+        { signal: options.signal, timeoutMs: POLISH_REQUEST_TIMEOUT_MS, retries: 0 }
       );
     },
     async testPromptCompletion(

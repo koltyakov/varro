@@ -144,7 +144,11 @@ alive in the same step as its consumer. Limits exclude machine sleep. On macOS t
 prevents idle sleep; closing the lid still suspends it.
 
 1. Start the run in a background shell on its machine. Use a new `--out` directory for each attempt.
-   On a worker, use a tracked Control task with a timeout above the run and cleanup limits combined:
+   On a worker, use a tracked Control task with a timeout above the run and cleanup limits combined.
+   Use the Node.js version pinned under `volta` in `package.json` on every machine, and record
+   `node -p "process.execPath + ' ' + process.version"` with the results. On Linux workers start it
+   through a login shell (`bash -lc`) or by its full path: a plain `node` can be the distribution's
+   build. Ubuntu's 24.19.0 package delays idle `fetch` calls by up to 30 seconds:
 
    ```sh
    node scripts/ai-run.mjs run --plan <plan.json> --out artifacts/ai-fuzzy/<run>/mac-1

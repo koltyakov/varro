@@ -19,7 +19,8 @@ export type PromptTraceContext = {
     | 'side-question'
     | 'background-process-judge'
     | 'prompt-completion'
-    | 'walkthrough';
+    | 'walkthrough'
+    | 'dictation-polish';
   sessionID?: string;
   requestID?: string;
   helperSessionID?: string;

@@ -9,6 +9,8 @@ export const COMMIT_MESSAGE_SESSION_TITLE_PREFIX = 'Varro commit message: ';
 export const COMMIT_MESSAGE_SESSION_METADATA = { varroInternal: 'commit-message' } as const;
 export const PROMPT_COMPLETION_SESSION_TITLE_PREFIX = 'Varro prompt completion: ';
 export const PROMPT_COMPLETION_SESSION_METADATA = { varroInternal: 'prompt-completion' } as const;
+export const DICTATION_POLISH_SESSION_TITLE_PREFIX = 'Varro dictation polish: ';
+export const DICTATION_POLISH_SESSION_METADATA = { varroInternal: 'dictation-polish' } as const;
 
 const DENY_ALL_PERMISSION_NAMES = [
   'read',
@@ -92,6 +94,8 @@ export function isInternalHelperSession(session: SessionSnapshot) {
     metadata?.varroInternal === PERMISSION_JUDGE_SESSION_METADATA.varroInternal ||
     metadata?.varroInternal === COMMIT_MESSAGE_SESSION_METADATA.varroInternal ||
     metadata?.varroInternal === PROMPT_COMPLETION_SESSION_METADATA.varroInternal ||
+    metadata?.varroInternal === DICTATION_POLISH_SESSION_METADATA.varroInternal ||
+    (title?.startsWith(DICTATION_POLISH_SESSION_TITLE_PREFIX) === true && hasHelperRules) ||
     (title?.startsWith(PROMPT_COMPLETION_SESSION_TITLE_PREFIX) === true && hasHelperRules) ||
     (title?.startsWith(PERMISSION_JUDGE_SESSION_TITLE_PREFIX) === true && hasHelperRules) ||
     (commitMessageSequence !== null && /^[1-9]\d*$/.test(commitMessageSequence) && hasHelperRules)

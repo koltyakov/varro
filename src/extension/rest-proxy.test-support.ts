@@ -211,6 +211,7 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
       judge: vi.fn(() => Promise.resolve({ decision: 'ask' as const, reason: 'test' })),
       resolveModel: vi.fn(() => Promise.resolve(null)),
     },
+    dictationPolish: { polish: vi.fn(() => Promise.resolve({ text: 'Polished.' })) },
     sessionTitleFallback: {
       trackUntitledCreation: vi.fn(),
       onExplicitRename: vi.fn(),
