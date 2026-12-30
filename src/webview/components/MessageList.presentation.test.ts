@@ -216,6 +216,9 @@ describe('streaming presentation handoff', () => {
     flushSolid();
     expect(container?.querySelector('[data-activity-part-id="long"]')).not.toBeNull();
     const tray = container?.querySelector('.assistant-active-activity-tray');
+    const badge = tray?.querySelector('.active-tool-count-badge');
+    expect(badge?.textContent).toBe('3');
+    expect(badge?.getAttribute('aria-label')).toBe('3 tools running');
     for (const expected of ['two', 'long', 'three', 'long']) {
       for (let frame = 0; frame < 70; frame += 1) {
         await vi.advanceTimersByTimeAsync(16);
@@ -231,6 +234,7 @@ describe('streaming presentation handoff', () => {
       }
       expect(container?.querySelector(`[data-activity-part-id="${expected}"]`)).not.toBeNull();
       expect(container?.querySelector('.assistant-active-activity-tray')).toBe(tray);
+      expect(tray?.querySelector('.active-tool-count-badge')).toBe(badge);
       expect(container?.querySelector('.assistant-active-activity-item.is-entering')).toBeNull();
     }
     expect(
@@ -239,6 +243,12 @@ describe('streaming presentation handoff', () => {
         .filter((part) => part.type === 'tool')
         .every((part) => part.state.status === 'running')
     ).toBe(true);
+    upsertPart(completeSearch(tools[1]!));
+    flushSolid();
+    expect(tray?.querySelector('.active-tool-count-badge')?.textContent).toBe('2');
+    upsertPart(completeSearch(tools[2]!));
+    flushSolid();
+    expect(tray?.querySelector('.active-tool-count-badge')).toBeNull();
   });
 
   it('keeps a running tool above text mounted while tools below the text rotate', async () => {

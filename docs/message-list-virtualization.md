@@ -607,6 +607,8 @@ them: next queued tool, long-running tool, next queued tool. Use known start or 
 Start each slot on paint. Hide rotated running tools without completing or grouping them. Group
 completed queued previews after their slot and hidden previewed tools on completion. Never rotate
 across segments. Stop timers when alternatives end, on interruption or turn/session replacement.
+While a segment runs more than one tool, overlay their count on its tray without affecting tray
+height. Exclude reasoning and keep the badge mounted through rotation.
 
 - Reuse the mounted tray at full height and opacity without entry or exit animation. After retention,
   group the tool and admit its replacement in the same update. Rotation skips collapse reserve and

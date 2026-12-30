@@ -158,7 +158,7 @@ function sameSet(previous: ReadonlySet<string>, next: ReadonlySet<string>) {
   return previous.size === next.size && [...next].every((key) => previous.has(key));
 }
 
-function sameMap(previous: ReadonlyMap<string, string>, next: ReadonlyMap<string, string>) {
+function sameMap<T>(previous: ReadonlyMap<string, T>, next: ReadonlyMap<string, T>) {
   return (
     previous.size === next.size && [...next].every(([key, value]) => previous.get(key) === value)
   );
@@ -169,7 +169,8 @@ type PresentationValue =
   | number
   | boolean
   | ReadonlySet<string>
-  | ReadonlyMap<string, string>;
+  | ReadonlyMap<string, string>
+  | ReadonlyMap<string, number>;
 
 // Deadlines are an imperative state machine. Its current values must advance
 // together inside one update, while Solid publishes the resulting UI atomically.
@@ -239,6 +240,10 @@ export class StreamingPresentation {
       equals: sameMap,
     }
   );
+  private readonly runningToolCountState = createPresentationState<ReadonlyMap<string, number>>(
+    new Map(),
+    { equals: sameMap }
+  );
 
   readonly version = this.revision[0];
   readonly pending = this.pendingState[0];
@@ -247,6 +252,8 @@ export class StreamingPresentation {
   readonly exitingActivity = this.exitingState[0];
   readonly hiddenParts = this.hiddenState[0];
   readonly textGeometry = this.textGeometryState[0];
+  /** Tools running together in a segment, keyed by the tool that currently holds its slot. */
+  readonly runningToolCounts = this.runningToolCountState[0];
 
   constructor(
     private readonly callbacks: {
@@ -571,6 +578,21 @@ export class StreamingPresentation {
       }
     }
     return segments;
+  }
+
+  private getRunningToolCounts(segments: Iterable<ActivitySegment>): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const { entries } of segments) {
+      let running = 0;
+      let shownKey: string | undefined;
+      for (const { item, phase } of entries) {
+        if (item.kind !== 'activity' || item.animateExit || phase === 'grouped') continue;
+        if (item.running) running += 1;
+        if (phase === 'visible') shownKey = item.key;
+      }
+      if (shownKey !== undefined && running > 1) counts.set(shownKey, running);
+    }
+    return counts;
   }
 
   private advanceToolRotation(
@@ -964,6 +986,7 @@ export class StreamingPresentation {
         this.exitingState[1](exiting);
         this.hiddenState[1](hidden);
         this.textGeometryState[1](textGeometry);
+        this.runningToolCountState[1](this.getRunningToolCounts(liveSegments));
         this.pendingState[1](pending);
         this.revision[1]((value) => value + 1);
         this.scheduled = this.scheduled.filter(

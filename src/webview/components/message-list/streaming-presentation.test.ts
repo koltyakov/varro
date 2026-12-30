@@ -279,6 +279,34 @@ describe('StreamingPresentation', () => {
     expect(exits.size).toBe(0);
   });
 
+  it('counts running tools on the visible tool of each segment through rotation', async () => {
+    update([]);
+    flushSolid();
+    const [above, long, two, three] = [tool('above'), tool('long'), tool('two'), tool('three')];
+    const boundary = text('Checking the runs.');
+    const thinking = activity('thinking', true);
+    update([above, thinking, boundary, long, two, three]);
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(2_900);
+    flushSolid();
+    for (let step = 0; step < 50; step += 1) {
+      const shown = [...queue.visibleActivity()].filter((key) => key !== above.key);
+      expect(shown).toHaveLength(1);
+      // The segment above runs one tool, and reasoning isn't a tool.
+      expect([...queue.runningToolCounts()]).toEqual([[shown[0], 3]]);
+      await vi.advanceTimersByTimeAsync(100);
+      flushSolid();
+    }
+
+    const finish = (item: typeof long) => ({ ...item, running: false, durationMs: 9_000 });
+    update([above, thinking, boundary, long, two, finish(three)]);
+    flushSolid();
+    expect([...queue.runningToolCounts().values()]).toEqual([2]);
+    update([above, thinking, boundary, long, finish(two), finish(three)]);
+    flushSolid();
+    expect(queue.runningToolCounts().size).toBe(0);
+  });
+
   it('gives a queued completed tool one second before grouping it and returning to the long tool', async () => {
     update([]);
     flushSolid();
@@ -1018,6 +1046,7 @@ describe('StreamingPresentation', () => {
       for (let step = 0; step < 100; step += 1) {
         expect([...queue.visibleActivity()]).toEqual([above.key, below.key]);
         expect([...queue.hiddenParts()]).toEqual([next.key]);
+        expect([...queue.runningToolCounts()]).toEqual([[below.key, 2]]);
         await vi.advanceTimersByTimeAsync(100);
         flushSolid();
       }

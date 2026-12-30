@@ -407,6 +407,7 @@ export function AssistantMessageContent(props: {
   exitingActivityPartKeys?: ReadonlySet<string>;
   visibleActiveActivityPartKeys?: ReadonlySet<string>;
   groupedActiveActivityPartKeys?: ReadonlySet<string>;
+  runningToolCounts?: ReadonlyMap<string, number>;
   keepReasoningInline?: boolean;
   expandReasoning?: boolean;
 }) {
@@ -903,6 +904,13 @@ export function AssistantMessageContent(props: {
         item().parts.some((part) =>
           props.exitingActivityPartKeys?.has(getAssistantActivityPartKey(part))
         );
+      const runningToolCount = createMemo(() => {
+        for (const part of item().parts) {
+          const count = props.runningToolCounts?.get(getAssistantActivityPartKey(part));
+          if (count !== undefined) return count;
+        }
+        return undefined;
+      });
       let viewport: HTMLDivElement | undefined;
       onSettled(() => (viewport ? prepareActiveActivityItemsViewport(viewport) : undefined));
       createEffect(
@@ -1014,6 +1022,17 @@ export function AssistantMessageContent(props: {
             class="assistant-active-activity-items"
             data-max-visible-items={MAX_VISIBLE_ACTIVE_ACTIVITY_ITEMS}
           />
+          <Show when={runningToolCount()}>
+            {(count) => (
+              <span
+                class="active-tool-count-badge"
+                role="img"
+                aria-label={`${count()} tools running`}
+              >
+                {count()}
+              </span>
+            )}
+          </Show>
         </div>
       );
     }

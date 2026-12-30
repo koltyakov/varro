@@ -253,10 +253,9 @@
   }
 }
 
-.prompt-number-badge {
+.prompt-number-badge,
+.active-tool-count-badge {
   position: absolute;
-  top: -4px;
-  left: 0;
   z-index: var(--z-lifted);
   display: inline-flex;
   align-items: center;
@@ -278,10 +277,22 @@
   pointer-events: none;
 }
 
+.prompt-number-badge {
+  top: -4px;
+  left: 0;
+}
+
+.active-tool-count-badge {
+  right: -4px;
+  bottom: -4px;
+  background: #5f5f5f;
+  color: white;
+}
+
 .user-message-continuation .prompt-number-badge,
 .prompt-number-badge-continuation {
   background: #999;
-  color: #333;
+  color: black;
 }
 
 .assistant-turn-content {

@@ -775,3 +775,49 @@ for (const [place, row, tool, input, title] of [
     expect(Math.abs(sweeps.down.narrowestWithout - sweeps.fitting)).toBeLessThanOrEqual(1);
   });
 }
+
+for (const theme of ['dark', 'light']) {
+  test(`counts running tools on the active tool card without clipping: ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 800 });
+    await page.goto(
+      `/e2e/harness/index.html?scenario=tool-cards&activeTray=1&activeTrayCount=3&theme=${theme}`
+    );
+    const tray = page.locator('.assistant-active-activity-tray');
+    const badge = tray.getByRole('img', { name: '3 tools running' });
+    await expect(badge).toHaveText('3');
+    await badge.scrollIntoViewIfNeeded();
+
+    const geometry = await badge.evaluate((element) => {
+      const trayElement = element.closest<HTMLElement>('.assistant-active-activity-tray')!;
+      const box = element.getBoundingClientRect();
+      const trayBox = trayElement.getBoundingClientRect();
+      let clippedBottom = Infinity;
+      let clippedRight = Infinity;
+      for (let parent = trayElement.parentElement; parent; parent = parent.parentElement) {
+        const { contain, overflowX, overflowY } = getComputedStyle(parent);
+        const contained = /paint|content|strict/.test(contain);
+        const parentBox = parent.getBoundingClientRect();
+        if (contained || overflowY !== 'visible')
+          clippedBottom = Math.min(clippedBottom, parentBox.bottom);
+        if (contained || overflowX !== 'visible')
+          clippedRight = Math.min(clippedRight, parentBox.right);
+      }
+      const height = trayBox.height;
+      (element as HTMLElement).style.display = 'none';
+      const heightWithoutBadge = trayElement.getBoundingClientRect().height;
+      (element as HTMLElement).style.display = '';
+      return {
+        right: box.right - trayBox.right,
+        bottom: box.bottom - trayBox.bottom,
+        clearance: Math.min(clippedBottom - box.bottom, clippedRight - box.right),
+        heightChange: height - heightWithoutBadge,
+      };
+    });
+    expect(geometry.right).toBeCloseTo(4, 0);
+    expect(geometry.bottom).toBeCloseTo(4, 0);
+    expect(geometry.clearance).toBeGreaterThanOrEqual(0);
+    expect(geometry.heightChange).toBe(0);
+  });
+}

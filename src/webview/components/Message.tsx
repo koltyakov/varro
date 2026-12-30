@@ -863,6 +863,7 @@ export function Message(props: {
                   exitingActivityPartKeys={props.exitingActivityPartKeys}
                   visibleActiveActivityPartKeys={props.visibleActiveActivityPartKeys}
                   groupedActiveActivityPartKeys={props.groupedActiveActivityPartKeys}
+                  runningToolCounts={props.presentation?.runningToolCounts()}
                   keepReasoningInline={props.keepReasoningInline}
                   expandReasoning={props.expandReasoning}
                 />
