@@ -670,7 +670,8 @@ test(
     // Replace the function rather than proxying it: execFile's non-configurable
     // promisify implementation otherwise keeps invoking the original command.
     childProcess.execFile = (_command, _args, options, callback) => {
-      assert.equal(options.timeout, 5_000);
+      // The Windows process inventory has a longer deadline.
+      assert.equal(options.timeout, process.platform === 'win32' ? 15_000 : 5_000);
       return setTimeout(() => callback(new Error('cleanup deadline expired')), 20);
     };
     syncBuiltinESMExports();

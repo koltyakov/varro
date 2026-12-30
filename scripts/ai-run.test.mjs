@@ -158,14 +158,22 @@ test('reports nonzero exits and missing executables without stopping the run', a
 });
 
 test('prints progress while a quiet step is still running', async () => {
-  const { lines } = await run(
+  // Process snapshots can take seconds on Windows, so end the step on the line, not on a timer.
+  const reported = new AbortController();
+  await run(
     {
       quietMinutes: seconds(0.2),
-      steps: [{ id: 'silent', command: script('setTimeout(() => {}, 1200)') }],
+      steps: [{ id: 'silent', command: script(HANG) }],
     },
-    { progressMs: 100 }
+    {
+      progressMs: 100,
+      signal: reported.signal,
+      print: (line) => {
+        if (/RUNNING 0\/1 .*silent .*QUIET/.test(line)) reported.abort();
+      },
+    }
   );
-  assert.ok(lines.some((line) => /RUNNING 0\/1 .*silent .*QUIET/.test(line)));
+  assert.ok(reported.signal.aborted);
 });
 
 test('skip and stop requests end the current step', async () => {
@@ -184,7 +192,9 @@ test('skip and stop requests end the current step', async () => {
     print: () => {},
   });
   const waitFor = async (id) => {
-    for (let i = 0; i < 200; i++) {
+    // Stopping the previous step takes several process snapshots, which are slow on Windows.
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
       const status = await readRunStatus(out).catch(() => null);
       if (status?.steps.find((step) => step.id === id).state === 'running') return;
       await new Promise((resolve) => setTimeout(resolve, 25));
