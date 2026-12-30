@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { getSessionPermissionRulesForMode } from '../../src/shared/permission-rules';
 import edition from './edition.json' with { type: 'json' };
 
 // The recorder bundles this module in place of the network transport, only in its
@@ -188,7 +189,7 @@ export class OpenCodeServer extends EventEmitter {
     const session = this.session(featuresID, 'OpenCode Features Test with Image-Based Question');
     session.time = { created: start, updated: end };
     this.event('session.created', { info: session });
-    const model = edition.openingModel;
+    const model = edition.releaseModel;
     const image = (file) => ({
       type: 'file',
       mime: 'image/png',
@@ -294,7 +295,7 @@ export class OpenCodeServer extends EventEmitter {
 
   seedExchange(sessionID, prompt, text, size, age = 0) {
     const agent = 'build';
-    const model = edition.openingModel;
+    const model = sessionID === 'ses_routing' ? edition.releaseModel : edition.openingModel;
     // Earlier work with realistic duration, cached tokens and change totals.
     const created = Date.now() - age - 10 * 60_000;
     const user = this.message(sessionID, { role: 'user', agent, model, time: { created } }, [
@@ -333,7 +334,8 @@ export class OpenCodeServer extends EventEmitter {
       projectID: 'control',
       version: '2',
       time: { created: now - 15 * 60_000, updated: now },
-      permission: [],
+      permission: getSessionPermissionRulesForMode('auto', 'create'),
+      metadata: { varro: { permissionMode: 'auto' } },
     };
     this.sessions.push(item);
     this.messages.set(id, []);
@@ -412,7 +414,8 @@ export class OpenCodeServer extends EventEmitter {
       id: 'per_read',
       permission: 'read',
       patterns: ['docs/browser.md'],
-      metadata: { path: 'docs/browser.md' },
+      // A server-required decision stays interactive in Auto approve.
+      metadata: { path: 'docs/browser.md', required: true },
     });
     this.part(answer, {
       type: 'text',
@@ -436,7 +439,8 @@ export class OpenCodeServer extends EventEmitter {
   }
   async reply(payload, first) {
     const sessionID = rootID;
-    const model = payload.model ?? edition.selected;
+    // Prompt requests carry reasoning separately; messages include it on the model.
+    const model = { ...payload.model, variant: payload.variant };
     const agent = 'build';
     this.statusEvent(sessionID, 'busy');
     const user = this.message(
@@ -810,11 +814,12 @@ export class OpenCodeServer extends EventEmitter {
         },
       };
     if (method === 'POST' && id === rootID && action === 'prompt_async') {
+      const expectedModel = this.turn < 2 ? edition.openingModel : edition.releaseModel;
       if (
-        body.model?.providerID !== edition.selected.providerID ||
-        body.model?.modelID !== edition.selected.modelID
+        body.model?.providerID !== expectedModel.providerID ||
+        body.model?.modelID !== expectedModel.modelID
       )
-        throw new Error(`Expected prompts to use ${edition.selected.modelID}`);
+        throw new Error(`Expected prompt to use ${expectedModel.modelID}`);
       if (this.steering && body.parts.some((part) => part.text?.includes(edition.steerPrompt))) {
         this.steering.resolve(body);
         return null;

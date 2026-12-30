@@ -2,11 +2,6 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { expect } from '@playwright/test';
-import edition from './edition.json' with { type: 'json' };
-
-// The pointer overlay spends `cursorMs` travelling before every input action.
-// Overlap that travel with the preceding pause so transitions start early.
-const hold = (ms) => wait(Math.max(0, ms - edition.cursorMs));
 
 async function surface(page, name) {
   let result;
@@ -35,7 +30,7 @@ async function surface(page, name) {
   return result;
 }
 
-async function verifyModelCatalog(panel) {
+async function verifyModelCatalog(panel, edition) {
   const groups = panel.locator('.models-provider');
   await expect(groups.locator('.models-provider-name')).toHaveText(
     edition.providers.map((p) => p.name)
@@ -82,15 +77,26 @@ async function verifyModelCatalog(panel) {
   );
 }
 
-export async function playTour({ page, workspace, shot, still, checkNarrowWidth, runCommand }) {
+export async function playTour({
+  edition,
+  page,
+  workspace,
+  shot,
+  still,
+  checkNarrowWidth,
+  runCommand,
+}) {
+  // Overlap pointer travel with the preceding pause.
+  const hold = (ms) => wait(Math.max(0, ms - edition.cursorMs));
   let view = await surface(page, 'sidebar');
   // The side panel stays available after the main chat moves to an editor.
   const sidebarView = view;
   const composer = () => view.getByRole('textbox', { name: 'Message composer' }).first();
   const followup = () => view.getByRole('button', { name: edition.followup.title, exact: true });
-  const model = edition.providers
-    .find((p) => p.id === edition.selected.providerID)
-    .models.find((m) => m.id === edition.selected.modelID);
+  const modelName = ({ providerID, modelID }) =>
+    edition.providers.find((p) => p.id === providerID).models.find((m) => m.id === modelID).name;
+  const opening = modelName(edition.openingModel);
+  const release = modelName(edition.releaseModel);
   const picker = view.locator('.model-picker-btn');
   const panel = view.locator('.models-panel');
   const session = view.locator('.session-item').filter({ hasText: edition.title });
@@ -199,11 +205,9 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
   await expect(view.locator('.chat-header-title-text').first()).toHaveText(edition.title);
   await expect(view.locator('.chat-turn-user').first()).toContainText(edition.openingQuestion);
   await expect(view.locator('.chat-turn-assistant').first().locator('p').first()).toBeInViewport();
-  // Start in the asking mode so the release turn shows a permission request.
-  await expect(view.locator('.permission-mode-button')).toHaveAttribute(
-    'data-permission-mode',
-    'default'
-  );
+  const mode = view.locator('.permission-mode-button');
+  await expect(mode).toHaveAttribute('data-permission-mode', 'auto');
+  await expect(picker).toContainText(opening);
   await shot('configure-models', 2.4, async () => {
     await picker.click();
     const manage = view.getByRole('button', { name: 'Manage models' });
@@ -212,10 +216,10 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
     await manage.click();
     await expect(panel.getByRole('checkbox', { name: /Auto-approve decisions/ })).toBeChecked();
     await expect(panel.getByRole('button', { name: 'TypeSafe Jev' })).toBeInViewport();
-    await verifyModelCatalog(panel);
+    await verifyModelCatalog(panel, edition);
     // Show the per-model routing menu rather than resting on a badge tooltip.
     await hold(800);
-    await panel.locator('.models-model-row').filter({ hasText: model.name }).first().click({
+    await panel.locator('.models-model-row').filter({ hasText: opening }).first().click({
       button: 'right',
     });
     const menu = view.locator('.models-context-menu').first();
@@ -232,8 +236,7 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
     }
     await expect(panel).toBeHidden();
   });
-  // The session opens on the demo model, so nothing is picked on camera.
-  await expect(picker).toContainText(model.name);
+  await expect(picker).toContainText(opening);
   await shot('02-ask-about-the-tab', 2.4, async () => {
     const activeFile = view
       .locator('.chat-attachment-chip')
@@ -314,6 +317,21 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
     // Dismiss by clicking into the composer, where the pointer goes next.
     await clickComposerInput();
     await expect(popup).toBeHidden();
+  });
+  await shot('switch-to-astra', 1.6, async () => {
+    await picker.click();
+    const option = view.getByRole('button', { name: release, exact: true });
+    await option.hover();
+    await hold(edition.readPauseMs);
+    await option.click();
+    await expect(picker).toContainText(release);
+    const level = view.getByLabel('Thinking level');
+    if ((await level.innerText()) !== 'High') {
+      await level.click();
+      await view.getByRole('button', { name: 'High', exact: true }).click();
+    }
+    await expect(level).toHaveText('High');
+    await hold(edition.readPauseMs);
   });
   await shot('compose-with-context', 2.4, async () => {
     await composer().click();
@@ -411,18 +429,19 @@ export async function playTour({ page, workspace, shot, still, checkNarrowWidth,
     await view.getByText(edition.releaseReply, { exact: true }).last().waitFor();
     await hold(edition.readPauseMs);
   });
-  await shot('auto-approve', 2.4, async () => {
-    const mode = view.locator('.permission-mode-button');
+  await shot('full-access', 1.8, async () => {
+    await expect(mode).toHaveAttribute('data-permission-mode', 'auto');
     await mode.click();
     await still('permissions', {
       locator: view.locator('.permission-mode-popover'),
       style: hideTranscript,
     });
-    const auto = view.locator('[data-permission-mode-option="auto"]');
-    await auto.hover();
+    const full = view.locator('[data-permission-mode-option="full"]');
+    await full.hover();
     await hold(edition.readPauseMs);
-    await auto.click();
-    await expect(mode).toHaveAttribute('data-permission-mode', 'auto');
+    await full.click();
+    await expect(mode).toHaveAttribute('data-permission-mode', 'full');
+    await hold(edition.readPauseMs);
     await composer().pressSequentially(edition.savePrompt, { delay: 18 });
     await hold(1200);
     await pressKey(composer(), 'Enter', '⏎ Enter');

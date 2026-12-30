@@ -342,8 +342,8 @@ function TodoItem(props: { todo: NormalizedTodo }) {
             <path
               d="M5 8.25l2.25 2.25L11 6.5"
               fill="none"
-              stroke="var(--vscode-button-foreground, #ffffff)"
-              stroke-width="1.6"
+              stroke="var(--color-vscode-bg)"
+              stroke-width="1.8"
               stroke-linecap="round"
               stroke-linejoin="round"
             />

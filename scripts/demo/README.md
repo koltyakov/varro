@@ -1,7 +1,8 @@
 # Record the Varro demo
 
-Run from Varro with VS Code, Git, FFmpeg with libx264, and ffprobe installed.
+Run from Varro with VS Code, Git, OpenCode v2, FFmpeg with libx264 and libx264rgb, and ffprobe installed.
 Set `VARRO_VSCODE_EXECUTABLE` to the GUI executable for a nonstandard install.
+Set `VARRO_DEMO_OPENCODE` if your v2 CLI is named something other than `opencode`.
 
 ```sh
 npm install
@@ -18,7 +19,7 @@ The command prints a directory under `artifacts/demo/`:
 
 | Output | Use |
 | --- | --- |
-| `hero.gif` | Looping preview for GitHub and Marketplace READMEs. Workbench resolution, 8 fps, 64 undithered colors. |
+| `hero.gif` | Looping preview for GitHub and Marketplace READMEs. Workbench resolution, 8 fps, 256 palette entries, no dithering. |
 | `hero.mp4` | Same cut and resolution as video. |
 | `tour.mp4` | Full presentation at normal speed. |
 | Named MKV shots | Lossless browser frames. Identical still frames compress well in the GIF. |
@@ -35,8 +36,12 @@ Edit [edition.json](./edition.json) and bump `edition` when publishing a new cut
 - Set prompts, replies, follow-up, reading pauses and streaming cadence. `cursorMs` overlaps
   the pause before each action; the pause is the whole gap. Keep `window` small so the sidebar
   fills a large share of the frame.
-- Keep `openingModel` for seeded history equal to `selected` for all sends. Order `providers`
-  and `models` as in the reference screenshot. Model `hidden` means unchecked; provider
+- Before launch, [models.mjs](./models.mjs) uses the local `opencode api model.list` catalog
+  to resolve Claude aliases and the newest enabled, active standard GPT Astra. The recording
+  stops if Opus or Astra is missing. Only the display fields used by the demo enter the fixture.
+  The tour starts on Opus in Auto approve, switches to Astra for the release note and selects
+  Full access before saving. Only the disposable profile uses these permissions.
+- Model `hidden` means unchecked; provider
   `hidden` removes the picker entry while retaining its rows.
 - `displayName` renames a model. `audio` and `video` add input badges. `catalogOnly` supplies
   unlisted OpenRouter IDs so its header counts additions. `routes` adds OpenAI row badges.

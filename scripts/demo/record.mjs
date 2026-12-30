@@ -14,7 +14,7 @@ import {
   resolveVscodeExecutable,
 } from '../vscode-launch-process.mjs';
 import { prepareTestWindow } from '../vscode-test-window.mjs';
-import edition from './edition.json' with { type: 'json' };
+import { resolveEdition } from './models.mjs';
 import { prepareWorkspace } from './workspace.mjs';
 import { playTour } from './tour.mjs';
 
@@ -25,6 +25,12 @@ let viewport;
 const executable = await resolveVscodeExecutable('the VS Code GUI executable');
 await run('ffmpeg', ['-version']);
 await run('ffprobe', ['-version']);
+const { stdout: catalog } = await run(
+  process.env.VARRO_DEMO_OPENCODE ?? 'opencode',
+  ['api', 'model.list', '--param', `directory=${process.cwd()}`],
+  { timeout: 20000, maxBuffer: 16 * 1024 * 1024 }
+);
+const edition = resolveEdition(JSON.parse(catalog).data);
 const opencodeVersion = await latestOpenCodeVersion();
 const artifacts = path.join(root, 'artifacts/demo');
 await mkdir(artifacts, { recursive: true });
@@ -56,10 +62,8 @@ async function latestOpenCodeVersion() {
 const encoder = (args) =>
   run('ffmpeg', ['-nostdin', '-loglevel', 'error', '-n', ...args], { cwd: output });
 
-// Stores screencast frames losslessly at a constant 30 fps, repeating the last
-// frame until the next one arrives. Playwright's own recorder re-encodes with
-// real-time VP9, whose noise repaints static pixels and bloats the GIF; the
-// browser's JPEG frames are identical whenever the screen is.
+// Keep the browser's PNG frames in RGB until export. Chroma subsampling can
+// turn thin colored icon strokes gray before the GIF palette even sees them.
 function captureShot(file) {
   const fps = 30;
   const ffmpeg = spawn(
@@ -72,19 +76,19 @@ function captureShot(file) {
       '-f',
       'image2pipe',
       '-c:v',
-      'mjpeg',
+      'png',
       '-framerate',
       String(fps),
       '-i',
       'pipe:0',
       '-c:v',
-      'libx264',
+      'libx264rgb',
       '-qp',
       '0',
       '-preset',
       'ultrafast',
       '-pix_fmt',
-      'yuv444p',
+      'rgb24',
       file,
     ],
     { stdio: ['pipe', 'ignore', 'inherit'] }
@@ -106,12 +110,11 @@ function captureShot(file) {
       ffmpeg.stdin.write(last);
   }
   return {
-    // Stay synchronous: Playwright holds the next frame until this returns, so
-    // waiting on ffmpeg here would make the capture lag behind the screen.
-    frame({ data, timestamp }) {
+    frame({ data, metadata }) {
+      const timestamp = metadata.timestamp * 1000;
       start ??= timestamp;
       if (last) fill(timestamp);
-      last = data;
+      last = Buffer.from(data, 'base64');
     },
     async stop() {
       if (!last) throw new Error(`No frames captured for ${file}`);
@@ -224,6 +227,10 @@ try {
       {
         name: 'demo-data',
         setup(context) {
+          context.onLoad({ filter: /[/\\]demo[/\\]edition\.json$/ }, () => ({
+            loader: 'json',
+            contents: JSON.stringify(edition),
+          }));
           context.onResolve(
             { filter: /^\.\/(?:server|provider-limits\/service|decision-providers)$/ },
             (args) =>
@@ -268,7 +275,7 @@ try {
     'security.workspace.trust.enabled': false,
     'varro.server.autoStart': false,
     'varro.server.autoUpdate': false,
-    'varro.permissions.defaultMode': 'default',
+    'varro.permissions.defaultMode': 'auto',
     'varro.followups.model': edition.routes.followup,
     'varro.commitMessage.model': edition.routes.commit,
     'varro.permissions.approveModel': edition.routes.approve,
@@ -312,6 +319,7 @@ try {
     executable,
     [
       ...testWindow.args,
+      '--force-color-profile=srgb',
       `--user-data-dir=${profile}`,
       `--extensions-dir=${path.join(scratch, 'empty-extensions')}`,
       `--extensionDevelopmentPath=${extension}`,
@@ -377,12 +385,21 @@ try {
     return width;
   }
   const sidebarWidthPx = await checkNarrowWidth();
+  const screen = await context.newCDPSession(page);
+  screen.on('Page.screencastFrame', ({ sessionId }) => {
+    void screen.send('Page.screencastFrameAck', { sessionId });
+  });
 
   // `hero` is the playback speed in the short cut, or false to leave the shot out.
   async function shot(id, hero, action) {
     process.stdout.write(`  ${id}\n`);
     const capture = captureShot(path.join(output, `${id}.mkv`));
-    await page.screencast.start({ onFrame: capture.frame, size: viewport, fps: 30, quality: 100 });
+    screen.on('Page.screencastFrame', capture.frame);
+    await screen.send('Page.startScreencast', {
+      format: 'png',
+      maxWidth: viewport.width,
+      maxHeight: viewport.height,
+    });
     // Show the pointer travelling to each target and a ring on each click, so
     // panels never appear to open or collapse on their own. Playwright waits
     // this long before every input action while the pointer moves.
@@ -400,7 +417,8 @@ try {
       // Let the last change reach the capture before it stops.
       await delay(300);
     } finally {
-      await page.screencast.stop();
+      await screen.send('Page.stopScreencast');
+      screen.off('Page.screencastFrame', capture.frame);
       await capture.stop();
     }
     shots.push({ id, hero });
@@ -444,6 +462,7 @@ try {
     }
   }
   await playTour({
+    edition,
     page,
     workspace,
     shot,
@@ -461,7 +480,7 @@ try {
     ...hero.inputs,
     '-filter_complex',
     `${hero.graph},fps=8,mpdecimate=max=4,split[a][b];` +
-      '[a]palettegen=max_colors=64:stats_mode=diff[p];' +
+      '[a]palettegen=max_colors=256:stats_mode=diff[p];' +
       '[b][p]paletteuse=dither=none:diff_mode=rectangle',
     '-loop',
     '0',
