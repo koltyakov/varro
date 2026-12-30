@@ -81,6 +81,7 @@ describe('readExtensionConfigState', () => {
       busySendMode: 'queue',
       draftScope: 'shared',
       followupsEnabled: true,
+      shellTitlesEnabled: true,
       debugShowQuotaWarning: false,
       debugResetWarningDays: 5,
       promptCacheWarningTokens: 300_000,
@@ -162,6 +163,15 @@ describe('readExtensionConfigState', () => {
     expect(readExtensionConfigState().followupsEnabled).toBe(false);
     mocks.values.set('varro.followups.enabled', true);
     expect(readExtensionConfigState().followupsEnabled).toBe(true);
+  });
+
+  it('lets only user settings turn shell titles off', () => {
+    mocks.workspaceValues.set('varro.shellTitles.enabled', false);
+    mocks.folderValues.set('varro.shellTitles.enabled', false);
+    expect(readExtensionConfigState().shellTitlesEnabled).toBe(true);
+    mocks.values.set('varro.shellTitles.enabled', false);
+    mocks.workspaceValues.set('varro.shellTitles.enabled', true);
+    expect(readExtensionConfigState().shellTitlesEnabled).toBe(false);
   });
 
   it('no longer reads the removed follow-up keys', () => {

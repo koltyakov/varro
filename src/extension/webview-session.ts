@@ -626,6 +626,7 @@ export class WebviewSession {
       promptCompletionModel: config.promptCompletionModel,
       followupsEnabled: config.followupsEnabled,
       followupModel: config.followupModel,
+      shellTitlesEnabled: config.shellTitlesEnabled,
       debugShowQuotaWarning: config.debugShowQuotaWarning,
       debugResetWarningDays: config.debugResetWarningDays,
       promptCacheWarningTokens: config.promptCacheWarningTokens,

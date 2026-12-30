@@ -1431,6 +1431,7 @@ Utilities:
 - `varro.commitMessage.model` - provider/model used to generate commit messages; stored in VS Code user settings and selected from Varro's Models view
 - `varro.commitMessage.rules` - style and format instructions, resolved from user, workspace, and folder settings for the selected Git repository
 - `varro.walkthrough.model` - provider/model, optionally `#variant`, used for changes walkthroughs; empty uses the active chat's selected model and reasoning. Stored in VS Code user settings and selected with **Use for reviews** in Varro's Models view
+- `varro.shellTitles.enabled` - while a shell command runs in the background or for more than 3 seconds, describe it in a few words, for example `Running the parser tests`, instead of showing the command. Requires OpenCode V2 and uses an extra model request for each command. Varro asks only for commands you can see: the chat is open and the row is on screen. The command goes to a helper model with recognized credentials removed; Varro cannot recognize every secret. Hover over the row to see the command, or expand it. Finished commands show their own text again. User settings only; defaults to `true`
 - `varro.promptTracing.enabled` - add a `VARRO_TRACE_V1` attribution line to auxiliary inference prompts for compatible proxy hooks; user settings only; defaults to `false`. See [prompt tracing](prompt-tracing.md)
 
 ### Desktop notification clicks

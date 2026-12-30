@@ -17,6 +17,7 @@ import {
   parsePromptCompletionTestRequest,
 } from '../../../shared/prompt-completion';
 import { parseDictationPolishRequest } from '../../../shared/dictation-polish';
+import { parseShellTitleRequest } from '../../../shared/shell-title';
 import type { RestProxyCallbacks } from '../types';
 import type { SessionCatalog } from '../session-catalog';
 import { parseOpenCodeConfigRequest } from '../request-parsers';
@@ -39,6 +40,7 @@ export function matchConfiguration(
     | 'legacyFollowupPersistence'
     | 'getRequestGeneration'
     | 'dictationPolish'
+    | 'shellTitles'
   >,
   catalog: Pick<
     SessionCatalog,
@@ -157,6 +159,14 @@ export function matchConfiguration(
         parseDictationPolishRequest(payload.body),
         scopedWorkspaceDirectory ?? catalog.getCurrentWorkspacePath(),
         requestSignal
+      );
+      callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
+    };
+  if (method === 'POST' && requestPathname === VARRO_API_ENDPOINTS.shellTitle)
+    return async () => {
+      const data = await callbacks.shellTitles.generate(
+        parseShellTitleRequest(payload.body),
+        scopedWorkspaceDirectory ?? catalog.getCurrentWorkspacePath()
       );
       callbacks.postApiResponse(requestGeneration, { id: payload.id, data });
     };

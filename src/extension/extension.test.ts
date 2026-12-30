@@ -1754,6 +1754,7 @@ describe('extension manifest', () => {
         'varro.walkthrough.model',
         'varro.promptTracing.enabled',
         'varro.chat.fallbackTitle',
+        'varro.shellTitles.enabled',
         'varro.vscodeMcp.enableIntegration',
         'varro.vscodeMcp.enableBrowser',
       ],

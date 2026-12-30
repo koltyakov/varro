@@ -949,7 +949,9 @@ function computeToolFileChange(toolName: string, toolState: ToolState): FileChan
   const after = stringValue(source, ['newString', 'new_string', 'after', 'newContent', 'content']);
   const patch = firstString(source, ['patch', 'diff']);
   const normalizedToolName = normalizeToolName(toolName);
-  const titleChange = parseTitleFileChange(title);
+  // A command's title describes the command. Its card must keep the command and output.
+  const titleChange =
+    getToolKind(normalizedToolName) === 'terminal' ? null : parseTitleFileChange(title);
   const reportedKind =
     (fromPath && toPath && normalizePath(fromPath) !== normalizePath(toPath) ? 'moved' : null) ||
     kindFromText(firstString(source, OPERATION_KEYS)) ||

@@ -335,6 +335,7 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
         deferred,
         state: {
           ...existingTool.state,
+          title: getEventString(props, 'title') || existingTool.state.title,
           deferredFiles,
           metadata: {
             ...runningToolProviders.get(executionKey),
@@ -364,7 +365,7 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
           status: 'completed',
           input,
           output: toolOutputToString(props.content, props.structured),
-          title: toolName,
+          title: getEventString(props, 'title') || toolName,
           deferredFiles,
           metadata: {
             ...asToolMetadata(props.structured),

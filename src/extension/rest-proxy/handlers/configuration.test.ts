@@ -71,6 +71,19 @@ describe('RestProxy configuration', () => {
     expect(callbacks.dictationPolish.polish).toHaveBeenCalledOnce();
   });
 
+  it('describes only valid shell commands, in the workspace of the view', async () => {
+    const { proxy, callbacks } = createProxy();
+    const body = { command: 'npm test', sessionID: 'ses_one' };
+    await proxy.handleRequest(makePayload(522, 'POST', '/varro/shell-title', body));
+    expect(callbacks.shellTitles.generate).toHaveBeenCalledWith(body, '/repo');
+    expectLastApiResponse(callbacks, { id: 522, data: { title: 'Running tests' } });
+    await proxy.handleRequest(
+      makePayload(523, 'POST', '/varro/shell-title', { ...body, command: 'x'.repeat(4_001) })
+    );
+    expectLastApiResponse(callbacks, { id: 523, error: 'Invalid shell title request' });
+    expect(callbacks.shellTitles.generate).toHaveBeenCalledOnce();
+  });
+
   it('rejects malformed test requests before inference', async () => {
     const { proxy, callbacks } = createProxy();
     await proxy.handleRequest(

@@ -1028,6 +1028,7 @@ describe('SidebarProvider local config routing', () => {
     ['chat.draftScope', 'perSession', { draftScope: 'perSession' }],
     ['permissions.defaultMode', 'full', { defaultPermissionMode: 'full' }],
     ['followups.enabled', false, { followupsEnabled: false }],
+    ['shellTitles.enabled', false, { shellTitlesEnabled: false }],
     ['followups.model', 'openai/fast', { followupModel: 'openai/fast' }],
   ] as const)('broadcasts %s changes', async (key, value, expected) => {
     const { provider } = await createSidebarProviderInstance();

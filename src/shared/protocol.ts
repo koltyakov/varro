@@ -701,6 +701,7 @@ export const VARRO_API_ENDPOINTS = {
   promptCompletionModels: `${VARRO_API_NAMESPACE}/prompt-completion/models`,
   promptCompletionTest: `${VARRO_API_NAMESPACE}/prompt-completion/test`,
   dictationPolish: `${VARRO_API_NAMESPACE}/dictation-polish`,
+  shellTitle: `${VARRO_API_NAMESPACE}/shell-title`,
   modelPricing: `${VARRO_API_NAMESPACE}/model-pricing`,
   startupDiagnostics: `${VARRO_API_NAMESPACE}/startup-diagnostics`,
   providerLimit: `${VARRO_API_NAMESPACE}/provider-limit`,
@@ -1218,6 +1219,7 @@ export type InitialWebviewState = {
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
   followupsEnabled?: boolean;
+  shellTitlesEnabled?: boolean;
   followupModel?: string;
   debugShowQuotaWarning?: boolean;
   debugResetWarningDays?: number;

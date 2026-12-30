@@ -212,6 +212,7 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
       resolveModel: vi.fn(() => Promise.resolve(null)),
     },
     dictationPolish: { polish: vi.fn(() => Promise.resolve({ text: 'Polished.' })) },
+    shellTitles: { generate: vi.fn(() => Promise.resolve({ title: 'Running tests' })) },
     sessionTitleFallback: {
       trackUntitledCreation: vi.fn(),
       onExplicitRename: vi.fn(),

@@ -516,6 +516,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
       if (isString(payload.promptCompletionModel))
         config.promptCompletionModel = payload.promptCompletionModel;
       if (isBoolean(payload.followupsEnabled)) config.followupsEnabled = payload.followupsEnabled;
+      if (isBoolean(payload.shellTitlesEnabled))
+        config.shellTitlesEnabled = payload.shellTitlesEnabled;
       if (isString(payload.followupModel)) config.followupModel = payload.followupModel;
       if (isBoolean(payload.debugShowQuotaWarning))
         config.debugShowQuotaWarning = payload.debugShowQuotaWarning;

@@ -118,6 +118,8 @@ import {
   isV2TranscriptMessage,
   isV2UserPrompt,
   normalizeV2Error,
+  v2ToolTitle,
+  type ProjectedV2Message,
   type V2MessageContext,
 } from './projection';
 
@@ -512,6 +514,7 @@ export class OpenCodeV2Adapter {
   private readonly stopGuards = new Map<string, StopGuard>();
   private readonly deliveries = new Map<string, () => void>();
   private readonly foregroundChildProgress = new Map<string, string>();
+  private readonly runningToolTitles = new Map<string, string>();
   private readonly stepFiles = new OpenCodeV2StepFiles();
   private taskControlsGeneration = 0;
   private apiCapabilities: Promise<ReturnType<typeof getOpenCodeApiCapabilities>> | undefined;
@@ -580,13 +583,21 @@ export class OpenCodeV2Adapter {
           while (this.foregroundChildProgress.size > 4096)
             this.foregroundChildProgress.delete(this.foregroundChildProgress.keys().next().value!);
         }
+        const title = v2ToolTitle(metadata);
+        if (title) {
+          this.runningToolTitles.set(key, title);
+          while (this.runningToolTitles.size > 4096)
+            this.runningToolTitles.delete(this.runningToolTitles.keys().next().value!);
+        }
       }
       if (
         type === 'session.tool.success' ||
         type === 'session.tool.failed' ||
         type === 'session.tool.called'
-      )
+      ) {
         this.foregroundChildProgress.delete(key);
+        this.runningToolTitles.delete(key);
+      }
     }
     if (isString(data.sessionID)) this.guardStop(type, data.sessionID, data, created);
     if (isString(data.sessionID)) {
@@ -677,8 +688,21 @@ export class OpenCodeV2Adapter {
     this.stopGuards.clear();
     this.oauth.clear();
     this.foregroundChildProgress.clear();
+    this.runningToolTitles.clear();
     this.stepFiles.reset();
     this.taskControlsGeneration += 1;
+  }
+
+  /** Saved messages omit tool progress, so a refresh would otherwise drop a running tool's title. */
+  private applyRunningToolTitles(message: ProjectedV2Message): void {
+    for (const part of message.parts) {
+      const state = asRecord(part.state);
+      if (part.type !== 'tool' || state?.status !== 'running') continue;
+      const title = this.runningToolTitles.get(
+        `${String(part.sessionID)}:${String(part.messageID)}:${String(part.callID)}`
+      );
+      if (title) part.state = { ...state, title };
+    }
   }
 
   eventContext(sessionID: string): V2MessageContext | undefined {
@@ -1745,7 +1769,10 @@ export class OpenCodeV2Adapter {
             projected.parts = options.keepQuestionTimings
               ? questionTimingParts(projected.parts)
               : [];
-          else this.generationTiming.apply(projected);
+          else {
+            this.generationTiming.apply(projected);
+            this.applyRunningToolTitles(projected);
+          }
           if (stepPlacement && hasV2StepFiles(message)) {
             const placement = findV2StepPlacement(
               directories.get(message.id),
@@ -1815,6 +1842,7 @@ export class OpenCodeV2Adapter {
           options
         );
         this.generationTiming.apply(projected);
+        this.applyRunningToolTitles(projected);
         if (!options.stripMessageParts && hasV2StepFiles(message)) {
           const placement =
             this.stepFiles.messagePlacement(message.id) ??

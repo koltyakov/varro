@@ -16,6 +16,7 @@ import type { AutoApproveJudge } from '../auto-approve-judge';
 import type { EditorMcp } from '../editor-mcp';
 import type { DecisionProviders } from '../decision-providers';
 import type { DictationPolishService } from '../dictation-polish-service';
+import type { ShellTitleService } from '../shell-title-service';
 import type { HiddenSessionManager } from '../hidden-session-manager';
 import type { ContextProvider } from '../context-provider';
 import type { LocalSessionSummaryData } from '../local-session-summary';
@@ -163,6 +164,7 @@ export interface RestProxyCallbacks {
   autoApproveJudge: Pick<AutoApproveJudge, 'judge' | 'resolveModel'>;
   decisionProviders?: Pick<DecisionProviders, 'status' | 'handle'>;
   dictationPolish: Pick<DictationPolishService, 'polish'>;
+  shellTitles: Pick<ShellTitleService, 'generate'>;
   sessionTitleFallback: Pick<
     SessionTitleFallback,
     'renameIfUntitled' | 'trackUntitledCreation' | 'onExplicitRename'

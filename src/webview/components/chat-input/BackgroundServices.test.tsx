@@ -1,8 +1,10 @@
 import { flush as flushSolid, createSignal } from 'solid-js';
+import { storePath } from '@solidjs/signals';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import type { BackgroundProcess } from '../../../shared/background-process';
 import { client } from '../../lib/client';
+import { resetActiveCommandTitles } from '../../lib/active-command-title';
 import {
   backgroundProcessView,
   closeBackgroundProcessView,
@@ -14,7 +16,8 @@ import {
 } from '../../lib/background-services';
 import { BackgroundServices } from './BackgroundServices';
 import { sessionStore } from '../../lib/stores/session-store';
-import { resetDefaultAppState } from '../../lib/state';
+import { resetDefaultAppState, setState } from '../../lib/state';
+import { mockIntersections } from '../../intersection.test-support';
 
 const service: BackgroundProcess = {
   id: 'server',
@@ -50,6 +53,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.append(container);
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  vi.spyOn(client.varro, 'shellTitle').mockResolvedValue({ title: null });
   vi.spyOn(client.session, 'backgroundProcesses').mockResolvedValue([service]);
   vi.spyOn(client.session, 'backgroundProcessOutput').mockResolvedValue({
     output: '',
@@ -66,6 +70,7 @@ afterEach(() => {
   flushSolid();
   closeBackgroundProcessView();
   setServicePlacements(null);
+  resetActiveCommandTitles();
   flushSolid();
   vi.restoreAllMocks();
   flushSolid();
@@ -100,6 +105,22 @@ describe('BackgroundServices', () => {
     sessionStore.setSessionStatusEntry('ses_one', { type: 'idle', backgroundServices: 0 });
     flushSolid();
     expect(container.querySelector('.chat-background-service')).toBeNull();
+  });
+  it('describes a running service and keeps its command on hover', async () => {
+    const intersections = mockIntersections();
+    setState(storePath('activeSessionId', 'ses_one'));
+    vi.mocked(client.varro.shellTitle).mockResolvedValue({ title: 'Serving the demo' });
+    cleanup = render(
+      () => <ComposerServices sessionID="ses_one" directory="/repo" count={1} />,
+      container
+    );
+    const row = () => container.querySelector('.chat-background-service');
+    await vi.waitFor(() => {
+      flushSolid();
+      expect(row()?.querySelector('.chat-queue-label')?.textContent).toBe('Serving the demo');
+    });
+    expect(row()?.getAttribute('title')).toBe(service.command);
+    intersections.restore();
   });
   it('shows only running services in compact queue rows, and opens the selected process without reading logs', async () => {
     vi.mocked(client.session.backgroundProcesses).mockResolvedValue([

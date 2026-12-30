@@ -3074,10 +3074,96 @@ describe('v2 transcript and permission projection', () => {
       state: {
         status: 'running',
         input: { description: 'Check workspace' },
+        title: 'Working directory',
         metadata: { title: 'Working directory' },
         time: { start: 12, end: undefined },
       },
     });
+  });
+
+  it.each([
+    [null, undefined],
+    [42, undefined],
+    ['  ', undefined],
+    ['shell', undefined],
+    ['Code Mode script', undefined],
+    ['Find TODO comments', undefined],
+    [' Run the\n  unit tests ', 'Run the unit tests'],
+  ])('projects a running tool title of %j as %j in history and events', (title, expected) => {
+    const metadata = { title };
+    const history = projectV2Message(
+      {
+        ...message,
+        content: [
+          {
+            type: 'tool',
+            id: 'call_shell',
+            name: 'shell',
+            time: { created: 11, ran: 12 },
+            state: { status: 'running', input: { command: 'npm test' }, metadata },
+          },
+        ],
+      },
+      'ses_one'
+    );
+    expect(asRecord(history.parts[0]?.state)?.title).toBe(expected);
+    const progress = parseServerEvent(
+      projectV2Event({
+        id: 'evt_progress',
+        created: 10,
+        type: 'session.tool.progress',
+        data: {
+          sessionID: 'ses_one',
+          assistantMessageID: message.id,
+          id: 'call_shell',
+          metadata,
+        },
+      })[0]
+    );
+    expect(asRecord(progress?.properties)?.title).toBe(expected);
+  });
+
+  it('keeps a running title through message reads until the tool settles', async () => {
+    const running: SessionMessageAssistant = {
+      ...message,
+      time: { created: 10 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_shell',
+          name: 'shell',
+          time: { created: 11, ran: 12 },
+          // OpenCode does not save progress with the message.
+          state: { status: 'running', input: { command: 'npm test' }, metadata: {} },
+        },
+      ],
+    };
+    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
+      if (path.endsWith('/inbox')) return { data: [] };
+      return path.includes(`/message/${message.id}`)
+        ? { data: running }
+        : { data: [running], cursor: {} };
+    });
+    const titles = async () => {
+      const list = await adapter.request('GET', '/session/ses_one/message', undefined);
+      const single = await adapter.request(
+        'GET',
+        `/session/ses_one/message/${message.id}`,
+        undefined
+      );
+      return [...(Array.isArray(list) ? list : []), single].map((entry) => {
+        const parts = asRecord(entry)?.parts;
+        return asRecord(asRecord(Array.isArray(parts) ? parts[0] : null)?.state)?.title;
+      });
+    };
+    const event = { sessionID: 'ses_one', assistantMessageID: message.id, id: 'call_shell' };
+
+    expect(await titles()).toEqual([undefined, undefined]);
+    adapter.observe('session.tool.progress', { ...event, metadata: { title: 'Run unit tests' } });
+    adapter.observe('session.tool.progress', { ...event, metadata: { output: 'ok' } });
+    expect(await titles()).toEqual(['Run unit tests', 'Run unit tests']);
+    adapter.observe('session.tool.success', event);
+    expect(await titles()).toEqual([undefined, undefined]);
   });
 
   it('uses the same part identities for history and incremental events', () => {

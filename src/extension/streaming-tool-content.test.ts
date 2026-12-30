@@ -86,6 +86,21 @@ describe('streaming tool content', () => {
     }
   });
 
+  it('repeats a running title on later progress without carrying it into another run', () => {
+    const projection = new StreamingToolContent();
+    const title = (type: string, properties: UnknownRecord = {}) =>
+      asRecord(projection.project(event(type, properties)).properties)?.title;
+
+    expect(title('called', { name: 'bash' })).toBe('bash');
+    expect(title('progress')).toBeUndefined();
+    expect(title('progress', { title: 'Run unit tests' })).toBe('Run unit tests');
+    expect(title('progress', { structured: { output: 'ok' } })).toBe('Run unit tests');
+    expect(title('success')).toBeUndefined();
+    expect(title('success', { title: 'Ran unit tests' })).toBe('Ran unit tests');
+    expect(title('called', { name: 'bash' })).toBe('bash');
+    expect(title('progress')).toBeUndefined();
+  });
+
   it('bounds cumulative pending input and preserves edit summaries after the complete input arrives', () => {
     const projection = new StreamingToolContent();
     projection.project(event('input.started', { name: 'apply_patch' }));

@@ -23,6 +23,11 @@ export type BackgroundProcess = {
   time: { started: number; completed?: number };
 };
 
+/** The command as background rows know it: its start, on one line. */
+export function summarizeBackgroundCommand(command: string): string {
+  return command.slice(0, BACKGROUND_COMMAND_SUMMARY_CHARS).replace(/\s+/g, ' ').trim();
+}
+
 export type BackgroundProcessOutput = {
   output: string;
   cursor: number;

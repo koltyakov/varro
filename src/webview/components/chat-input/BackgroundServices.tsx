@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js';
 import type { BackgroundProcess } from '../../../shared/background-process';
+import { createActiveCommandTitle } from '../../lib/active-command-title';
 import { openBackgroundProcessView } from '../../lib/background-process-view';
 import { terminalIcon } from '../../lib/ui-icons';
 import { UiIcon } from '../UiIcon';
@@ -46,28 +47,50 @@ export function BackgroundServices(props: {
           >
             <For each={props.services}>
               {(process) => (
-                <div role="listitem">
-                  <button
-                    type="button"
-                    class="chat-queue-item chat-background-service"
-                    aria-label={`Inspect background service: ${process.command}`}
-                    title={process.command}
-                    onClick={() => inspect(process.id)}
-                  >
-                    <span class="chat-queue-body">
-                      <span class="chat-background-service-icon" aria-hidden="true">
-                        <UiIcon source={terminalIcon} width={12} height={12} />
-                      </span>
-                      <span class="chat-queue-label">{process.command}</span>
-                    </span>
-                    <span class="chat-background-service-status">Running</span>
-                  </button>
-                </div>
+                <BackgroundServiceRow
+                  process={process}
+                  sessionID={props.sessionID!}
+                  onInspect={() => inspect(process.id)}
+                />
               )}
             </For>
           </Show>
         </div>
       </div>
     </Show>
+  );
+}
+
+function BackgroundServiceRow(props: {
+  process: BackgroundProcess;
+  sessionID: string;
+  onInspect: () => void;
+}) {
+  // oxlint-disable-next-line no-unassigned-vars
+  let row: HTMLButtonElement | undefined;
+  const title = createActiveCommandTitle(
+    () => ({ command: props.process.command, sessionID: props.sessionID }),
+    () => row
+  );
+  const label = () => title() ?? props.process.command;
+  return (
+    <div role="listitem">
+      <button
+        ref={row}
+        type="button"
+        class="chat-queue-item chat-background-service"
+        aria-label={`Inspect background service: ${label()}`}
+        title={props.process.command}
+        onClick={props.onInspect}
+      >
+        <span class="chat-queue-body">
+          <span class="chat-background-service-icon" aria-hidden="true">
+            <UiIcon source={terminalIcon} width={12} height={12} />
+          </span>
+          <span class="chat-queue-label">{label()}</span>
+        </span>
+        <span class="chat-background-service-status">Running</span>
+      </button>
+    </div>
   );
 }

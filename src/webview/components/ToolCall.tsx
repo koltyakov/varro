@@ -34,6 +34,7 @@ import {
   showFileDiffs,
 } from '../lib/state';
 import { formatDisplayPath, getLeafPathName, normalizePath } from '../lib/path-display';
+import { createActiveCommandTitle } from '../lib/active-command-title';
 import { useSecondClock } from '../lib/clock';
 import { formatCommandDisplay } from '../lib/command-display';
 import { formatCost, formatDuration, formatNumber, formatTokenCount } from '../lib/message-metrics';
@@ -433,7 +434,9 @@ export function formatToolTitle(toolName: string, state: ToolPart['state']) {
     if (isString(url) && url.trim()) return url.trim();
   }
 
-  if (isCodeModeRun(toolName, state)) return formatCodeModeTitle(state);
+  if (isCodeModeRun(toolName, state)) {
+    return title && !isCodeModeTool(title) ? title : formatCodeModeTitle(state);
+  }
 
   // Running calls can carry the tool name as a placeholder title before output arrives.
   if (normalizedToolName === 'bash' && (!title || normalizeToolName(title) === 'bash')) {
@@ -2463,6 +2466,33 @@ function GenericToolCall(props: {
     isBash() ? getBackgroundServiceForCall(props.tool.sessionID, props.tool.callID) : undefined
   );
   const opensServiceDetails = () => !!backgroundService() && !isExpanded();
+  let taskHeader: HTMLButtonElement | undefined;
+  const activeCommandTitle = createActiveCommandTitle(
+    () => {
+      const { state } = props;
+      // An open card shows its command, so a late title cannot move its content.
+      if (!isBash() || isExpanded()) return null;
+      if (state.status !== 'running' && !backgroundService()) return null;
+      const command = state.input?.command;
+      if (!isString(command)) return null;
+      const ownTitle = getStateTitle(state);
+      if (
+        ownTitle &&
+        normalizeToolName(ownTitle) !== 'bash' &&
+        normalizedComparableText(ownTitle) !== normalizedComparableText(command)
+      )
+        return null;
+      const background = !!backgroundService() || state.input?.background === true;
+      return {
+        command,
+        sessionID: props.tool.sessionID,
+        startedAt: background || state.status !== 'running' ? undefined : state.time.start,
+        waitingForPermission: props.waitingForPermission,
+      };
+    },
+    () => taskHeader
+  );
+  const headerTitle = () => activeCommandTitle() ?? props.title;
   const activateHeader = () => {
     const service = backgroundService();
     // Details opened before the command became a service still close in place.
@@ -2479,7 +2509,6 @@ function GenericToolCall(props: {
   };
 
   const bodyId = createUniqueId();
-  let taskHeader: HTMLButtonElement | undefined;
   const backgroundServiceID = createMemo(() => backgroundService()?.id);
   createEffect(
     () => ({
@@ -2538,12 +2567,13 @@ function GenericToolCall(props: {
           />
           <span
             ref={headerCommandLine.ref}
+            title={headerTitle() === props.title ? undefined : bashCommand()}
             class={`tool-invocation-title${taskAgentBadge() ? ' has-agent' : ''}${statusClass() === 'tool-status-running' && !isTask() ? ' shimmer-progress' : ''}`}
           >
             {/* The agent name truncates with its own ellipsis. When not even one letter
                 would fit, the badge wraps onto the title's clipped second line, so the icon
                 never shows alone and the title keeps its own ellipsis. */}
-            <Show when={taskAgentBadge()} fallback={props.title}>
+            <Show when={taskAgentBadge()} fallback={headerTitle()}>
               <span class="tool-invocation-title-text">{props.title}</span>
             </Show>
             <Show when={taskAgentBadge()}>

@@ -10,6 +10,7 @@ import {
   untrack,
 } from 'solid-js';
 import { recheckSessionStatus } from '../../hooks/useOpenCode';
+import { createActiveCommandTitle } from '../../lib/active-command-title';
 import { useSecondClock } from '../../lib/clock';
 import { openBackgroundProcessView } from '../../lib/background-process-view';
 import { openSubagentSessionsView } from '../../lib/subagent-sessions-view';
@@ -654,6 +655,17 @@ export function LoadingRow(props: {
   };
   // Subagent rows name only the wait, so the description lives in the tooltip.
   const waitingCommandHidden = () => waitingClock()?.kind === 'subagent';
+  // oxlint-disable-next-line no-unassigned-vars
+  let waitingCard: HTMLDivElement | undefined;
+  const waitingCommandTitle = createActiveCommandTitle(
+    () => {
+      const clock = waitingClock();
+      return clock?.command && clock.sessionId && !clock.kind
+        ? { command: clock.command, sessionID: clock.sessionId }
+        : null;
+    },
+    () => waitingCard
+  );
   const waitingStuck = () => (waiting() ? props.waitingStuck : undefined);
   const waitingTooltipLines = (): readonly string[] => {
     const command = waitingClock()?.command;
@@ -667,8 +679,6 @@ export function LoadingRow(props: {
     return stuck ? [...lines, `Possibly stuck: ${stuck}`] : lines;
   };
   const [waitingTitleClipped, setWaitingTitleClipped] = createSignal(false);
-  // oxlint-disable-next-line no-unassigned-vars
-  let waitingCard: HTMLDivElement | undefined;
   // oxlint-disable-next-line no-unassigned-vars
   let waitingTitle: HTMLSpanElement | undefined;
   const measureWaitingTitle = () =>
@@ -854,7 +864,10 @@ export function LoadingRow(props: {
             anchor={() => waitingCard}
             disabled={
               waitingTooltipLines().length === 0 ||
-              (!waitingCommandHidden() && !waitingTitleClipped() && !waitingStuck())
+              (!waitingCommandHidden() &&
+                !waitingTitleClipped() &&
+                !waitingStuck() &&
+                !waitingCommandTitle())
             }
             content={
               <For each={waitingTooltipLines()}>
@@ -892,7 +905,7 @@ export function LoadingRow(props: {
               >
                 {waitingLabel()}
                 <Show when={!waitingCommandHidden() && waitingClock()?.command}>
-                  {(command) => <>: {command()}</>}
+                  {(command) => <>: {waitingCommandTitle() ?? command()}</>}
                 </Show>
               </span>
               <Show when={waitingStuck()}>

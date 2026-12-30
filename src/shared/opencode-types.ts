@@ -1168,6 +1168,7 @@ export type ServerEventPropertiesByName = {
     sessionID: string;
     assistantMessageID?: string;
     callID?: string;
+    title?: string;
     progress?: string;
     structured?: UnknownRecord;
     content?: ToolOutputContent[];
@@ -1177,6 +1178,7 @@ export type ServerEventPropertiesByName = {
     sessionID: string;
     assistantMessageID?: string;
     callID?: string;
+    title?: string;
     output?: string;
     structured?: UnknownRecord;
     content?: ToolOutputContent[];

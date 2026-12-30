@@ -23,6 +23,8 @@ describe('API route policy', () => {
     expect(isAllowedApiRequest('POST', '/varro/prompt-completion/test')).toBe(true);
     expect(isAllowedApiRequest('POST', '/varro/dictation-polish?directory=%2Frepo')).toBe(true);
     expect(isAllowedApiRequest('GET', '/varro/dictation-polish')).toBe(false);
+    expect(isAllowedApiRequest('POST', '/varro/shell-title?directory=%2Frepo')).toBe(true);
+    expect(isAllowedApiRequest('GET', '/varro/shell-title')).toBe(false);
     expect(isAllowedApiRequest('POST', '/varro/dictation-polish?model=other')).toBe(false);
     expect(isAllowedApiRequest('POST', '/varro/session/s/followups')).toBe(true);
     expect(isAllowedApiRequest('POST', '/varro/session/s/followups/dismiss')).toBe(true);

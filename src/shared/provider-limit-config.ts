@@ -32,6 +32,7 @@ export type ExtensionConfigState = {
   remoteImages?: RemoteImageMode;
   promptCompletionModel?: string;
   followupsEnabled?: boolean;
+  shellTitlesEnabled?: boolean;
   followupModel?: string;
   debugShowQuotaWarning?: boolean;
   debugResetWarningDays?: number;
@@ -60,6 +61,7 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'draftScope'
   | 'promptCompletionModel'
   | 'followupsEnabled'
+  | 'shellTitlesEnabled'
   | 'followupModel'
   | 'debugShowQuotaWarning'
   | 'debugResetWarningDays'

@@ -6,11 +6,11 @@ import { deferredPartPath, projectDeferredPart } from './message-content';
 const MAX_TRACKED_TOOLS = 1024;
 const MAX_PENDING_INPUT_CHARACTERS = 512;
 
-/** Retains only routing and the pending-input budget, never tool bodies. */
+/** Retains only routing, the running title and the pending-input budget, never tool bodies. */
 export class StreamingToolContent {
   private readonly tools = new Map<
     string,
-    { name: string; messageID?: string; inputCharacters: number }
+    { name: string; messageID?: string; title?: string; inputCharacters: number }
   >();
 
   clear() {
@@ -26,9 +26,15 @@ export class StreamingToolContent {
     const previous = this.tools.get(key);
     const name = string(source.name) || string(source.tool) || previous?.name || '';
     const messageID = string(source.assistantMessageID) || previous?.messageID;
+    // Progress replaces its predecessor, and only the latest of a batch is forwarded.
+    // Repeat the title so that a later update without one does not drop it.
+    const title =
+      string(source.title) ||
+      (event.type === 'session.next.tool.progress' ? previous?.title : undefined);
     const tracked = {
       name,
       messageID,
+      title,
       inputCharacters:
         event.type === 'session.next.tool.input.started' ? 0 : (previous?.inputCharacters ?? 0),
     };
@@ -129,6 +135,7 @@ export class StreamingToolContent {
         properties.structured = part.state.metadata?.structured;
         properties.content = part.state.metadata?.content;
         properties.progress = part.state.metadata?.progress;
+        if (title) properties.title = title;
         if (part.deferred) properties.deferred = reference;
         if (part.state.deferredFiles?.length) properties.deferredFiles = part.state.deferredFiles;
         break;
@@ -161,6 +168,7 @@ export class StreamingToolContent {
         properties.structured = Object.keys(summary).length > 0 ? summary : undefined;
         properties.provider = provider;
         properties.result = result;
+        if (title) properties.title = title;
         if (part.deferred) properties.deferred = reference;
         if (part.state.deferredFiles?.length) properties.deferredFiles = part.state.deferredFiles;
         break;

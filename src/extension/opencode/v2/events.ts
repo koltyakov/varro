@@ -9,6 +9,7 @@ import {
   v1Action,
   v2PartId,
   v2ToolOutput,
+  v2ToolTitle,
   projectV2Message,
   promptOriginSessionID,
   normalizeV2Error,
@@ -240,6 +241,7 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
     return emit(event.type.replace('session.', 'session.next.'), {
       ...properties,
       callID: data.id,
+      title: v2ToolTitle(data.metadata),
       structured: data.metadata,
       // V2.1 renamed call/result replay data; older supported servers retain separate fields.
       provider: event.type === 'session.tool.called' ? (data.native ?? data.state) : data.state,

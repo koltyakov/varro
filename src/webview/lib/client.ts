@@ -59,6 +59,11 @@ import {
   POLISH_REQUEST_TIMEOUT_MS,
   type DictationPolishRequest,
 } from '../../shared/dictation-polish';
+import {
+  SHELL_TITLE_REQUEST_TIMEOUT_MS,
+  type ShellTitleRequest,
+  type ShellTitleResult,
+} from '../../shared/shell-title';
 import { validateFileDiffs } from './validate-diffs';
 import type {
   Session,
@@ -1200,6 +1205,20 @@ export const client = {
         withDirectory(VARRO_API_ENDPOINTS.dictationPolish, options.directory),
         body,
         { signal: options.signal, timeoutMs: POLISH_REQUEST_TIMEOUT_MS, retries: 0 }
+      );
+    },
+    async shellTitle(
+      body: ShellTitleRequest,
+      options: { directory?: string }
+    ): Promise<ShellTitleResult> {
+      return apiCall(
+        'POST',
+        withDirectory(VARRO_API_ENDPOINTS.shellTitle, options.directory),
+        body,
+        {
+          timeoutMs: SHELL_TITLE_REQUEST_TIMEOUT_MS,
+          retries: 0,
+        }
       );
     },
     async testPromptCompletion(

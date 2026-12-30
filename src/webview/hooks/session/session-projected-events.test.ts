@@ -633,6 +633,28 @@ describe('projected tool execution', () => {
     });
   });
 
+  it('shows a reported title while a tool runs and after it completes', () => {
+    const harness = createHarness();
+    const title = () => {
+      const { state } = currentToolPart(harness);
+      return 'title' in state ? state.title : undefined;
+    };
+    emit(harness, 'session.next.tool.called', { name: 'bash', input: { command: 'npm test' } });
+    emit(harness, 'session.next.tool.progress', { structured: { output: '' } });
+    expect(title()).toBe('bash');
+
+    emit(harness, 'session.next.tool.progress', { title: 'Run unit tests' });
+    emit(harness, 'session.next.tool.progress', { structured: { output: 'ok' } });
+    expect(currentToolPart(harness).state).toMatchObject({
+      status: 'running',
+      title: 'Run unit tests',
+      input: { command: 'npm test' },
+    });
+
+    emit(harness, 'session.next.tool.success', { name: 'bash', title: 'Run unit tests' });
+    expect(title()).toBe('Run unit tests');
+  });
+
   it('replaces structured progress snapshots while preserving provider metadata', () => {
     const harness = createHarness();
     emit(harness, 'session.next.tool.called', {

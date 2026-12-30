@@ -822,6 +822,7 @@ describe('mount bridge helpers', () => {
         showAutoApproveDots: true,
         busySendMode: 'steer',
         followupsEnabled: false,
+        shellTitlesEnabled: false,
         remoteImages: 'ask',
         debugShowQuotaWarning: true,
         autoAttachProblems: false,
@@ -851,6 +852,7 @@ describe('mount bridge helpers', () => {
     expect(setShowChangedFiles).toHaveBeenCalledWith(true);
     expect(state.showAutoApproveDots).toBe(true);
     expect(state.followupsEnabled).toBe(false);
+    expect(state.shellTitlesEnabled).toBe(false);
     expect(state.debugShowQuotaWarning).toBe(true);
     expect(state.autoAttachProblems).toBe(false);
     expect(state.autoAttachActiveFile).toBe(false);

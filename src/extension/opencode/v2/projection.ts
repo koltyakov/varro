@@ -16,6 +16,7 @@ import { formatSkillAttachment } from '../../../shared/skill-reference';
 import { parseNativeForm } from '../../../shared/native-form';
 import { pastedTextDataUrl } from '../../../shared/pasted-text';
 import { splitPromptTextAttachments } from '../../../shared/prompt-text-attachments';
+import { isTodoToolTitle } from '../../../shared/tool-normalization';
 import type { BackgroundWorkKind } from '../../../shared/background-process';
 import type { OpenCodeV2GenerationTiming } from './generation-timing';
 
@@ -166,6 +167,27 @@ export function v2ToolOutput(value: unknown): string {
     .join('\n');
 }
 
+const MAX_TOOL_TITLE_CHARS = 512;
+/** Generic names that say less than the command or the nested calls shown without a title. */
+const PLACEHOLDER_TOOL_TITLES = new Set([
+  'shell',
+  'bash',
+  'execute',
+  'code mode',
+  'code mode script',
+]);
+
+/** The title a tool reported for itself, if it says more than what the row shows without one. */
+export function v2ToolTitle(metadata: unknown): string | undefined {
+  const value = asRecord(metadata)?.title;
+  if (!isString(value)) return undefined;
+  const title = value.slice(0, MAX_TOOL_TITLE_CHARS).replace(/\s+/g, ' ').trim();
+  // The transcript hides cards with a todo title. V2 todo tools are recognized by name.
+  return title && !PLACEHOLDER_TOOL_TITLES.has(title.toLowerCase()) && !isTodoToolTitle(title)
+    ? title
+    : undefined;
+}
+
 function projectTool(
   tool: SessionMessageAssistantTool,
   sessionID: string,
@@ -188,8 +210,9 @@ function projectTool(
   if (state.status === 'streaming')
     return { ...base, state: { status: 'pending', input: {}, raw: state.input } };
   const metadata = state.metadata ?? {};
+  const title = v2ToolTitle(metadata);
   if (state.status === 'running')
-    return { ...base, state: { status: state.status, input: state.input, metadata, time } };
+    return { ...base, state: { status: state.status, input: state.input, title, metadata, time } };
   const { content, ...toolState } = state;
   const attachments = stripToolAttachments
     ? []
@@ -209,7 +232,7 @@ function projectTool(
     state: {
       ...toolState,
       metadata,
-      title: isString(metadata.title) ? metadata.title : undefined,
+      title,
       time,
       output: v2ToolOutput(content),
       error: state.status === 'error' ? state.error.message : undefined,

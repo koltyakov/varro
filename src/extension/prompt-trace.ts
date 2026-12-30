@@ -20,7 +20,8 @@ export type PromptTraceContext = {
     | 'background-process-judge'
     | 'prompt-completion'
     | 'walkthrough'
-    | 'dictation-polish';
+    | 'dictation-polish'
+    | 'shell-title';
   sessionID?: string;
   requestID?: string;
   helperSessionID?: string;

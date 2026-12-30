@@ -19,8 +19,10 @@ import { publishFileEditTotals } from '../lib/file-edit-totals';
 import { getToolFileChanges } from '../lib/tool-file-change';
 import { STEP_FILES_TOOL } from '../lib/tool-normalization';
 import { client } from '../lib/client';
+import { resetActiveCommandTitles } from '../lib/active-command-title';
 import { clearDirectSessionReturn, getDirectSessionReturnId } from '../lib/session-navigation';
 import { fixture } from '../test-fixtures';
+import { mockIntersections } from '../intersection.test-support';
 import type { UnknownRecord } from '../../shared/type-utils';
 import {
   cableTagIcon,
@@ -71,6 +73,82 @@ beforeEach(() => {
   selectSessionMock.mockClear();
   // SAFETY: The fixture provides the unknown fields read by this statement.
   delete fixture<UnknownRecord>(window).__sendToExtension;
+});
+
+describe('ToolCall active command titles', () => {
+  const command = 'cd packages/core && npm run test -- src/parser.test.ts';
+  let intersections: ReturnType<typeof mockIntersections>;
+  const header = () => container!.querySelector<HTMLButtonElement>('.tool-invocation-header')!;
+  const title = () => container!.querySelector('.tool-invocation-title')!;
+  const bash = (state: ToolPart['state']) =>
+    toolPart('bash', state, { id: 'tool-active-title', callID: 'call-active-title' });
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(1);
+    flushSolid();
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    resetActiveCommandTitles();
+    flushSolid();
+    vi.spyOn(client.varro, 'shellTitle').mockResolvedValue({ title: 'Running the parser tests' });
+    applyState(storePath('activeSessionId', 'session-1'));
+    flushSolid();
+    intersections = mockIntersections();
+  });
+  afterEach(() => intersections.restore());
+
+  it('describes a long command until it finishes or the card opens', async () => {
+    const [part, setPart] = createSignal<ToolPart>(bash(runningState({ command }, 'bash')));
+    cleanup = render(
+      () =>
+        createComponent(ToolCall, {
+          get part() {
+            return part();
+          },
+          questionRequest: null,
+        }),
+      container!
+    );
+    flushSolid();
+    expect(title().textContent).toBe(command);
+    await settle();
+    expect(title().textContent).toBe('Running the parser tests');
+    expect(title().getAttribute('title')).toContain('npm run test');
+
+    header().click();
+    flushSolid();
+    expect(title().textContent).toBe(command);
+    expect(title().hasAttribute('title')).toBe(false);
+    header().click();
+    flushSolid();
+    expect(title().textContent).toBe('Running the parser tests');
+
+    setPart(bash(completedState({ command }, '', 'ok')));
+    flushSolid();
+    expect(title().textContent).toBe(command);
+  });
+
+  it('asks nothing while the card is open', async () => {
+    renderToolCall(bash(runningState({ command }, 'bash')));
+    header().click();
+    flushSolid();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(client.varro.shellTitle).not.toHaveBeenCalled();
+    header().click();
+    flushSolid();
+    await settle();
+    expect(client.varro.shellTitle).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['a command with an OpenCode title', runningState({ command }, 'Check the parser')],
+    ['a finished command', completedState({ command, background: true }, '', 'ok')],
+  ])('asks nothing for %s', async (_name, state) => {
+    renderToolCall(bash(state));
+    await settle();
+    expect(client.varro.shellTitle).not.toHaveBeenCalled();
+  });
 });
 
 afterEach(() => {
@@ -391,6 +469,10 @@ describe('formatToolTitle', () => {
     ).toBe('npm test');
   });
 
+  it.each(['', 'bash'])('shows the command of a running call titled %j', (title) => {
+    expect(formatToolTitle('bash', runningState({ command: 'npm test' }, title))).toBe('npm test');
+  });
+
   it('keeps the raw tool name for errored bash calls without a command', () => {
     expect(formatToolTitle('bash', errorState({}, 'Command failed'))).toBe('bash');
   });
@@ -417,6 +499,19 @@ describe('getVisibleInputEntries', () => {
 });
 
 describe('ToolCall', () => {
+  it.each(['Run unit tests', 'Updated src/app.ts'])(
+    'titles a running command "%s" and keeps the full command in its details',
+    (title) => {
+      const command = `cd /elsewhere; ${'npm test -- --run; '.repeat(20)}echo done`;
+      renderToolCall(toolPart('bash', runningState({ command }, title, { output: 'passing' })));
+
+      expect(container?.querySelector('.tool-invocation-title')?.textContent).toBe(title);
+      toggleHeader();
+      expect(container?.querySelector('.terminal-command-single-line')?.textContent).toBe(command);
+      expect(container?.querySelector('.terminal-command-output')?.textContent).toBe('passing');
+    }
+  );
+
   describe('Code Mode', () => {
     function executePart(metadata: UnknownRecord = {}, tool = 'execute'): ToolPart {
       return toolPart(
@@ -557,6 +652,15 @@ describe('ToolCall', () => {
       expect(formatToolTitle('execute', completedState({ query: 'x' }, '', 'execute'))).toBe(
         'execute'
       );
+    });
+
+    it('prefers a reported title over the nested tools, but not the tool name', () => {
+      const run = (title: string) =>
+        runningState({ code: 'return 1;' }, title, {
+          toolCalls: [{ tool: 'browser.wait', status: 'running' }],
+        });
+      expect(formatToolTitle('execute', run('Check the login page'))).toBe('Check the login page');
+      expect(formatToolTitle('execute', run('execute'))).toBe('Code Mode: browser.wait');
     });
 
     it('highlights the script and re-indents a JSON result', () => {

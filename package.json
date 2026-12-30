@@ -993,15 +993,22 @@
             "default": true,
             "markdownDescription": "Generate a title if the chat goes idle and OpenCode has left it untitled. This uses an additional model request."
           },
-          "varro.vscodeMcp.enableIntegration": {
+          "varro.shellTitles.enabled": {
             "order": 9,
+            "type": "boolean",
+            "scope": "application",
+            "default": true,
+            "markdownDescription": "Describe a shell command in a few words while it runs in the background or for more than 3 seconds. Requires OpenCode V2. Each description is an extra model request that sends the command, with recognized credentials removed, to a helper model."
+          },
+          "varro.vscodeMcp.enableIntegration": {
+            "order": 10,
             "type": "boolean",
             "scope": "application",
             "default": false,
             "markdownDescription": "Let all chats and their subagents use VS Code for read-only diagnostics, symbols, definitions, references, and hover information in trusted local workspaces."
           },
           "varro.vscodeMcp.enableBrowser": {
-            "order": 10,
+            "order": 11,
             "type": "boolean",
             "scope": "application",
             "default": false,

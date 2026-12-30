@@ -6,8 +6,8 @@ OpenAPI document for `/api/experimental/generate/text`, then
 selected provider, model, and variant, and validates the returned JSON before
 applying it. This operation does not create a session. The same
 `tryGenerateOneShot()` helper also serves follow-up suggestions, change
-walkthroughs, and background-process classification; those callers have no
-helper-session fallback.
+walkthroughs, titles of running shell commands, and background-process
+classification; those callers have no helper-session fallback.
 
 When the opening prompt includes images and the title is a placeholder or a
 generic phrase like `Empty message`, `Check this`, or `Screenshot review`, Varro

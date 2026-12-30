@@ -47,6 +47,7 @@ export function readExtensionConfigState(
     promptCompletionModel: readPromptCompletionModel(config),
     followupsEnabled: readFollowupsEnabled(config),
     followupModel: readFollowupModel(config),
+    shellTitlesEnabled: readShellTitlesEnabled(config),
     debugShowQuotaWarning: config.get<boolean>('debug.showQuotaWarning', false),
     debugResetWarningDays: readResetWarningDays(config),
     promptCacheWarningTokens: readPromptCacheWarningTokens(config),
@@ -70,6 +71,13 @@ export function readFollowupsEnabled(
   config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('varro')
 ): boolean {
   return config.inspect?.<unknown>('followups.enabled')?.globalValue !== false;
+}
+
+/** Titles send commands to a helper model, so only the user's own settings decide. */
+export function readShellTitlesEnabled(
+  config: vscode.WorkspaceConfiguration = vscode.workspace.getConfiguration('varro')
+): boolean {
+  return config.inspect?.<unknown>('shellTitles.enabled')?.globalValue !== false;
 }
 
 export function readFollowupModel(

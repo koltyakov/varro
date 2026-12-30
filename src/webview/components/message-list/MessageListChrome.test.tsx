@@ -5,6 +5,9 @@ import { render } from '@solidjs/web';
 import { markLoadingActivity, setState, startLoading, state, stopLoading } from '../../lib/state';
 import type { SessionStatusCheck } from '../../hooks/session/session-status';
 import { recheckSessionStatus } from '../../hooks/useOpenCode';
+import { resetActiveCommandTitles } from '../../lib/active-command-title';
+import { client } from '../../lib/client';
+import { mockIntersections } from '../../intersection.test-support';
 import {
   backgroundProcessView,
   closeBackgroundProcessView,
@@ -91,6 +94,7 @@ describe('MessageListChrome', () => {
   });
 
   afterEach(() => {
+    resetActiveCommandTitles();
     cleanup?.();
     flushSolid();
     cleanup = undefined;
@@ -450,6 +454,29 @@ describe('MessageListChrome', () => {
         'Directory transfers',
         'Secret destination binding',
       ]);
+    });
+
+    it('describes a waiting command and keeps the command in the panel', async () => {
+      const intersections = mockIntersections();
+      vi.spyOn(client.varro, 'shellTitle').mockResolvedValue({ title: 'Running all tests' });
+      renderWaiting();
+      await vi.advanceTimersByTimeAsync(1);
+      flushSolid();
+      expect(
+        container!.querySelector('.background-process .tool-invocation-title')?.textContent
+      ).toBe('Background process: Running all tests');
+      const lines = [...((await hoverTooltip())?.querySelectorAll('div') ?? [])];
+      expect(lines.map((line) => line.textContent)).toEqual(['npm test']);
+      intersections.restore();
+    });
+
+    it('never asks for a title for a waiting subagent', async () => {
+      const intersections = mockIntersections();
+      const shellTitle = vi.spyOn(client.varro, 'shellTitle');
+      renderWaiting('subagent');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(shellTitle).not.toHaveBeenCalled();
+      intersections.restore();
     });
 
     it('shows the hidden subagent description in a row-wide goal-style panel', async () => {

@@ -145,6 +145,7 @@ import {
   readDefaultPermissionMode,
   readExternalPermissionMode,
   readExtensionConfigState,
+  readShellTitlesEnabled,
 } from './extension-config';
 import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
 import { runWindowsCliUpdate } from './util/windows-cli-update';
@@ -204,6 +205,7 @@ import { SessionTrashManager } from './session-trash-manager';
 import { createSidebarProviderActions } from './sidebar-provider-actions';
 import { DictationIntegration } from './dictation-integration';
 import { DictationPolishService } from './dictation-polish-service';
+import { ShellTitleService } from './shell-title-service';
 import { LegacySessionImport } from './legacy-session-import';
 import { SidebarProviderBridge } from './sidebar-provider-bridge';
 import { SidebarProviderContextFiles } from './sidebar-provider-context-files';
@@ -362,6 +364,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly draftImages: DraftImageStore;
   private readonly hiddenSessions: HiddenSessionManager;
   private readonly dictationPolish: DictationPolishService;
+  private readonly shellTitles: ShellTitleService;
   private readonly internalHelperCleanupCoordinator = new InternalHelperCleanupCoordinator();
   private readonly autoApproveJudge: AutoApproveJudge;
   private readonly decisionProviders: DecisionProviders;
@@ -834,6 +837,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       () => this.activeChatModel,
       isOpenAIPro
     );
+    this.shellTitles = new ShellTitleService(
+      server,
+      () => readShellTitlesEnabled(),
+      () => this.activeChatModel,
+      isOpenAIPro
+    );
     this.walkthroughService = new WalkthroughService(
       server,
       () => this.runtime.ensureServerStarted(),
@@ -1024,6 +1033,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         event.affectsConfiguration('varro.permissions.decisionModel') ||
         event.affectsConfiguration('varro.followups.enabled') ||
         event.affectsConfiguration('varro.followups.model') ||
+        event.affectsConfiguration('varro.shellTitles.enabled') ||
         event.affectsConfiguration('varro.debug.showQuotaWarning') ||
         event.affectsConfiguration('varro.debug.showDecisionModels') ||
         event.affectsConfiguration('varro.debug.resetWarningDays') ||
@@ -1250,6 +1260,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       autoApproveJudge: this.autoApproveJudge,
       decisionProviders: this.decisionProviders,
       dictationPolish: this.dictationPolish,
+      shellTitles: this.shellTitles,
       sessionTitleFallback: this.sessionTitleFallback,
       readLocalSessionSummary: (sessionId) =>
         this.server.isAttachOnly

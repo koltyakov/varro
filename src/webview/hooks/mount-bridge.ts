@@ -209,6 +209,9 @@ export function createMountBridgeOperations(deps: {
           if (payload.followupsEnabled !== undefined) {
             appStore.setState(storePath('followupsEnabled', payload.followupsEnabled));
           }
+          if (payload.shellTitlesEnabled !== undefined) {
+            appStore.setState(storePath('shellTitlesEnabled', payload.shellTitlesEnabled));
+          }
           if (payload.followupModel !== undefined) {
             appStore.setState(storePath('followupModel', payload.followupModel));
           }

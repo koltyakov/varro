@@ -1,5 +1,5 @@
 import type { JobInfo, ShellInfo } from '@opencode/client';
-import { BACKGROUND_COMMAND_SUMMARY_CHARS } from '../../../shared/background-process';
+import { summarizeBackgroundCommand } from '../../../shared/background-process';
 import type { BackgroundWorkKind } from '../../../shared/background-process';
 import { asRecord, isNumber, isString, type UnknownRecord } from '../../../shared/type-utils';
 
@@ -67,7 +67,7 @@ export class OpenCodeV2BackgroundWork {
           sessionID,
           directory,
           startedAt: isNumber(startedAt) && Number.isFinite(startedAt) ? startedAt : undefined,
-          command: isString(info.command) ? summarizeCommand(info.command) : undefined,
+          command: isString(info.command) ? summarizeBackgroundCommand(info.command) : undefined,
           service: this.shells.get(info.id)?.service ?? metadata?.persistent === true,
         });
         this.mutations.set(info.id, ++this.revision);
@@ -238,7 +238,7 @@ export class OpenCodeV2BackgroundWork {
                   sessionID,
                   directory,
                   startedAt: shell.time.started,
-                  command: summarizeCommand(shell.command),
+                  command: summarizeBackgroundCommand(shell.command),
                   service: serviceIDs.has(shell.id),
                 },
               ] as const,
@@ -368,12 +368,8 @@ export class OpenCodeV2BackgroundWork {
 }
 
 export function describeJob(job: JobInfo): string {
-  if (job.kind === 'shell') return summarizeCommand(job.command);
-  if (job.title) return summarizeCommand(job.title);
-  if (job.kind === 'subagent') return summarizeCommand(job.description);
-  return summarizeCommand(job.kind === 'codemode' ? 'Code Mode script' : job.path);
-}
-
-function summarizeCommand(command: string): string {
-  return command.slice(0, BACKGROUND_COMMAND_SUMMARY_CHARS).replace(/\s+/g, ' ').trim();
+  if (job.kind === 'shell') return summarizeBackgroundCommand(job.command);
+  if (job.title) return summarizeBackgroundCommand(job.title);
+  if (job.kind === 'subagent') return summarizeBackgroundCommand(job.description);
+  return summarizeBackgroundCommand(job.kind === 'codemode' ? 'Code Mode script' : job.path);
 }

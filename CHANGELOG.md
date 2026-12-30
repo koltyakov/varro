@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.7.0 - December 2026
+
+- Choose **Always connect in this workspace** to stop Varro from asking about the same OpenCode server on every reload. This helps with Docker on Linux, where the port belongs to root. Varro asks again if the server's owner changes, and `Varro: Forget Trusted Servers` clears your choices. See [connection approval](docs/docker-server.md#connection-approval).
+- Polish dictated text when you finish recording. A helper model removes filler words and fixes misheard ones, and undo brings back your own words. [Dictation](docs/usage.md#dictation-with-handy-or-hex) also works in side questions.
+- On OpenCode v2, background commands and commands that run for more than 3 seconds show a short description while they are active. A helper model writes it. Turn off `varro.shellTitles.enabled` to always see the command.
+- The conversation is now 880px wide by default. Set `varro.chat.maxWidth` to `wide` for the previous layout, or use `varro.chat.inputMaxWidth` to make only the input narrower.
+- Right-click a status badge in the header to list the chats that are running, finished or waiting for you, then open one.
+- Saving a paused prompt marks the chat as ToDo. Deleting the last paused prompt clears the mark.
+- Connection warnings and other notices share one style. You can dismiss them and copy the details of a slow request.
+- On Windows, servers started by Varro keep running when VS Code reloads its extensions.
+- Forcing an OpenCode restart asks for confirmation and shows how many sessions are running.
+
+## 1.6.x - December 2026
+
+- Dictate with Wispr Flow on macOS, and start or finish dictation with Ctrl+Alt+M (Ctrl+Option+M on macOS).
+- The session list marks chats that are open in editor tabs and highlights the active one.
+
 ## 1.5.0 - December 2026
 
 - On OpenCode v2, preview queued messages from other chats above the composer. Click the workspace name to open the source chat, or expand a long message to full width after delivery.
