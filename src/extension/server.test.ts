@@ -1814,14 +1814,51 @@ describe('automatic-port migration and admission', () => {
     return { server, prompt };
   }
 
-  // Known issue: closing the dialog focuses the chat view, which refreshes providers. Each of
-  // those requests starts the server. Remove `.fails` when implicit starts respect a refusal.
-  it.fails('does not ask again when an implicit start follows a refusal', async () => {
+  it('does not ask again when an implicit start follows a refusal', async () => {
     const { server, prompt } = await declinedServer();
-    await server.start().catch(() => {});
-    const { length: prompts } = prompt.mock.calls;
+    const statuses = vi.fn();
+    server.on('status', statuses);
+    // Closing the dialog focuses the chat view, which refreshes providers. Each of those
+    // requests starts the server.
+    await Promise.all([1, 2].map(() => expect(server.start()).rejects.toThrow('left untouched')));
+    expect(prompt).not.toHaveBeenCalled();
+    expect(statuses).not.toHaveBeenCalled();
     await server.disconnect();
-    expect(prompts).toBe(0);
+  });
+
+  it('asks again for an action the user took after a refusal, and respects the new answer', async () => {
+    const { server, prompt } = await declinedServer();
+    await expect(server.start({ askAgain: true })).rejects.toThrow('left untouched');
+    expect(prompt).toHaveBeenCalledOnce();
+    await expect(server.start()).rejects.toThrow('left untouched');
+    expect(prompt).toHaveBeenCalledOnce();
+
+    prompt.mockResolvedValue('Connect anyway');
+    // Requests that arrive while the user decides share the new answer.
+    const asked = server.start({ askAgain: true });
+    await expect(Promise.all([asked, server.start()])).resolves.toEqual([server.url, server.url]);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await server.disconnect();
+  });
+
+  it('does not ask again after a refused reconnect', async () => {
+    const server = new OpenCodeServer(4096, true);
+    const { api } = configureManagedStartup(server);
+    vi.mocked(api.readHealthInfo).mockResolvedValue({ healthy: true, version: '1.18.33' });
+    vi.mocked(inspectLocalServerAccount).mockResolvedValue({ kind: 'unknown' });
+    const prompt = vscodeMock.window.showWarningMessage;
+    prompt.mockResolvedValueOnce('Connect anyway').mockResolvedValue(undefined);
+    await server.start();
+    const { transport } = server as unknown as {
+      transport: { options: { authorizeConnection(reconnect?: boolean): Promise<unknown> } };
+    };
+    await transport.options.authorizeConnection(true);
+    await expect(transport.options.authorizeConnection(true)).rejects.toThrow('left untouched');
+    expect(server.status.state).toBe('error');
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await expect(server.start()).rejects.toThrow('left untouched');
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await server.disconnect();
   });
 
   it('asks again when the user retries after a refusal', async () => {

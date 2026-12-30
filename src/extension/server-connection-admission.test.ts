@@ -420,6 +420,38 @@ describe('server connection admission', () => {
     }
   );
 
+  it('remembers a refusal for its endpoint until a retry, a reset or an approval', async () => {
+    const { admission, confirm, setUrl } = setup({ kind: 'unknown' });
+    const decline = async () => {
+      confirm.mockResolvedValue('cancel');
+      await expect(admission.admit()).rejects.toThrow('left untouched');
+      expect(admission.isDeclined).toBe(true);
+    };
+    expect(admission.isDeclined).toBe(false);
+    await decline();
+    setUrl('http://127.0.0.1:50000');
+    expect(admission.isDeclined).toBe(false);
+    setUrl('http://127.0.0.1:4096');
+    expect(admission.isDeclined).toBe(true);
+    admission.allowPrompt();
+    expect(admission.isDeclined).toBe(false);
+    await decline();
+    admission.reset();
+    expect(admission.isDeclined).toBe(false);
+    await decline();
+    confirm.mockResolvedValue('connect');
+    await admission.admit();
+    expect(admission.isDeclined).toBe(false);
+  });
+
+  it('does not record a refusal when nobody could be asked', async () => {
+    const { admission, confirm } = setup({ kind: 'unknown' });
+    confirm.mockResolvedValue('unavailable');
+    await expect(admission.admit()).rejects.toThrow('left untouched');
+    await expect(admission.verify()).rejects.toThrow('not been approved');
+    expect(admission.isDeclined).toBe(false);
+  });
+
   it('does not transfer approval to a replacement listener during the dialog', async () => {
     const { admission, inspect } = setup({ kind: 'different-user', identity: 'old' });
     inspect

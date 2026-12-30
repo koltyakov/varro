@@ -802,7 +802,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.toolOutputProvider = new ToolOutputDocumentProvider();
     this.usageReportService = new UsageReportService(
       server,
-      () => this.runtime.ensureServerStarted(),
+      () => this.runtime.ensureServerStarted({ askAgain: true }),
       undefined,
       async (content, title) => {
         const uri = await this.openMarkdownDocument(content, title, false);
@@ -820,7 +820,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.commitMessageService = new CommitMessageService(
       server,
       this.hiddenSessions,
-      () => this.runtime.ensureServerStarted(),
+      () => this.runtime.ensureServerStarted({ askAgain: true }),
       () => this.contextProvider.context.workspacePath || undefined,
       () => this.activeChatModel,
       isOpenAIPro,
@@ -845,7 +845,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     );
     this.walkthroughService = new WalkthroughService(
       server,
-      () => this.runtime.ensureServerStarted(),
+      () => this.runtime.ensureServerStarted({ askAgain: true }),
       () => this.contextProvider.context.workspacePath || undefined,
       () => this.activeChatModel,
       () => vscode.workspace.getConfiguration('varro').get<string>('walkthrough.model', ''),
@@ -2315,7 +2315,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (directory && !this.contextProvider.getOpenWorkspaceRoot(directory)) {
       throw new Error('The chat workspace folder is not open in this window.');
     }
-    await this.runtime.ensureServerStarted();
+    await this.runtime.ensureServerStarted({ askAgain: true });
     const session = asRecord(
       await this.server.request('GET', `/session/${encodeURIComponent(sessionId)}`, undefined, {
         directory,
@@ -4879,7 +4879,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   async deleteOldSessions() {
-    await new SessionCleanupService(this.server, () => this.runtime.ensureServerStarted()).run();
+    await new SessionCleanupService(this.server, () =>
+      this.runtime.ensureServerStarted({ askAgain: true })
+    ).run();
   }
 
   async openMarkdownDocument(content: string, title: string, show = true) {

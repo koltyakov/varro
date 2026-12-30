@@ -1,8 +1,12 @@
 import type { LocalServerAccount } from './process-inspection';
 import { ProcessInspectionTimeoutError } from './process-inspection-error';
+import { ConnectionDeclinedError } from './server-crash';
 
-/** `trust` also accepts later listeners with the same owner at this endpoint. */
-export type ServerConnectionConsent = 'cancel' | 'connect' | 'trust';
+/**
+ * `trust` also accepts later listeners with the same owner at this endpoint.
+ * `unavailable` blocks the connection without recording a refusal, because nobody was asked.
+ */
+export type ServerConnectionConsent = 'cancel' | 'connect' | 'trust' | 'unavailable';
 
 /** Coordinates consent; process management remains governed by the ownership lease. */
 export class ServerConnectionAdmission {
@@ -14,6 +18,7 @@ export class ServerConnectionAdmission {
   private external = false;
   private streamOpened = false;
   private requiresConsent = false;
+  private declinedUrl: string | undefined;
 
   constructor(
     private readonly getUrl: () => string,
@@ -35,6 +40,16 @@ export class ServerConnectionAdmission {
     return this.admitted?.url === this.getUrl() ? this.admitted.account : undefined;
   }
 
+  /** Whether the user refused this endpoint and has not retried since. */
+  get isDeclined(): boolean {
+    return this.declinedUrl === this.getUrl();
+  }
+
+  /** The user asked to connect again, so the next check may prompt. */
+  allowPrompt() {
+    this.declinedUrl = undefined;
+  }
+
   get verificationExpiresAt(): number {
     return this.admitted ? this.checkedAt + 1000 : 0;
   }
@@ -47,6 +62,7 @@ export class ServerConnectionAdmission {
     this.external = false;
     this.streamOpened = false;
     this.requiresConsent = false;
+    this.declinedUrl = undefined;
     this.operation = null;
   }
 
@@ -109,8 +125,9 @@ export class ServerConnectionAdmission {
         consentVersion = this.consentVersion;
         const confirmed = await this.confirm(account, url);
         assertCurrent();
-        if (confirmed === 'cancel')
-          throw new Error('OpenCode connection cancelled; the existing server was left untouched');
+        if (confirmed === 'cancel') this.declinedUrl = url;
+        if (confirmed === 'cancel' || confirmed === 'unavailable')
+          throw new ConnectionDeclinedError();
         const verified = await this.inspect();
         assertCurrent();
         const recoveredSameUser =
@@ -137,6 +154,7 @@ export class ServerConnectionAdmission {
       }
       assertCurrent();
       this.admitted = { url, account, managed };
+      this.declinedUrl = undefined;
       // Missing SID evidence remains unknown. A verified Varro registration
       // admits its own process without downgrading it to an external server.
       this.external = account.kind !== 'same-user' && !managed;

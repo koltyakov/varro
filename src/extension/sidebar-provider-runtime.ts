@@ -2,7 +2,11 @@ import type { ServerEvent, ServerStatus } from '../shared/protocol';
 import { errorHub } from './error-hub';
 import { logger } from './logger';
 import type { OpenCodeServer } from './server';
-import { OpenCodeDownError, START_CANCELLED_MESSAGE } from './server-crash';
+import {
+  ConnectionDeclinedError,
+  OpenCodeDownError,
+  START_CANCELLED_MESSAGE,
+} from './server-crash';
 import type { SessionStateManager } from './session-state-manager';
 import type { SessionTrashManager } from './session-trash-manager';
 import { getSessionIdsForEvent } from './sidebar-provider-utils';
@@ -23,18 +27,19 @@ export class SidebarProviderRuntime {
     private readonly isChatVisible: () => boolean = () => false
   ) {}
 
-  async ensureServerStarted() {
+  /** Pass `askAgain` only for an action the user just took, never for background requests. */
+  async ensureServerStarted(options: { askAgain?: boolean } = {}) {
     if (this.server.status.state === 'running') {
       this.serverStartErrorMessage = null;
       return this.server.status.url;
     }
 
     if (this.server.status.state === 'starting') {
-      return this.server.start();
+      return this.server.start(options);
     }
 
     try {
-      const url = await this.server.start();
+      const url = await this.server.start(options);
       this.serverStartErrorMessage = null;
       return url;
     } catch (err) {
@@ -56,7 +61,8 @@ export class SidebarProviderRuntime {
         } else {
           errorHub.report({ code: 'server-start', message });
         }
-      } else {
+      } else if (!(err instanceof ConnectionDeclinedError)) {
+        // Every request in the background repeats a refusal, which was reported once.
         logger.error(message);
       }
       throw err;

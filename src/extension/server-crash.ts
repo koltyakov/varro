@@ -41,6 +41,15 @@ export class OpenCodeDownError extends Error {
   override readonly name = 'OpenCodeDownError';
 }
 
+/** The user refused to connect. Implicit starts must not ask again until the user retries. */
+export class ConnectionDeclinedError extends Error {
+  override readonly name = 'ConnectionDeclinedError';
+
+  constructor() {
+    super('OpenCode connection cancelled; the existing server was left untouched');
+  }
+}
+
 /** A window that closes, or a restart that takes over, ends a start without a failure. */
 export const START_CANCELLED_MESSAGE = 'Server start was cancelled';
 

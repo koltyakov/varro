@@ -39,6 +39,7 @@ import type { BackgroundJudgeModelResolver } from './background-process-judge';
 import { readSymlinkedSessionDirectories } from './local-session-directories';
 import { logger } from './logger';
 import {
+  ConnectionDeclinedError,
   LaunchNotAllowedError,
   RetryableStartupError,
   ServerUnresponsiveError,
@@ -223,7 +224,7 @@ export class OpenCodeServer extends EventEmitter {
       () => inspectLocalServerAccount(this.processManager.port),
       async (account, url) => {
         // Background healing must not interrupt the user. The visible error offers a restart.
-        if (this.recovery.quiet) return 'cancel';
+        if (this.recovery.quiet) return 'unavailable';
         // Trust applies to an owner that was looked up, so a timeout offers another check instead.
         const offersTrust = endpointTrust && !account.timedOut;
         const description = account.timedOut
@@ -706,12 +707,17 @@ export class OpenCodeServer extends EventEmitter {
     return this.lifecycle.setStartPromise(factory);
   }
 
-  start(): Promise<string> {
+  /** Implicit starts respect a refused connection. `askAgain` marks a start the user asked for. */
+  start(options: { askAgain?: boolean } = {}): Promise<string> {
     if (!this.restartReadyToStart && this.pendingTerminalCliUpgrades > 0) {
       return Promise.reject(
         new Error('OpenCode is being updated in a terminal; restart the server after it finishes')
       );
     }
+    if (options.askAgain) this.admission.allowPrompt();
+    // A recovery that already runs answers its callers itself, including with a new prompt.
+    else if (this.admission.isDeclined && !this.recovery.pending)
+      return Promise.reject(new ConnectionDeclinedError());
     if (!this.restartReadyToStart) return this.recovery.start();
     return this.startOperation(false);
   }
@@ -2401,6 +2407,7 @@ export class OpenCodeServer extends EventEmitter {
       );
     }
 
+    this.admission.allowPrompt();
     return this.recovery.restart(options);
   }
   private performRestart(options: { force?: boolean }): Promise<string> {

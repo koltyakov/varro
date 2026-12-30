@@ -15,7 +15,7 @@ vi.mock('./error-hub', () => ({ errorHub: mocks.errorHub }));
 vi.mock('./logger', () => ({ logger: mocks.logger }));
 
 import type { RecycleBinEntry, ServerEvent, ServerStatus } from '../shared/protocol';
-import { OpenCodeDownError } from './server-crash';
+import { ConnectionDeclinedError, OpenCodeDownError } from './server-crash';
 import { SidebarProviderRuntime } from './sidebar-provider-runtime';
 
 const RUNNING_STATUS: ServerStatus = { state: 'running', url: 'http://127.0.0.1:4096' };
@@ -179,6 +179,20 @@ describe('SidebarProviderRuntime', () => {
 
     expect(mocks.errorHub.report).not.toHaveBeenCalled();
     expect(mocks.logger.error).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused connection once and passes on a request to ask again', async () => {
+    const { runtime, server } = createRuntime({
+      serverStatus: { state: 'stopped' },
+      start: () => Promise.reject(new ConnectionDeclinedError()),
+    });
+
+    await expect(runtime.ensureServerStarted()).rejects.toThrow('left untouched');
+    await expect(runtime.ensureServerStarted({ askAgain: true })).rejects.toThrow('left untouched');
+
+    expect(mocks.errorHub.report).toHaveBeenCalledOnce();
+    expect(mocks.logger.error).not.toHaveBeenCalled();
+    expect(server.start.mock.calls).toEqual([[{}], [{ askAgain: true }]]);
   });
 
   it('does not report a start that a closing window cancelled', async () => {

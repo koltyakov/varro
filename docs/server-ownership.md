@@ -361,6 +361,12 @@ For unregistered servers, unknown-owner consent covers only the current connecti
 including its first event stream, and requires a new decision on reconnect. Concurrent callers share the decision; disposal invalidates late
 answers. Refusal blocks subsequent requests rather than starting retry prompts.
 
+A refusal is remembered for its endpoint until the user retries, the connection succeeds or
+the window reloads. Webview requests and showing the view start the server implicitly, so they
+fail without a prompt. Closing the prompt alone focuses the view, which refreshes providers.
+Restart and commands such as usage reports, commit messages and walkthroughs pass `askAgain`.
+New callers of `ensureServerStarted()` stay quiet unless they do the same.
+
 With an explicit integer port, both consent warnings also offer `Always connect in this
 workspace`. After the listener is verified again, `TrustedServers` stores the exact URL with
 the owner's UID or SID, or with an explicit unknown owner, in workspace state. PID and birth
