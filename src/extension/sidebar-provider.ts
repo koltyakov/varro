@@ -172,6 +172,7 @@ import {
 import type { ProviderSignatureFileSystem } from './provider-file-refresh-controller';
 import { nextReadOrder } from './read-order';
 import { ProviderLimitService } from './provider-limits/service';
+import { DailyUsageStatusBar } from './daily-usage-status-bar';
 import { ProviderLimitStatusBar } from './provider-limits/status-bar';
 import { PinnedSessionManager } from './pinned-session-manager';
 import { TodoSessionManager } from './todo-session-manager';
@@ -393,6 +394,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly runtime: SidebarProviderRuntime;
   private readonly providerLimitService: ProviderLimitService;
   private readonly providerLimitStatusBar: ProviderLimitStatusBar;
+  private readonly dailyUsageStatusBar: DailyUsageStatusBar;
   private readonly webviewSession: WebviewSession;
   private readonly serverEventBridge: ServerEventBridge;
   private readonly streamingText: StreamingTextCache;
@@ -587,6 +589,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.providerLimitService,
       () => this.modelPreferences.get()
     );
+    this.dailyUsageStatusBar = new DailyUsageStatusBar(server);
     this.sessionReadState = new SessionReadStateStore(
       globalPersistence,
       globalStorageUri?.scheme === 'file' || globalStorageUri?.scheme === 'vscode-userdata'
@@ -948,6 +951,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (!parsed) return;
       this.promptCacheObserver.handleServerEvent(parsed);
       this.contextInspector.onEvent(parsed);
+      this.dailyUsageStatusBar.handleServerEvent(parsed);
       if (!parsed.properties) return;
       if (
         parsed.type === 'session.status' &&
@@ -989,6 +993,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       }
       if (event.affectsConfiguration('varro.providerLimits.statusBar')) {
         this.providerLimitStatusBar.configurationChanged();
+      }
+      if (event.affectsConfiguration('varro.usageReports.showTodayInStatusBar')) {
+        this.dailyUsageStatusBar.update();
       }
       // VS Code can announce the theme kind before it updates the configured theme name.
       // Also refresh the per-view counterpart after the name changes, including same-kind switches.
@@ -4936,6 +4943,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.notificationClickRelay?.dispose();
     this.attentionNotifications.dispose();
     this.providerLimitStatusBar.dispose();
+    this.dailyUsageStatusBar.dispose();
     this.providerLimitService.dispose();
     this.disposing = true;
     await this.notificationWindows?.select();
@@ -5420,6 +5428,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.providerLimitStatusBar.updateConnection(
       this.contextProvider.context.workspacePath || undefined
     );
+    this.dailyUsageStatusBar.update();
     this.macOSTray?.update();
     this.postSiblingWorkspaceAlerts();
     this.updateSessionReconcileTimer();

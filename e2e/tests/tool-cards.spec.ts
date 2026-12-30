@@ -1,8 +1,8 @@
 /* oxlint-disable anti-slop/require-safety-comment-for-type-assertion -- SAFETY: This E2E callback updates protocol-shaped tool state owned by the controlled harness fixture. */
 import { expect, test } from '@playwright/test';
 import type { ServerEvent } from '../../src/shared/protocol';
-import type { MessageEntry, Part } from '../../src/webview/types';
-import { getE2EState } from './helpers';
+import type { AssistantMessage, MessageEntry, Part, UserMessage } from '../../src/webview/types';
+import { getE2EState, installPlaybackCapture, postWebviewMessage } from './helpers';
 
 test('renders read, edit, and bash tool cards', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=tool-cards&expandedActivity=1');
@@ -821,3 +821,105 @@ for (const theme of ['dark', 'light']) {
     expect(geometry.heightChange).toBe(0);
   });
 }
+
+test('keeps the running tool count whole in virtualized transcripts', async ({ page }) => {
+  await page.setViewportSize({ width: 486, height: 600 });
+  const sessionID = 'running-tool-count';
+  const now = Date.now();
+  const user = (id: string, created: number): MessageEntry<UserMessage> => ({
+    info: {
+      id,
+      sessionID,
+      role: 'user',
+      time: { created },
+      agent: 'build',
+      model: { providerID: 'openai', modelID: 'gpt-5' },
+    },
+    parts: [{ id: `${id}-text`, messageID: id, sessionID, type: 'text', text: 'Run the checks.' }],
+  });
+  const assistant = (id: string, parentID: string, created: number): AssistantMessage => ({
+    id,
+    sessionID,
+    role: 'assistant',
+    parentID,
+    time: { created },
+    providerID: 'openai',
+    modelID: 'gpt-5',
+    mode: 'build',
+    agent: 'build',
+    path: { cwd: '/workspace', root: '/workspace' },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  });
+  const messages: MessageEntry[] = [];
+  for (let turn = 0; turn < 60; turn += 1) {
+    const created = now - 100_000 + turn * 1_000;
+    const info = assistant(`answer-${turn}`, `prompt-${turn}`, created + 100);
+    messages.push(user(`prompt-${turn}`, created), {
+      info: { ...info, finish: 'stop', time: { created: created + 100, completed: created + 500 } },
+      parts: [
+        {
+          id: `${info.id}-text`,
+          messageID: info.id,
+          sessionID,
+          type: 'text',
+          text: `Finished run ${turn}.`,
+        },
+      ],
+    });
+  }
+  messages.push(user('prompt-live', now - 1_000), {
+    info: assistant('answer-live', 'prompt-live', now - 900),
+    parts: ['typecheck', 'test', 'lint'].map((name) => ({
+      id: `tool-${name}`,
+      messageID: 'answer-live',
+      sessionID,
+      type: 'tool',
+      callID: `call-${name}`,
+      tool: 'bash',
+      state: {
+        status: 'running',
+        input: { command: `npm run ${name}` },
+        title: name,
+        time: { start: now },
+      },
+    })),
+  });
+  await installPlaybackCapture(page, {
+    session: {
+      id: sessionID,
+      projectID: 'test',
+      directory: '/workspace',
+      title: 'Running tool count',
+      version: '1',
+      time: { created: now - 100_000, updated: now },
+    },
+    initialMessages: messages,
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'session.status',
+      properties: { sessionID, status: { type: 'busy' } },
+    },
+  });
+  const badge = page.getByRole('img', { name: '3 tools running' });
+  await expect(badge).toBeVisible();
+
+  const geometry = await badge.evaluate((element) => {
+    const row = element.closest<HTMLElement>('.interactive-item-container')!;
+    const list = element.closest<HTMLElement>('.interactive-list')!;
+    const right = element.getBoundingClientRect().right;
+    return {
+      rowOverhang: right - row.getBoundingClientRect().right,
+      listClearance: list.getBoundingClientRect().left + list.clientWidth - right,
+      rowContainment: getComputedStyle(row).contain,
+    };
+  });
+  expect(geometry.rowOverhang).toBeGreaterThan(0);
+  expect(geometry.listClearance).toBeGreaterThanOrEqual(0);
+  // Paint containment would cut the overhang off at the row edge.
+  expect(geometry.rowContainment).toBe('layout style');
+});

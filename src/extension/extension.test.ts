@@ -1763,6 +1763,7 @@ describe('extension manifest', () => {
         'varro.providerLimits.statusBar',
         'varro.chat.cacheWarningTokens',
         'varro.usageReports.showCacheWrite',
+        'varro.usageReports.showTodayInStatusBar',
       ],
       'OpenCode CLI and Server': [
         'varro.server.command',

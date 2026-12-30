@@ -1106,6 +1106,12 @@
             "type": "boolean",
             "default": false,
             "description": "Show cache write tokens in their own column in usage reports. When off, they are counted in the Input column."
+          },
+          "varro.usageReports.showTodayInStatusBar": {
+            "order": 4,
+            "type": "boolean",
+            "default": false,
+            "description": "Show the tokens used today across all projects in the status bar. Hover for provider totals, or click to open the usage report. Hidden when Varro is connected to a server it does not manage."
           }
         }
       },

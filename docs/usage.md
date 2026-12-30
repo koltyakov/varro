@@ -535,6 +535,13 @@ tokens were recorded. These columns use the existing usage aggregates without ex
 history or timing reads. Generation speed, TTFT, and request logs are not included.
 CSV exports retain exact token counts.
 
+Turn on `varro.usageReports.showTodayInStatusBar` to keep today's total in the status bar, such as `421M`. Hover for the exact total and provider totals, or click to open the full report. It is read in a worker with the same counting rules as the report's Today section, including compactions, imported sessions, forks, and preserved archives. It can still differ from the report:
+
+- It refreshes after a response finishes, at most every 30 seconds, and resets at local midnight. Responses still running are not counted. Work done outside this window's OpenCode server appears at the next refresh.
+- It reads only sessions updated since yesterday began. A response that finishes today in a session last updated before that is missing until the session is updated.
+- Usage without a recorded provider, such as session titles, is grouped as `Unattributed`.
+- It is hidden in attach-only mode, including when `varro.server.autoStart` is off and Varro did not start the server, and while no server is connected.
+
 **Duration** in `/stats` and session reports adds up how long each completed assistant
 step took, from its request until its last tool call finished. How waiting affects that
 total depends on what the step was waiting for:
@@ -1454,6 +1461,7 @@ Usage and Limits:
 - `varro.providerLimits.statusBar` - show pinned provider limits one at a time (`rotating`) or all at once (`all`); defaults to `rotating`
 - `varro.chat.cacheWarningTokens` - warn above the chat input when an idle session's prompt cache has likely expired and its context holds at least this many tokens; `0` turns the warning off; defaults to `300000`. See [prompt cache lifetimes](#prompt-cache-lifetimes)
 - `varro.usageReports.showCacheWrite` - show cache write tokens in a separate usage report column; defaults to `false`
+- `varro.usageReports.showTodayInStatusBar` - show the tokens used today in the status bar; hidden in attach-only mode; defaults to `false`
 
 OpenCode CLI and Server:
 

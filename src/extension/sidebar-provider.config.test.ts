@@ -997,6 +997,27 @@ describe('SidebarProvider local config routing', () => {
     }
   );
 
+  it("updates today's token total when its setting changes and forwards server events", async () => {
+    const server = createServer();
+    await createSidebarProviderInstance({ server });
+    const { DailyUsageStatusBar } = await import('./daily-usage-status-bar');
+    const update = vi.spyOn(DailyUsageStatusBar.prototype, 'update').mockReturnValue();
+    const handle = vi.spyOn(DailyUsageStatusBar.prototype, 'handleServerEvent').mockReturnValue();
+    try {
+      const listener = vscodeMock.workspace.onDidChangeConfiguration.mock.calls.at(-1)?.[0];
+      listener?.({
+        affectsConfiguration: (key: string) => key === 'varro.usageReports.showTodayInStatusBar',
+      });
+      expect(update).toHaveBeenCalledOnce();
+      const event = { type: 'session.idle', properties: { sessionID: 'one' } };
+      for (const [type, handler] of server.on.mock.calls) if (type === 'event') handler(event);
+      expect(handle).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(event));
+    } finally {
+      update.mockRestore();
+      handle.mockRestore();
+    }
+  });
+
   it.each(['varro.providerLimits.statusBar'])(
     'updates the pinned limit display when %s changes',
     async (setting) => {

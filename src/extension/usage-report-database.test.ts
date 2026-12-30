@@ -10,6 +10,7 @@ import { asRecord } from '../shared/type-utils';
 import {
   archiveSessionUsage,
   readAllTimeUsageCsv,
+  readTodayUsage,
   UsageReportService,
 } from './usage-report-service';
 import { usageDatabasePaths } from './usage-database-paths';
@@ -606,6 +607,75 @@ describe('local usage database versions', () => {
     expect(await readAllTimeUsageCsv()).toEqual(live);
     await service.openReport(true);
     expect(section('All time')).toEqual(all);
+  });
+
+  it("reads today's provider totals with compactions, one copy of imports and no fork copies", async () => {
+    const { add, auxiliary, database, now, path, report } = await fixture([1, 2]);
+    add(1, 'source', now - 10, 'stale-copy');
+    add(2, 'imported', now, 'chat', 'source');
+    add(2, 'older', now, 'chat');
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    database
+      .prepare(
+        "UPDATE session_message SET data=json_set(data,'$.time.created',?,'$.time.completed',?) WHERE session_id='older'"
+      )
+      .run(midnight - 2000, midnight - 1);
+    // Finished today, although its session was last updated yesterday.
+    add(2, 'overnight', midnight - 1, 'chat');
+    auxiliary('imported', 'title', now, 'title');
+    database.exec(`ALTER TABLE session_v2 ADD COLUMN cost REAL DEFAULT 10;
+      ALTER TABLE session_v2 ADD COLUMN tokens_input INTEGER DEFAULT 1000;
+      ALTER TABLE session_v2 ADD COLUMN tokens_output INTEGER DEFAULT 1000;
+      ALTER TABLE session_v2 ADD COLUMN tokens_reasoning INTEGER DEFAULT 1000;
+      ALTER TABLE session_v2 ADD COLUMN tokens_cache_read INTEGER DEFAULT 1000;
+      ALTER TABLE session_v2 ADD COLUMN tokens_cache_write INTEGER DEFAULT 1000;`);
+    const summary = JSON.stringify({
+      status: 'completed',
+      time: { created: now },
+      model: { providerID: 'claude-agent', id: 'summary' },
+      tokens: { input: 100, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    });
+    const insert = database.prepare(
+      "INSERT INTO session_message VALUES (?, 'imported', 'compaction', ?, ?)"
+    );
+    insert.run('summary', 4, summary);
+    insert.run('msg_fork_5', 5, summary);
+
+    // Two replies each in the imported and overnight sessions, 21 tokens per reply.
+    const expected = {
+      total: 205,
+      providers: [
+        { name: 'claude', total: 100 },
+        { name: 'provider', total: 84 },
+        { name: 'Unattributed', total: 21 },
+      ],
+    };
+    expect(await readTodayUsage(now)).toEqual(expected);
+    const today = (await report()).split('## Today\n')[1]?.split('\n## ')[0];
+    expect(today).toMatch(/\| \*\*Total\*\* \|  \| \d+ \| 205 \|/);
+
+    const live = new DatabaseSync(path, { readOnly: true });
+    const updated = Number(
+      live.prepare("SELECT time_updated FROM session_v2 WHERE id='imported'").get()?.time_updated
+    );
+    live.close();
+    await archiveSessionUsage([{ id: 'imported', directory: '/project', updated }]);
+    const cleanup = new DatabaseSync(path);
+    cleanup.exec(`DELETE FROM session_v2 WHERE id='imported'; DELETE FROM session WHERE id='source';
+      DELETE FROM session_message WHERE session_id='imported'; DELETE FROM event;`);
+    cleanup.close();
+    expect(await readTodayUsage(now)).toEqual(expected);
+  });
+
+  it("returns no usage for today without a database and cancels today's read", async () => {
+    const { database, now, path } = await fixture([2]);
+    const controller = new AbortController();
+    const reading = readTodayUsage(now, controller.signal);
+    controller.abort();
+    await expect(reading).rejects.toThrow('cancelled');
+    database.close();
+    await rm(path);
+    expect(await readTodayUsage(now)).toBeNull();
   });
 
   it('does not invent residual cost from floating-point subtraction of fully accounted records', async () => {

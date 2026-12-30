@@ -965,6 +965,40 @@ async function readLocalUsageDatabase(
   return snapshot;
 }
 
+export type TodayUsage = { total: number; providers: Array<{ name: string; total: number }> };
+
+/**
+ * Today's section of the usage report without its longer windows, so both follow the same
+ * counting rules. Sessions last updated yesterday are read too, because a response can finish
+ * after midnight without touching its session. Null means there is no local usage database.
+ */
+export async function readTodayUsage(
+  now: number,
+  signal?: AbortSignal
+): Promise<TodayUsage | null> {
+  const [today, yesterday] = createReportWindows(now, false);
+  const windows = [today!];
+  const result = await runLocalUsageWorker({ start: yesterday!.start, windows }, undefined, signal);
+  if (result === null) return null;
+  const snapshot = normalizeLocalUsageSnapshot(result, windows);
+  const groups = snapshot && 'aggregates' in snapshot ? snapshot.aggregates[0]?.groups : undefined;
+  if (!groups) throw new Error('Local OpenCode usage query returned malformed data.');
+  const totals = new Map<string, number>();
+  let total = 0;
+  for (const [route, aggregate] of groups) {
+    const [providerID = '', , source] = route.split('\u0000');
+    const name = source ? 'Unattributed' : formatProviderID(providerID);
+    totals.set(name, (totals.get(name) ?? 0) + aggregate.total);
+    total += aggregate.total;
+  }
+  return {
+    total,
+    providers: [...totals]
+      .map(([name, tokens]) => ({ name, total: tokens }))
+      .toSorted((left, right) => right.total - left.total || left.name.localeCompare(right.name)),
+  };
+}
+
 type UsageDatabaseTask =
   | { legacyInventory: UsageArchiveSession[] }
   | { legacySessions: LegacyCleanupSession[]; legacyCutoff: number; start: null; windows: [] }
@@ -2344,7 +2378,7 @@ function formatProviderID(providerID: string): string {
   return providerID === 'claude-agent' ? 'claude' : providerID;
 }
 
-function formatTokenCount(value: number): string {
+export function formatTokenCount(value: number): string {
   return TOKEN_NUMBER_FORMAT.format(Math.round(value));
 }
 

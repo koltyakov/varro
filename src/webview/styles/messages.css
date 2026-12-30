@@ -110,13 +110,14 @@
   z-index: var(--z-chrome-cover);
 }
 
-/* Final-answer markers and expanded activity guides paint into the track gutter. */
+/* Final-answer markers, expanded activity guides and running tool counts paint into the track gutter. */
 .interactive-list-track.virtualized
   .interactive-item-container:has(
     .assistant-turn-content-highlighted,
     .assistant-turn-content-planning,
     .assistant-message-flow-item-final,
-    .assistant-activity-details
+    .assistant-activity-details,
+    .active-tool-count-badge
   ) {
   contain: layout style;
 }
