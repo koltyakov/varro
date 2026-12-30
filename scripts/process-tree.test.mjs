@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import net from 'node:net';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 
-import { ProcessTree } from './process-tree.mjs';
+import { ProcessTree, processMarker } from './process-tree.mjs';
 
 const parent = { pid: 101, ppid: process.pid, group: 101, start: 100, command: 'runner' };
 const server = { pid: 102, ppid: 101, group: 102, start: 200, command: 'sleeping-server' };
@@ -34,6 +35,34 @@ test('remembers a reparented server and discovers its new children after the run
   await tree.stop();
   assert.deepEqual(state.signals.toSorted(), [102, 103]);
 });
+
+test(
+  'Linux orphan discovery tolerates two rounded timestamps and still requires the run marker',
+  {
+    skip: process.platform !== 'linux',
+  },
+  async () => {
+    const marker = processMarker();
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+      env: { ...process.env, [marker]: '1' },
+    });
+    await once(child, 'spawn');
+    try {
+      const orphan = { ...server, pid: child.pid, ppid: 1, start: 10_000 };
+      const options = { startedAt: 11_999, snapshot: async () => [orphan] };
+      const other = new ProcessTree(parent.pid, { ...options, marker: processMarker() });
+      await other.sample(true);
+      assert.deepEqual(await other.remaining(), []);
+      const tree = new ProcessTree(parent.pid, { ...options, marker });
+      await tree.sample(true);
+      assert.deepEqual(await tree.remaining(), [orphan]);
+    } finally {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+  }
+);
 
 test('never signals reused PIDs, changed groups or descendants of a replacement', async () => {
   const { tree, state } = fixture();

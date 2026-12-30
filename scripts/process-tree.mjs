@@ -6,6 +6,9 @@ import { promisify } from 'node:util';
 // Resolve execFile per call so tests can replace it after this module loads.
 const execute = (command, args, options) => promisify(execFile)(command, args, options);
 const windows = process.platform === 'win32';
+// Linux ps truncates both boot time and time since boot to whole seconds for lstart.
+// Only widen the candidate window; ownership still requires the inherited marker.
+const START_TIME_TOLERANCE_MS = process.platform === 'linux' ? 2_000 : 1_000;
 /** @typedef {{pid: number, ppid: number, group?: number, start: number, command: string, zombie?: boolean}} ProcessInfo */
 export const SAMPLE_MS = 3_000;
 const COMMAND_OPTIONS = {
@@ -154,7 +157,7 @@ export class ProcessTree {
           row.ppid === 1 &&
           !row.zombie &&
           !this.owned.has(row.pid) &&
-          row.start >= this.startedAt - 1000
+          row.start >= this.startedAt - START_TIME_TOLERANCE_MS
       );
       for (const row of await markedOrphans(candidates, this.marker)) this.owned.set(row.pid, row);
     }
