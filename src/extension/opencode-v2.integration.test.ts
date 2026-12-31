@@ -3542,6 +3542,53 @@ return 'FOUND:' + found.items.map((item) => item.path).filter((path) => path.inc
     expect(splitSessionPermissionRules(stored ?? {})).toMatchObject({ mode: 'auto', own: [] });
   }, 90000);
 
+  it('keeps denials while OpenCode loads and reloads its plugins, #97', async (context) => {
+    if (adapter.transport.version !== 2) return context.skip();
+    const directory = join(adapter.root, 'auto-startup');
+    const plugin = join(directory, '.opencode/plugins/slow.js');
+    // OpenCode adds the config rules to the agents after this plugin, and again when it changes.
+    const writePlugin = (revision: number) =>
+      writeFile(
+        plugin,
+        `export default { id: 'slow', setup: () => new Promise((done) => setTimeout(done, 2000)) }; // ${revision}\n`
+      );
+    await mkdir(join(directory, '.opencode/plugins'), { recursive: true });
+    expect(spawnSync('git', ['init', '--quiet'], { cwd: directory }).status).toBe(0);
+    await writePlugin(1);
+    await writeFile(
+      join(directory, 'opencode.json'),
+      JSON.stringify({
+        // OpenCode replaces the home folder, so this rule reads differently on the agents.
+        permissions: [deny('mymcp_*'), deny('read', '~/private/*')],
+        agents: { build: { permissions: [deny('websearch')] } },
+      })
+    );
+    const request = (method: string, path: string, body?: UnknownRecord) =>
+      adapter.transport.request(method, path, body, { directory });
+    /** OpenCode lists its agents, but none of them has the config rules yet. */
+    const waitForIncompleteAgents = () =>
+      vi.waitFor(
+        async () => {
+          const agents = asRecord(await request('GET', '/api/agent'))?.data;
+          expect(agents).not.toEqual([]);
+          expect(JSON.stringify(agents)).not.toContain('mymcp_*');
+        },
+        { timeout: 10000, interval: 20 }
+      );
+    const readStoredRules = async (id: string) =>
+      asRecord(asRecord(await request('GET', `/api/session/${id}`))?.data)?.permissions;
+
+    await waitForIncompleteAgents();
+    const session = asRecord(await request('POST', '/session', { permission: auto }));
+    const id = String(session?.id);
+    expect(await readStoredRules(id)).toContainEqual(deny('mymcp_*'));
+
+    await writePlugin(2);
+    await waitForIncompleteAgents();
+    await request('PATCH', `/session/${id}`, { permission: auto });
+    expect(await readStoredRules(id)).toContainEqual(deny('mymcp_*'));
+  }, 60000);
+
   it.each([
     { name: 'its own rules', key: 'parent', config: [], parent: [deny('mymcp_*')] },
     { name: 'the config', key: 'config', config: [deny('mymcp_*')], parent: [] },

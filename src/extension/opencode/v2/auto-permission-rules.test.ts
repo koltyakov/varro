@@ -13,6 +13,7 @@ import {
   addCarriedRules,
   type AgentRules,
   getCarriedRules,
+  hasConfiguredRules,
   removeCarriedRules,
   toNativeRules,
 } from './auto-permission-rules';
@@ -190,5 +191,53 @@ describe('carried rules in a stored session', () => {
   it('are not added to other modes', () => {
     const full = toNativeRules(getSessionPermissionRulesForMode('full', 'update'));
     expect(addCarriedRules(full, carried)).toEqual(full);
+  });
+});
+
+describe('hasConfiguredRules', () => {
+  const plugin = (status: string) => ({ id: 'opencode.config.agent', state: { status } });
+  const active = [plugin('active')];
+  const agent = (id: string, ...rules: NativePermissionRule[]): AgentRules => ({ id, rules });
+  type ConfigInfo = {
+    permissions?: NativePermissionRule[];
+    agents?: Record<string, { disabled?: boolean; permissions: NativePermissionRule[] }>;
+  };
+  const document = (info: ConfigInfo) => ({ type: 'document', info });
+  const config = [
+    { type: 'directory', path: '/repo/.opencode' },
+    document({ permissions: [deny('mymcp_*')], agents: { build: { permissions: [ask('read')] } } }),
+  ];
+
+  it('needs the shared rules on every agent and the own rules on theirs', () => {
+    const build = agent('build', allow('*'), deny('mymcp_*'), ask('read'));
+    expect(hasConfiguredRules([build, agent('plan', deny('mymcp_*'))], active, config)).toBe(true);
+    expect(hasConfiguredRules([build, agent('plan')], active, config)).toBe(false);
+    expect(hasConfiguredRules([agent('build', deny('mymcp_*'))], active, config)).toBe(false);
+    expect(hasConfiguredRules([], active, config)).toBe(false);
+  });
+
+  it('needs a loaded plugin list even when nothing is configured', () => {
+    expect(hasConfiguredRules([agent('build')], [], [])).toBe(false);
+    expect(hasConfiguredRules([agent('build')], active, [])).toBe(true);
+  });
+
+  it('does not wait for rules that OpenCode will not add', () => {
+    const agents = [agent('build')];
+    expect(hasConfiguredRules(agents, [plugin('failed')], config)).toBe(true);
+    expect(hasConfiguredRules(agents, [{ id: 'other' }], config)).toBe(true);
+
+    const reenabled = [
+      document({ agents: { build: { disabled: true, permissions: [deny('shell')] } } }),
+      document({ agents: { build: { disabled: false, permissions: [deny('edit')] } } }),
+    ];
+    expect(hasConfiguredRules([agent('build', deny('edit'))], active, reenabled)).toBe(true);
+    expect(hasConfiguredRules(agents, active, reenabled)).toBe(false);
+  });
+
+  it.each(['~/private/*', '$HOME/private/*', '~'])('finds %s with its home folder', (resource) => {
+    const home = [document({ permissions: [deny('read', resource)] })];
+    const applied = agent('build', deny('read', '/home/me/private/*'));
+    expect(hasConfiguredRules([applied], active, home)).toBe(true);
+    expect(hasConfiguredRules([agent('build')], active, home)).toBe(false);
   });
 });

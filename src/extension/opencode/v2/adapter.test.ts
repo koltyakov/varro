@@ -2212,15 +2212,28 @@ describe('Auto approve session rules', () => {
   const auto = getSessionPermissionRulesForMode('auto', 'update');
   const deny = (action: string) => ({ action, resource: '*', effect: 'deny' as const });
 
+  type ServerState = {
+    denied: string[];
+    stored: unknown[];
+    writes: number;
+    loading: 'loading plugins' | 'reloading plugins' | 'done';
+  };
   function sessionServer(denied: string[]) {
-    const state = { denied, stored: new Array<unknown>(), writes: 0 };
+    const state: ServerState = { denied, stored: [], writes: 0, loading: 'done' };
     const agentLocations: (string | null)[] = [];
     const adapter = new OpenCodeV2Adapter(async (method, path, body) => {
       const url = new URL(path, 'http://localhost');
       if (url.pathname === '/api/agent') {
         agentLocations.push(url.searchParams.get('location[directory]'));
-        return { data: [{ id: 'build', permissions: state.denied.map(deny), request: {} }] };
+        const permissions = state.loading === 'done' ? state.denied.map(deny) : [];
+        return { data: [{ id: 'build', permissions, request: {} }] };
       }
+      if (url.pathname === '/api/plugin') {
+        const plugin = { id: 'opencode.config.agent', state: { status: 'active' } };
+        return { data: state.loading === 'loading plugins' ? [] : [plugin] };
+      }
+      if (url.pathname === '/api/config')
+        return [{ type: 'document', info: { permissions: state.denied.map(deny) } }];
       const permissions = asRecord(body)?.permissions;
       if (method !== 'GET' && Array.isArray(permissions)) {
         state.stored = permissions;
@@ -2266,6 +2279,40 @@ describe('Auto approve session rules', () => {
     expect(state.stored).toHaveLength(auto.length);
     expect(new Set(agentLocations)).toEqual(new Set(['/stored']));
   });
+
+  describe.each(['loading plugins', 'reloading plugins'] as const)(
+    'while OpenCode is %s',
+    (loading) => {
+      // The adapter waits through node:timers/promises, which only this option fakes.
+      beforeEach(() => void vi.useFakeTimers({ fakeNodeBuiltins: true }));
+      afterEach(() => void vi.useRealTimers());
+
+      it('waits for the configured denials before it saves Auto rules, #97', async () => {
+        const { adapter, state } = sessionServer(['mymcp_*']);
+        state.loading = loading;
+        const saving = adapter.request('PATCH', '/session/ses_1', { permission: auto });
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(state.writes).toBe(0);
+
+        state.loading = 'done';
+        await vi.advanceTimersByTimeAsync(200);
+        await saving;
+        expect(state.stored.at(-1)).toEqual(deny('mymcp_*'));
+      });
+
+      it('does not save Auto rules when the configured denials never appear', async () => {
+        const { adapter, state } = sessionServer(['mymcp_*']);
+        state.loading = loading;
+        const failed = expect(
+          adapter.request('POST', '/session', { permission: auto })
+        ).rejects.toThrow('Could not read the deny rules');
+        // Before the request itself times out.
+        await vi.advanceTimersByTimeAsync(25_000);
+        await failed;
+        expect(state.writes).toBe(0);
+      });
+    }
+  );
 
   it('does not save Auto rules when the configured denials are unknown', async () => {
     const wire = vi.fn(async (_method: string, path: string) => {

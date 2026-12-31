@@ -63,9 +63,14 @@ supersedes the marker.
   standard `*` and `subagent` denials of built-in agents: every launch would otherwise wait for a view.
 - `settleSessionRules` saves the Auto rules again before each send so config changes apply. The
   adapter skips an unchanged write. If agents cannot be read, fail the write or the send.
-- Remaining gaps: denials of only some agents still show in the catalog, a saved approval can settle
-  their asks before Varro sees them, and a folder that is still loading can list agents before their
-  config rules. Older Varro windows treat the carried rules as the user's. V1 is unchanged.
+- OpenCode lists agents without their config rules while it loads a folder or reloads plugins, and
+  no endpoint waits for that. Before saving, wait until `GET /api/plugin` is not empty and the agents
+  have the rules from `GET /api/config` (`hasConfiguredRules`). The plugin list alone misses a reload.
+  If the rules don't appear within 20 seconds, fail the write or the send.
+- Remaining gaps: denials of only some agents still show in the catalog, and a saved approval can
+  settle their asks before Varro sees them. `GET /api/config` omits agents from Markdown files, so
+  their rules can be missed during a plugin reload if no JSON config rules exist. Older Varro windows
+  treat the carried rules as the user's. V1 is unchanged.
 
 ### User session rules
 

@@ -90,6 +90,7 @@ import {
   addCarriedRules,
   findAutoRules,
   getCarriedRules,
+  hasConfiguredRules,
   hasSameRules,
   readAgentRules,
   removeCarriedRules,
@@ -160,6 +161,9 @@ type WireRequest = (
 // The total wait stays below the two-second budget of the Ask-agent check, which reads this catalog.
 const EMPTY_AGENT_CATALOG_READS = 5;
 const EMPTY_AGENT_CATALOG_RETRY_MS = 200;
+/** How long saving Auto rules waits for the configured rules. Stays below the request timeout. */
+const CONFIGURED_RULES_WAIT_MS = 20_000;
+const CONFIGURED_RULES_RETRY_MS = 200;
 
 /** Recent messages scanned for the user prompt that opens a requested reply's turn. */
 const V2_DIFF_ANCHOR_SCAN_LIMIT = 200;
@@ -777,7 +781,14 @@ export class OpenCodeV2Adapter {
         throw new Error(`Invalid OpenCode v2 response for ${targetPath.split('?')[0]}`);
       return response.data as T;
     };
-    const readAgents = async (target = query('/api/agent', true)) => {
+    const readConfigEntries = async (target: string): Promise<unknown[]> => {
+      const entries = await raw('GET', target);
+      const documents = Array.isArray(entries) ? entries : asRecord(entries)?.data;
+      if (!Array.isArray(documents)) throw new Error('Invalid OpenCode v2 configuration response');
+      return documents;
+    };
+    const readAgents = async () => {
+      const target = query('/api/agent', true);
       let agents = await data<AgentInfo[]>('GET', target);
       for (let read = 1; agents.length === 0 && read < EMPTY_AGENT_CATALOG_READS; read += 1) {
         await delay(EMPTY_AGENT_CATALOG_RETRY_MS, undefined, { signal: options.signal });
@@ -789,12 +800,22 @@ export class OpenCodeV2Adapter {
     const sessionRules = async (permission: unknown, location = directory) => {
       const rules = toNativeRules(permission);
       if (findAutoRules(rules) < 0) return rules;
-      const target = new URL('/api/agent', 'http://localhost');
-      if (location) target.searchParams.set('location[directory]', location);
+      const search = location ? `?${new URLSearchParams({ 'location[directory]': location })}` : '';
+      const deadline = Date.now() + CONFIGURED_RULES_WAIT_MS;
       try {
-        const agents = readAgentRules(await readAgents(target.pathname + target.search));
-        if (agents.length === 0) throw new Error('OpenCode returned no agents');
-        return addCarriedRules(rules, getCarriedRules(agents));
+        while (true) {
+          // Before the agents: a plugin list that is complete now covers the agents read after it.
+          const [plugins, config] = await Promise.all([
+            data<unknown[]>('GET', `/api/plugin${search}`),
+            readConfigEntries(`/api/config${search}`),
+          ]);
+          const agents = readAgentRules(await data<AgentInfo[]>('GET', `/api/agent${search}`));
+          if (hasConfiguredRules(agents, plugins, config))
+            return addCarriedRules(rules, getCarriedRules(agents));
+          if (Date.now() >= deadline)
+            throw new Error('OpenCode did not add the configured rules to its agents in time');
+          await delay(CONFIGURED_RULES_RETRY_MS, undefined, { signal: options.signal });
+        }
       } catch (cause) {
         options.signal?.throwIfAborted();
         throw new Error(
@@ -884,9 +905,7 @@ export class OpenCodeV2Adapter {
     if (route === '/config' || route === '/global/config') {
       if (method !== 'GET')
         throw new Error('OpenCode v2 configuration updates must target a configuration file');
-      const entries = await raw('GET', query('/api/config', true));
-      const documents = Array.isArray(entries) ? entries : asRecord(entries)?.data;
-      if (!Array.isArray(documents)) throw new Error('Invalid OpenCode v2 configuration response');
+      const documents = await readConfigEntries(query('/api/config', true));
       const config: UnknownRecord = {};
       for (const document of documents) {
         const entry = asRecord(document);

@@ -124,6 +124,61 @@ export function readAgentRules(agents: readonly unknown[]): AgentRules[] {
   });
 }
 
+/** The OpenCode plugin that adds the configured rules to the agents. */
+const CONFIG_PLUGIN = 'opencode.config.agent';
+
+/** OpenCode replaces a leading home folder, so only the rest of such a rule can be compared. */
+const isAppliedRule = (rule: NativePermissionRule, applied: NativePermissionRule) =>
+  isSameRule(
+    /^(?:~|\$HOME)(?:$|[\\/])/.test(rule.resource) ? { ...rule, resource: applied.resource } : rule,
+    applied
+  );
+
+/**
+ * Whether OpenCode has added the configured rules to its agents. It lists agents without them while
+ * it loads a folder, and again while it reloads plugins.
+ *
+ * The plugin list stays empty during the first load. A reload keeps the old list, so the rules
+ * themselves have to be compared too.
+ */
+export function hasConfiguredRules(
+  agents: readonly AgentRules[],
+  plugins: readonly unknown[],
+  config: readonly unknown[]
+): boolean {
+  if (agents.length === 0 || plugins.length === 0) return false;
+  const isConfigApplied = plugins.some((value) => {
+    const plugin = asRecord(value);
+    return plugin?.id === CONFIG_PLUGIN && asRecord(plugin.state)?.status === 'active';
+  });
+  // A user can turn this plugin off. Default has no configured rules then either.
+  if (!isConfigApplied) return true;
+
+  const shared: NativePermissionRule[] = [];
+  const own = new Map<string, NativePermissionRule[]>();
+  for (const entry of config) {
+    const info = asRecord(asRecord(entry)?.info);
+    shared.push(...readConfigRules(info?.permissions));
+    for (const [id, value] of Object.entries(asRecord(info?.agents) ?? {})) {
+      const agent = asRecord(value);
+      // Some versions drop the earlier rules of an agent that a later file enables again.
+      const rules =
+        agent?.disabled === true
+          ? []
+          : [...(own.get(id) ?? []), ...readConfigRules(agent?.permissions)];
+      own.set(id, rules);
+    }
+  }
+  return agents.every(({ id, rules }) =>
+    [...shared, ...(own.get(id) ?? [])].every((rule) =>
+      rules.some((applied) => isAppliedRule(rule, applied))
+    )
+  );
+}
+
+const readConfigRules = (rules: unknown): NativePermissionRule[] =>
+  Array.isArray(rules) ? rules.flatMap((rule) => parseNativePermissionRule(rule) ?? []) : [];
+
 /**
  * The rules that keep denials in force after the Auto rules.
  *
