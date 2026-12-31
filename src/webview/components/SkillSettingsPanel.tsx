@@ -29,6 +29,22 @@ type SkillPermissions = {
   global: OpenCodeGlobalPermissionConfig;
 };
 
+/** MCP skills show their server in a badge instead of the "<server>:" prefix of their ID. */
+function skillLabel(skill: SkillSummary) {
+  return skill.mcpServer ? skill.name : skill.id;
+}
+
+function mcpBadge(skill: SkillSummary) {
+  return skill.mcpServer === skill.name ? 'MCP' : `MCP: ${skill.mcpServer}`;
+}
+
+function unavailableReason(skill: SkillSummary) {
+  if (skill.path) return undefined;
+  if (skill.mcpServer)
+    return `The ${skill.mcpServer} MCP server provides this skill, so it has no local SKILL.md file.`;
+  return 'This skill has no local SKILL.md file. It may be built in or provided by a plugin or MCP server.';
+}
+
 export function SkillSettingsPanel() {
   const [skills, setSkills] = createSignal<SkillSummary[] | null>(null);
   const [permissions, setPermissions] = createSignal<SkillPermissions | null>(null);
@@ -56,7 +72,10 @@ export function SkillSettingsPanel() {
   let tabList: HTMLDivElement | undefined;
 
   const sortedSkills = createMemo(() =>
-    (skills() ?? []).toSorted((left, right) => left.id.localeCompare(right.id))
+    (skills() ?? []).toSorted(
+      (left, right) =>
+        skillLabel(left).localeCompare(skillLabel(right)) || left.id.localeCompare(right.id)
+    )
   );
   const list = createListVisibility(
     sortedSkills,
@@ -402,18 +421,17 @@ export function SkillSettingsPanel() {
                       <IntegrationSettingsRow
                         name={skill.id}
                         hidden={list.isHidden(skill.id)}
-                        unavailable={
-                          skill.path
-                            ? undefined
-                            : 'This skill has no local SKILL.md file. It may be built in or provided by a plugin or MCP server.'
-                        }
+                        unavailable={unavailableReason(skill)}
                         canDelete={canEdit()}
                         deleteLabel="Delete skill"
                         onShowDefinition={() => openSkill(skill)}
                         onToggleHidden={() => list.change(skill.id, !list.isHidden(skill.id))}
                         onDelete={() => void deleteSkill(skill)}
                       >
-                        <label class="mcp-settings-server-toggle">
+                        <label
+                          class="mcp-settings-server-toggle"
+                          title={skill.mcpServer ? skill.id : undefined}
+                        >
                           <input
                             type="checkbox"
                             checked={isChecked(skill.id, scope())}
@@ -422,7 +440,10 @@ export function SkillSettingsPanel() {
                               changeSkill(skill.id, scope(), event.currentTarget)
                             }
                           />
-                          <span>{skill.id}</span>
+                          <span>{skillLabel(skill)}</span>
+                          <Show when={skill.mcpServer}>
+                            <span class="skill-settings-source">{mcpBadge(skill)}</span>
+                          </Show>
                         </label>
                         <Show when={scope() === 'project' && hasOverride(skill.id)}>
                           <button

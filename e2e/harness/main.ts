@@ -982,6 +982,7 @@ function createManyMcpStatus() {
 const MANY_SKILLS = [
   ['api-design', 'Design REST and GraphQL APIs with consistent naming, versioning, and errors.'],
   ['architecture-review', 'Review module boundaries, dependencies, and layering in a codebase.'],
+  ['browser-bridge:browser-bridge', 'Inspect and control Chrome tabs through Browser Bridge.'],
   ['changelog', 'Write release notes and changelog entries from merged pull requests.'],
   ['code-review', 'Review a diff for correctness, security, and readability before merging.'],
   ['commit-message', 'Write conventional commit messages that explain the change and why.'],
@@ -6501,7 +6502,9 @@ async function handleApiRequest(
         ([name, description]) => ({
           name,
           description,
-          location: `/home/user/.config/opencode/skills/${name}/SKILL.md`,
+          location: name.includes(':')
+            ? `skill://${name}/SKILL.md`
+            : `/home/user/.config/opencode/skills/${name}/SKILL.md`,
         })
       );
     }

@@ -112,6 +112,8 @@ it('normalizes V1 and V2 skills and only exposes file paths that can be opened',
   bridgeMocks.apiCall.mockResolvedValueOnce([
     { id: 'review', name: 'Review', description: 'Review code', path: '/skills/review/SKILL.md' },
     { id: 'browser', name: 'Browser', path: 'skill://browser/SKILL.md' },
+    { id: 'team:deploy', name: 'team:deploy', path: 'skill://team:deploy/SKILL.md' },
+    { id: 'local:notes', name: 'Notes', path: '/skills/local:notes/SKILL.md' },
     { name: 'pdf', description: 'PDFs', location: 'C:\\skills\\pdf\\SKILL.md' },
     { name: 'customize-opencode', location: '<built-in>' },
     { description: 'missing ID' },
@@ -120,6 +122,8 @@ it('normalizes V1 and V2 skills and only exposes file paths that can be opened',
   await expect(client.skill.list()).resolves.toEqual([
     { id: 'review', name: 'Review', description: 'Review code', path: '/skills/review/SKILL.md' },
     { id: 'browser', name: 'Browser', description: '' },
+    { id: 'team:deploy', name: 'deploy', description: '', mcpServer: 'team' },
+    { id: 'local:notes', name: 'Notes', description: '', path: '/skills/local:notes/SKILL.md' },
     { id: 'pdf', name: 'pdf', description: 'PDFs', path: 'C:\\skills\\pdf\\SKILL.md' },
     { id: 'customize-opencode', name: 'customize-opencode', description: '' },
   ]);

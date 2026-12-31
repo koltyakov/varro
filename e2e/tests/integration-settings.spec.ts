@@ -259,7 +259,7 @@ test('MCP and skill row menus hide, restore, and delete entries', async ({ page 
   });
   await page.keyboard.press('Escape');
   await postWebviewMessage(page, { type: 'command/open-skill-settings' });
-  await expect(rows).toHaveCount(33);
+  await expect(rows).toHaveCount(34);
   const review = row('code-review');
   await review.click({ button: 'right', position: { x: 188, y: 26 } });
   await capture('03-skill-menu.png');
@@ -326,8 +326,11 @@ test('Skill settings lists many skills with search, hide disabled, and Add', asy
   await openPage(page);
   await postWebviewMessage(page, { type: 'command/open-skill-settings' });
   const panel = page.getByRole('region', { name: 'Skill settings' });
-  await expect(panel.locator('.mcp-settings-server')).toHaveCount(33);
+  await expect(panel.locator('.mcp-settings-server')).toHaveCount(34);
   await expect(panel).toContainText('Hide disabled (6)');
+  await expect(
+    panel.getByRole('checkbox', { name: 'browser-bridge MCP', exact: true })
+  ).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath('08-skill-settings-many.png'),
     animations: 'disabled',

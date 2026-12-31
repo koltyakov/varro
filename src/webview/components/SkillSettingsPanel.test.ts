@@ -112,8 +112,8 @@ function listedSkills() {
   );
 }
 
-function openMenu(id: string) {
-  row(id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+function openMenu(id: string, label = id) {
+  row(label).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
   flushSolid();
   expect(document.querySelector('[role="menu"]')?.getAttribute('aria-label')).toBe(
     `Actions for ${id}`
@@ -319,6 +319,40 @@ describe('SkillSettingsPanel', () => {
     expect(checkbox('legacy').checked).toBe(false);
     expect(checkbox('review').checked).toBe(true);
     expect(row('review').textContent).toContain('Review code');
+  });
+
+  it('labels MCP skills with their server and keeps the full ID for rules and actions', async () => {
+    mocks.list.mockResolvedValue([
+      { id: 'team:deploy', name: 'deploy', description: '', mcpServer: 'team' },
+      { id: 'control:control', name: 'control', description: '', mcpServer: 'control' },
+      { id: 'review', name: 'Review', description: '', path: '/skills/review/SKILL.md' },
+      { id: 'control', name: 'control', description: '', path: '/skills/control/SKILL.md' },
+    ]);
+    await renderPanel();
+
+    const labels = [...container.querySelectorAll('.mcp-settings-server label')];
+    expect(
+      labels.map((label) =>
+        [...label.querySelectorAll('span')].map((element) => element.textContent)
+      )
+    ).toEqual([['control'], ['control', 'MCP'], ['deploy', 'MCP: team'], ['review']]);
+    expect(labels.map((label) => label.getAttribute('title'))).toEqual([
+      null,
+      'control:control',
+      'team:deploy',
+      null,
+    ]);
+
+    openMenu('team:deploy', 'deploy');
+    expect(menuItem('Delete skill').title).toBe(
+      'The team MCP server provides this skill, so it has no local SKILL.md file.'
+    );
+    labels[1]!.querySelector('input')!.click();
+    await flush();
+    expect(mocks.saveGlobal).toHaveBeenCalledWith([
+      rule('skill', 'legacy', 'deny'),
+      rule('skill', 'control:control', 'deny'),
+    ]);
   });
 
   it('filters skills by ID or description', async () => {

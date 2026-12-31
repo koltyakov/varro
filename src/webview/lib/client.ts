@@ -1555,6 +1555,8 @@ export type SkillSummary = {
   description: string;
   /** SKILL.md location; absent for skills served on demand, such as MCP skills. */
   path?: string;
+  /** The MCP server that provides the skill. `name` then leaves out the server prefix of `id`. */
+  mcpServer?: string;
 };
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- Validate untrusted skill entries at the client boundary. */
@@ -1572,6 +1574,12 @@ function parseSkillSummary(value: unknown): SkillSummary[] {
   };
   // Built-in skills report virtual locations: V2 uses skill:// URIs and V1 uses "<built-in>".
   if (isString(location) && /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(location)) skill.path = location;
+  // OpenCode names MCP skills "<server>:<skill>". Skill names cannot contain a colon.
+  const separator = id.lastIndexOf(':');
+  if (separator > 0 && location === `skill://${id}/SKILL.md`) {
+    skill.name = id.slice(separator + 1);
+    skill.mcpServer = id.slice(0, separator);
+  }
   return [skill];
 }
 /* oxlint-enable anti-slop/no-unknown-parameters */
