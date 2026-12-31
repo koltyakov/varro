@@ -216,7 +216,12 @@ export class OpenCodeServer extends EventEmitter {
       simulateMissingCli,
       ownershipLeasePath
     );
-    this.trustedServers = workspaceState && new TrustedServers(workspaceState);
+    this.trustedServers =
+      workspaceState &&
+      new TrustedServers(workspaceState, (hasEntries) => {
+        // Hide the forget command while there is nothing to forget.
+        void vscode.commands.executeCommand('setContext', 'varro:hasTrustedServers', hasEntries);
+      });
     // An automatic port changes, so trust in it would outlive the server it was given to.
     const endpointTrust = this.processManager.isAutomaticPort ? undefined : this.trustedServers;
     this.admission = new ServerConnectionAdmission(

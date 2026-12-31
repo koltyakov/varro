@@ -850,6 +850,31 @@ describe('v2 prompt delivery', () => {
     );
   });
 
+  it.each([
+    { providerID: '', modelID: '' },
+    { providerID: 'fixture', modelID: '' },
+    { providerID: '', modelID: 'selected' },
+  ])('keeps the session model when a prompt names an incomplete one: %j', async (model) => {
+    const wire = vi.fn(async () => ({ data: {} }));
+    await new OpenCodeV2Adapter(wire).request('POST', '/session/ses_retry/prompt_async', {
+      messageID: 'msg_retry',
+      model,
+      parts: [{ type: 'text', text: 'Try again' }],
+    });
+    expect(wire).not.toHaveBeenCalledWith(
+      'POST',
+      '/api/session/ses_retry/model',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(wire).toHaveBeenCalledWith(
+      'POST',
+      '/api/session/ses_retry/prompt',
+      expect.objectContaining({ id: 'msg_retry', text: 'Try again' }),
+      expect.anything()
+    );
+  });
+
   it('selects the requested model before compacting', async () => {
     const wire = vi.fn(async () => ({}));
     const adapter = new OpenCodeV2Adapter(wire);

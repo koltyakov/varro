@@ -250,8 +250,9 @@ export function createSegments(host: SegmentsOptions) {
     const part = streamingPart();
     // Arriving text groups the preceding tool preview before its first paced chunk paints.
     // Count the queued text as visible so Thinking cannot flash for the frames between them.
+    // A part that started empty reads as '' until the queue takes its first delta.
     const streamingText =
-      (part && (presentation.textForPart(part) || presentation.targetTextForPart(part))) ??
+      (part && (presentation.textForPart(part) || presentation.targetTextForPart(part))) ||
       state.streamingText;
     if (hasVisibleBlockingStreamingPart(streamingPart(), streamingText)) return true;
     // A history merge ends the live stream, but the reply's text is still arriving.

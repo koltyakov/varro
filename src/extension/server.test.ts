@@ -30,6 +30,7 @@ const { getConfigurationMock, loggerMock, mkdirMock, spawnMock, vscodeMock, writ
     mkdirMock: vi.fn(() => Promise.resolve(undefined)),
     spawnMock: vi.fn(),
     vscodeMock: {
+      commands: { executeCommand: vi.fn(() => Promise.resolve(undefined)) },
       window: {
         activeTextEditor: undefined,
         showInformationMessage: vi.fn<ShowMessageMock>(() => Promise.resolve(undefined)),
@@ -2130,9 +2131,13 @@ describe('automatic-port migration and admission', () => {
     expect(workspaceState.values.get('varro.trustedServers')).toEqual([
       `${server.url} account:501`,
     ]);
+    const { executeCommand } = vscodeMock.commands;
+    const contextKey = 'varro:hasTrustedServers';
+    expect(executeCommand).toHaveBeenLastCalledWith('setContext', contextKey, true);
 
     await server.forgetTrustedServers();
     expect(workspaceState.values.get('varro.trustedServers')).toBeUndefined();
+    expect(executeCommand).toHaveBeenLastCalledWith('setContext', contextKey, false);
     expect(server.status.state).toBe('running');
 
     vscodeMock.window.showWarningMessage.mockClear();

@@ -1506,7 +1506,10 @@ function AssistantActivityGroup(props: {
   };
 
   return (
-    <div class="assistant-activity-group">
+    <div
+      class="assistant-activity-group"
+      data-activity-group-key={encodeURIComponent(props.group.key)}
+    >
       <Show when={props.showSummary}>
         <button
           type="button"

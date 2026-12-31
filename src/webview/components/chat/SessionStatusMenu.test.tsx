@@ -9,14 +9,14 @@ import { countStatusSessions, type StatusSession } from './status-sessions';
 let container: HTMLDivElement;
 let cleanup: (() => void) | undefined;
 
-function entry(id: string, status: SessionListFilter): StatusSession {
+function entry(id: string, status: SessionListFilter, minutesAgo = 5): StatusSession {
   const session: Session = {
     id,
     projectID: 'project-1',
     directory: '/repo',
     title: `Title ${id}`,
     version: '1',
-    time: { created: 1, updated: Date.now() - 5 * 60_000 },
+    time: { created: 1, updated: Date.now() - minutesAgo * 60_000 },
   };
   return { session, status, statuses: [status] };
 }
@@ -54,6 +54,8 @@ const badge = (status: string) =>
   container.querySelector<HTMLButtonElement>(`.chat-header-${status}-badge`)!;
 const menu = () => document.querySelector<HTMLElement>('.session-status-menu');
 const rows = () => [...(menu()?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+const ages = () =>
+  rows().map((row) => row.querySelector('.session-status-menu-age')?.textContent ?? '');
 const focusedRow = () => document.activeElement?.getAttribute('data-session-id');
 
 async function settle() {
@@ -195,6 +197,35 @@ describe('session status menu', () => {
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     await settle();
     expect(menu()).toBeNull();
+  });
+
+  it('holds the order and ages while open, and takes the new order when opened again', async () => {
+    const { setEntries } = renderBadges([
+      entry('done', 'completed', 10),
+      entry('running', 'running', 20),
+    ]);
+    badge('running').focus();
+    await rightClick(badge('running'));
+    const before = rows();
+    expect(ages()).toEqual(['10m', '20m']);
+    expect(focusedRow()).toBe('running');
+
+    setEntries([
+      entry('new', 'attention', 0),
+      entry('running', 'completed', 0),
+      entry('done', 'completed', 10),
+    ]);
+    await settle();
+    expect(rows().slice(0, 2)).toEqual(before);
+    expect(rows().map((row) => row.dataset.sessionId)).toEqual(['done', 'running', 'new']);
+    expect(ages()).toEqual(['10m', '20m', 'now']);
+    expect(focusedRow()).toBe('running');
+    expect(before[1]?.querySelector('.is-completed')).not.toBeNull();
+
+    // The menu can move to another badge without closing first.
+    await rightClick(badge('completed'));
+    expect(rows().map((row) => row.dataset.sessionId)).toEqual(['new', 'running', 'done']);
+    expect(ages()).toEqual(['now', 'now', '10m']);
   });
 
   it('keeps rows and focus while statuses change, and closes when none are left', async () => {

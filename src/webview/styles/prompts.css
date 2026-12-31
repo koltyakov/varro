@@ -475,6 +475,14 @@ body.vscode-light :is(.server-status-surface, .service-dialog, .service-notice) 
   --service-text: #414954;
 }
 
+/* Loading appears between the startup page and chat, so it keeps their background. */
+body .server-status-surface.is-loading {
+  --service-title: var(--color-vscode-fg);
+  --service-muted: var(--color-vscode-muted);
+  --service-background: var(--color-vscode-sidebar);
+  --service-text: var(--color-vscode-fg);
+}
+
 body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   :is(.server-status-surface, .service-dialog, .service-notice) {
   --service-title: var(--color-vscode-fg);
@@ -515,18 +523,31 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   padding: 24px min(26px, 5.6%);
 }
 
-.service-loading {
+.service-loading,
+.service-loading-side {
   display: flex;
   width: 100%;
-  flex: none;
   flex-direction: column;
   align-items: center;
   gap: 16px;
+}
+
+.service-loading {
+  flex: 1 0 auto;
   font-size: 13px;
   color: var(--service-muted);
 }
 
-.service-loading > strong {
+/* Equal sides keep the dots in the middle of the view whatever appears around them. */
+.service-loading-side {
+  flex: 1 1 0;
+}
+
+.service-loading-side.is-above {
+  justify-content: flex-end;
+}
+
+.service-loading-side > strong {
   font-size: 15px;
   color: var(--service-title);
   font-weight: 600;

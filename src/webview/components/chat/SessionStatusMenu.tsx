@@ -20,6 +20,18 @@ export type SessionStatusMenuTarget = {
   fromKeyboard: boolean;
 };
 
+type MenuRow = {
+  entry: StatusSession;
+  /** The update time when the row was first shown. */
+  updated: number;
+};
+
+type OpenMenu = {
+  target: SessionStatusMenuTarget;
+  openedAt: number;
+  rows: readonly MenuRow[];
+};
+
 /** Lists the sessions behind every header badge. */
 export function SessionStatusMenu(props: {
   target: SessionStatusMenuTarget;
@@ -28,7 +40,23 @@ export function SessionStatusMenu(props: {
   onClose: () => void;
 }) {
   let menuRef: HTMLDivElement | undefined;
-  const now = Date.now();
+  // Running sessions keep changing their update time. Hold the order and the ages while the menu is
+  // open, so no row moves under the pointer. Sessions that arrive later go to the end.
+  const menu = createMemo<OpenMenu>((previous) => {
+    const { target, entries } = props;
+    const held = previous?.target === target ? previous : undefined;
+    const remaining = new Map(entries.map((entry) => [entry.session.id, entry]));
+    const rows: MenuRow[] = [];
+    for (const { entry, updated } of held?.rows ?? []) {
+      const current = remaining.get(entry.session.id);
+      if (!current) continue;
+      remaining.delete(entry.session.id);
+      rows.push({ entry: current, updated });
+    }
+    for (const entry of remaining.values())
+      rows.push({ entry, updated: entry.session.time.updated });
+    return { target, openedAt: held?.openedAt ?? Date.now(), rows };
+  });
   const items = () => [
     ...(menuRef?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []),
   ];
@@ -87,11 +115,12 @@ export function SessionStatusMenu(props: {
           menuRef?.focus({ preventScroll: true });
           return;
         }
+        const entries = menu().rows.map((row) => row.entry);
         const matching =
-          props.entries.find((entry) => entry.status === target.status) ??
-          props.entries.find((entry) => entry.statuses.includes(target.status));
+          entries.find((entry) => entry.status === target.status) ??
+          entries.find((entry) => entry.statuses.includes(target.status));
         const buttons = items();
-        const index = matching ? props.entries.indexOf(matching) : 0;
+        const index = matching ? entries.indexOf(matching) : 0;
         (buttons[index] ?? buttons[0])?.focus();
       });
       return () => {
@@ -136,29 +165,29 @@ export function SessionStatusMenu(props: {
         aria-label="Sessions by status"
         onContextMenu={(event) => event.preventDefault()}
       >
-        <For each={props.entries} keyed={(entry) => entry.session.id}>
-          {(entry) => (
+        <For each={menu().rows} keyed={(row) => row.entry.session.id}>
+          {(row) => (
             <button
               type="button"
               role="menuitem"
-              data-session-id={entry().session.id}
+              data-session-id={row().entry.session.id}
               // Arrow keys continue from the row under the pointer.
               onMouseMove={(event) => {
                 if (document.activeElement !== event.currentTarget)
                   event.currentTarget.focus({ preventScroll: true });
               }}
               onClick={(event) => {
-                const { session } = entry();
+                const { session } = row().entry;
                 props.onClose();
                 props.onOpenSession(session, event.altKey);
               }}
             >
-              <StatusIndicator session={entry().session} status={entry().status} />
+              <StatusIndicator session={row().entry.session} status={row().entry.status} />
               <span class="session-status-menu-title">
-                {normalizeSessionTitle(entry().session.title) || 'Untitled'}
+                {normalizeSessionTitle(row().entry.session.title) || 'Untitled'}
               </span>
               <span class="session-status-menu-age">
-                {formatRelativeAge(entry().session.time.updated, now)}
+                {formatRelativeAge(row().updated, menu().openedAt)}
               </span>
             </button>
           )}

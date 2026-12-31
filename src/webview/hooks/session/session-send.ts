@@ -39,6 +39,7 @@ import {
   hasExplicitContextForPath,
   subtractContextLineRanges,
 } from '../../../shared/context-files';
+import { parseSelectedModel } from '../../../shared/model-preferences';
 import { normalizeModelVariant } from '../../../shared/model-variant';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
 import { splitSessionPermissionRules } from '../../../shared/permission-rules';
@@ -1417,6 +1418,20 @@ export class SessionSendOperations {
                 part.type === 'subtask'
             )
             .map(({ id: _id, sessionID: _sessionID, messageID: _messageID, ...part }) => part);
+          // V2 prompts have no model of their own, so a loaded one can be blank. The failed
+          // answer usually names it. Failures without an answer leave only the composer's choice.
+          const model =
+            parseSelectedModel(original.info.model) ??
+            parseSelectedModel(
+              assistant?.role === 'assistant'
+                ? {
+                    providerID: assistant.providerID,
+                    modelID: assistant.modelID,
+                    variant: assistant.variant,
+                  }
+                : null
+            ) ??
+            resolveComposerSendModel(appStore.state);
           // An answer has no draft, so its unconfirmed retry is kept under the answer's ID.
           const retryKey = `retry:${targetMessageId}`;
           const earlierRetry = findUnconfirmedSend(retryKey, targetSessionId);
@@ -1446,8 +1461,8 @@ export class SessionSendOperations {
               messageID,
               parts,
               agent: original.info.agent,
-              model: original.info.model,
-              variant: original.info.model.variant,
+              model: model ?? undefined,
+              variant: model?.variant,
               followupTitle: original.info.followupTitle,
             });
             forgetUnconfirmedSend(retryKey);

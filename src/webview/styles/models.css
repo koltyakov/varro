@@ -784,6 +784,32 @@
   min-width: 0;
 }
 
+.provider-connect-command {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.provider-connect-command-field {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: var(--provider-connect-control-height);
+  padding: 0 4px 0 10px;
+  background: var(--color-vscode-bg);
+  border: 1px solid var(--color-vscode-border);
+  border-radius: var(--radius-control);
+}
+
+.provider-connect-command-field code {
+  font: 12px var(--font-mono);
+  white-space: nowrap;
+  user-select: all;
+}
+
+.provider-connect-command-field .tool-copy-button,
 .provider-connect-instructions .tool-copy-button,
 .provider-connect-url .tool-copy-button {
   display: inline-flex;
@@ -807,10 +833,12 @@
 .provider-connect-instructions:hover .tool-copy-button,
 .provider-connect-instructions .tool-copy-button.is-copied,
 .provider-connect-instructions .tool-copy-button:focus-visible,
+.provider-connect-command-field .tool-copy-button,
 .provider-connect-url .tool-copy-button {
   opacity: 1;
 }
 
+.provider-connect-command-field .tool-copy-button:hover,
 .provider-connect-instructions .tool-copy-button:hover,
 .provider-connect-url .tool-copy-button:hover {
   color: var(--color-vscode-fg);
@@ -1108,6 +1136,7 @@
   :is(
     .provider-connect-options,
     .provider-connect-oauth-handoff,
+    .provider-connect-command-field,
     .provider-connect-method:not(:hover)
   ) {
   background: var(--service-list);
@@ -1142,6 +1171,22 @@
 /* Short sign-in steps fit their content without reserving space for a picker. */
 .service-dialog:has(.provider-connect-body:not(.is-provider-list)) {
   height: auto;
+}
+
+.provider-connect-dialog.is-claude-code-login {
+  width: min(400px, 100%);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.is-claude-code-login .provider-connect-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.is-claude-code-login .provider-connect-back {
+  align-self: center;
+  min-height: var(--provider-connect-control-height);
 }
 
 .models-provider {

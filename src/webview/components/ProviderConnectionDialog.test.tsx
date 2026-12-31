@@ -229,11 +229,13 @@ it.each([false, true])(
       reauthentication: true,
     });
     chooseMethod('Claude Code login');
-    expect(dialog()?.textContent).toContain('Claude Code manages this login');
+    expect(dialog()?.textContent).toContain('Sign in with Claude Code');
+    expect(dialog()?.querySelector('code')?.textContent).toBe('claude auth login');
+    expect(findButton('Use terminal setup')).toBeUndefined();
     expect(dialog()?.querySelector('input[type="password"]')).toBeNull();
     expect(primaryButton().textContent).toBe("I've signed in");
 
-    click(findButton('Run claude auth login')!);
+    click(findButton('Run')!);
     expect(openProviderSetupMock).toHaveBeenCalledWith('claude-agent');
     expect(clientMocks.authorizeProvider).not.toHaveBeenCalled();
     expect(providerRequiresReconnection('claude-agent')).toBe(true);
@@ -736,10 +738,18 @@ describe('ProviderConnectionDialog method selection', () => {
 
     click(findButton('Back to providers')!);
     chooseProvider('Claude Agent');
-    if (!dialog()?.textContent?.includes('Claude Code manages')) chooseMethod('Claude Code login');
-    expect(dialog()?.textContent).toContain('Run claude auth login in the terminal');
-    expect(findButton('Run claude auth login')).toBeUndefined();
+    chooseMethod('Claude Code login');
+    expect(dialog()?.querySelector('code')?.textContent).toBe('claude auth login');
+    expect(findButton('Run')).toBeUndefined();
     expect(primaryButton().textContent).toBe("I've signed in");
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    click(
+      dialog()!.querySelector<HTMLButtonElement>('[aria-label="Copy command: claude auth login"]')!
+    );
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('claude auth login');
+    click(findButton('Back to methods')!);
+    expect(methodButton('Claude Code login')).toBeInstanceOf(HTMLButtonElement);
   });
 
   it('returns to the provider list from the methods step', () => {

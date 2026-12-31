@@ -1,11 +1,14 @@
+import { storePath } from '@solidjs/signals';
 import { flush as flushSolid } from 'solid-js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@solidjs/web';
 import type { BackgroundProcess, BackgroundProcessOutput } from '../../shared/background-process';
+import { mockIntersections } from '../intersection.test-support';
+import { resetActiveCommandTitles } from '../lib/active-command-title';
 import { client } from '../lib/client';
 import { BackgroundProcessDialog } from './BackgroundProcessDialog';
 import { recheckSessionStatus, sendMessage } from '../hooks/useOpenCode';
-import { resetDefaultAppState } from '../lib/state';
+import { resetDefaultAppState, setState } from '../lib/state';
 import { sessionStore } from '../lib/stores/session-store';
 import * as clipboard from '../lib/write-clipboard';
 
@@ -95,6 +98,74 @@ describe('BackgroundProcessDialog', () => {
     expect(dialog().querySelector('.background-process-list-item')?.textContent).toContain(
       'Running · 4h 52m'
     );
+  });
+
+  describe('command titles', () => {
+    let intersections: ReturnType<typeof mockIntersections>;
+    const listed = () =>
+      [...dialog().querySelectorAll('.background-process-command')].map((row) => row.textContent);
+    const header = () => dialog().querySelector('.background-process-detail-command')!;
+    const update = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      flushSolid();
+    };
+
+    beforeEach(() => {
+      resetActiveCommandTitles();
+      setState(storePath('activeSessionId', 'ses_own'));
+      flushSolid();
+      intersections = mockIntersections();
+      vi.spyOn(client.varro, 'shellTitle').mockImplementation(async ({ command }) => ({
+        title: `Title of ${command}`,
+      }));
+    });
+    afterEach(() => {
+      intersections.restore();
+      resetActiveCommandTitles();
+    });
+
+    it('describes running processes once and keeps the command in the opened card', async () => {
+      const build = { ...process, id: 'shell-2', command: 'npm run build' };
+      const done: BackgroundProcess = {
+        ...process,
+        id: 'shell-3',
+        command: 'npm run lint',
+        status: 'exited',
+        time: { started: 1000, completed: 2000 },
+      };
+      vi.mocked(client.session.backgroundProcesses).mockResolvedValue([process, build, done]);
+      mount('shell-1');
+      await update(1);
+      await update(1);
+      expect(listed().toSorted()).toEqual([
+        'Title of npm run build',
+        'Title of npm test',
+        'npm run lint',
+      ]);
+      expect(header().textContent).toBe('Title of npm test');
+      expect(header().getAttribute('title')).toBe('npm test');
+      // The list and the header share one request for the same process.
+      expect(client.varro.shellTitle).toHaveBeenCalledTimes(2);
+
+      dialog().querySelector<HTMLButtonElement>('.background-process-command-toggle')!.click();
+      flushSolid();
+      expect(header().textContent).toBe('Title of npm test');
+      expect(dialog().querySelector('.terminal-command-text')?.textContent).toBe('npm test');
+    });
+
+    it('shows the command again when the process ends', async () => {
+      mount();
+      await update(1);
+      await update(1);
+      expect(header().textContent).toBe('Title of npm test');
+      vi.mocked(client.session.backgroundProcesses).mockResolvedValue([
+        { ...process, status: 'exited', exit: 0, time: { started: 1000, completed: 12_000 } },
+      ]);
+      await update(2_100);
+      expect(header().textContent).toBe('npm test');
+      expect(header().hasAttribute('title')).toBe(false);
+      expect(listed()).toEqual(['npm test']);
+    });
   });
 
   it('flags a possibly stuck process with its reason and leaves stopping to the user', async () => {

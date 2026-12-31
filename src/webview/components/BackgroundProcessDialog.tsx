@@ -12,6 +12,7 @@ import {
 } from 'solid-js';
 import { Portal } from '@solidjs/web';
 import type { BackgroundProcess } from '../../shared/background-process';
+import { createActiveCommandTitle } from '../lib/active-command-title';
 import { client } from '../lib/client';
 import { useSecondClock } from '../lib/clock';
 import { modalFocus } from '../lib/modal-focus';
@@ -70,6 +71,17 @@ export function BackgroundProcessDialog(props: {
   const selectedProcess = createMemo(() => processes()[selectedIndex()]);
   const selectedStatus = createMemo(() =>
     availableIDs().has(selectedID() ?? '') ? selectedProcess()?.status : undefined
+  );
+  // oxlint-disable-next-line no-unassigned-vars
+  let selectedCommandElement: HTMLSpanElement | undefined;
+  const selectedTitle = createActiveCommandTitle(
+    () => {
+      const process = selectedProcess();
+      return process && selectedStatus() === 'running'
+        ? { command: process.command, sessionID: props.sessionID }
+        : null;
+    },
+    () => selectedCommandElement
   );
   const selectedLog = createMemo(() => logs().get(selectedID() ?? ''));
   const commandOffsets = createMemo(() => sharedCommandOffsets(processes()));
@@ -385,24 +397,12 @@ export function BackgroundProcessDialog(props: {
                           aria-pressed={ariaBoolean(selectedID() === id)}
                           onClick={() => setSelectedID(id)}
                         >
-                          <span class="background-process-command">
-                            <Show
-                              when={commandOffsets().get(process().command)}
-                              fallback={process().command}
-                            >
-                              {(offset) => (
-                                <>
-                                  <span class="background-process-prefix">
-                                    {process().command.slice(0, offset())}
-                                  </span>
-                                  <span class="background-process-ellipsis" aria-hidden="true">
-                                    …{' '}
-                                  </span>
-                                  {process().command.slice(offset())}
-                                </>
-                              )}
-                            </Show>
-                          </span>
+                          <ProcessListCommand
+                            command={process().command}
+                            sessionID={props.sessionID}
+                            running={availableIDs().has(id) && process().status === 'running'}
+                            sharedOffset={commandOffsets().get(process().command)}
+                          />
                           <span class="background-process-meta">
                             <span>
                               {statusLabel(process())} ·{' '}
@@ -436,8 +436,12 @@ export function BackgroundProcessDialog(props: {
                           onClick={() => setCommandExpanded((value) => !value)}
                         >
                           <UiIcon source={terminalIcon} class="tool-call-icon" aria-hidden="true" />
-                          <span class="background-process-detail-command tool-invocation-title">
-                            {process().command}
+                          <span
+                            ref={selectedCommandElement}
+                            class="background-process-detail-command tool-invocation-title"
+                            title={selectedTitle() ? process().command : undefined}
+                          >
+                            {selectedTitle() ?? process().command}
                           </span>
                           <span class="background-process-command-label">Command</span>
                           <span class="background-process-directory" title={process().cwd}>
@@ -623,6 +627,36 @@ export function BackgroundProcessDialog(props: {
         </section>
       </div>
     </Portal>
+  );
+}
+
+/** A running process shows its title. Other commands fold the start they share with another row. */
+function ProcessListCommand(props: {
+  command: string;
+  sessionID: string;
+  running: boolean;
+  sharedOffset?: number;
+}) {
+  // oxlint-disable-next-line no-unassigned-vars
+  let element: HTMLSpanElement | undefined;
+  const title = createActiveCommandTitle(
+    () => (props.running ? { command: props.command, sessionID: props.sessionID } : null),
+    () => element
+  );
+  return (
+    <span ref={element} class="background-process-command">
+      <Show when={!title() && props.sharedOffset} fallback={title() ?? props.command}>
+        {(offset) => (
+          <>
+            <span class="background-process-prefix">{props.command.slice(0, offset())}</span>
+            <span class="background-process-ellipsis" aria-hidden="true">
+              …{' '}
+            </span>
+            {props.command.slice(offset())}
+          </>
+        )}
+      </Show>
+    </span>
   );
 }
 

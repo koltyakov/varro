@@ -348,6 +348,13 @@ test('right-clicking a header status badge lists every session with a status', a
   for (const row of await items.all()) expect(await row.evaluate(isPlain)).toBe(true);
   // One menu covers every badge, not only the clicked one.
   await expect(badges).toHaveCount(4);
+  // The most recently updated session comes first, whatever its status.
+  await expect(menu.locator('.session-status-menu-title')).toHaveText([
+    'Plan awaiting implementation',
+    'Waiting on permission',
+    'Failing provider sync',
+    'Running lint repair',
+  ]);
   const statuses = await menu
     .getByRole('img')
     .evaluateAll((icons) => new Set(icons.map((icon) => icon.getAttribute('aria-label'))).size);
@@ -409,7 +416,14 @@ for (const [menuScheme, theme] of [
     }
     // The ring has no status color, so it follows the menu text.
     const text = await menu.evaluate((element) => getComputedStyle(element).color);
-    await expect(menu.locator('.is-running')).toHaveCSS('border-top-color', text);
+    const ring = menu.locator('.is-running');
+    await expect(ring).toHaveCSS('border-top-color', text);
+    // It lines up with the dots above it. Offsets ignore the rotation.
+    const readSpan = (element: Element) =>
+      element instanceof HTMLElement ? [element.offsetLeft, element.offsetWidth] : null;
+    expect(await ring.evaluate(readSpan)).toEqual(
+      await menu.locator('.is-failed').evaluate(readSpan)
+    );
   });
 }
 

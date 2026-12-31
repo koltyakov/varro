@@ -1622,6 +1622,10 @@ describe('extension manifest', () => {
           command: 'varro.chat.hideFileDiffs',
           when: 'varro:showFileDiffs',
         },
+        {
+          command: 'varro.server.forgetTrustedServers',
+          when: 'varro:hasTrustedServers',
+        },
       ])
     );
   });

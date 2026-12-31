@@ -1934,6 +1934,55 @@ describe('sendMessage', () => {
     }
   );
 
+  it.each(['answer', 'composer', 'server'] as const)(
+    'retries a request loaded without its model using the model of the %s',
+    async (source) => {
+      const { stateModule, hookModule } = await loadModules();
+      flushSolid();
+      const originalUser = userMessage('user-1');
+      const failedAssistant = assistantMessage('assistant-1', 'user-1');
+      if (originalUser.role !== 'user' || failedAssistant.role !== 'assistant')
+        throw new Error('Expected a user message and an answer');
+      const blank = { providerID: '', modelID: '' };
+      const answered = { providerID: 'claude-agent', modelID: 'opus', variant: 'high' };
+      stateModule.setState(storePath('activeSessionId', 'session-1'));
+      stateModule.setState(storePath('providers', [gpt4oProvider()]));
+      flushSolid();
+      stateModule.setSelectedModel(
+        source === 'server' ? null : { providerID: 'openai', modelID: 'gpt-4o' },
+        { sessionId: 'session-1' }
+      );
+      stateModule.replaceMessages([
+        { info: { ...originalUser, model: blank }, parts: [] },
+        {
+          info: {
+            ...failedAssistant,
+            ...(source === 'answer' ? answered : blank),
+            error: { name: 'UnknownError', data: { message: 'Failed to authenticate' } },
+          },
+          parts: [],
+        },
+      ]);
+      flushSolid();
+      clientMocks.sessionSendAsync.mockResolvedValue(undefined);
+      clientMocks.sessionGet.mockResolvedValue(session());
+      clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'busy' } });
+
+      await hookModule.retryMessage('assistant-1');
+      flushSolid();
+
+      const expected = {
+        answer: answered,
+        composer: { providerID: 'openai', modelID: 'gpt-4o' },
+        server: undefined,
+      }[source];
+      expect(clientMocks.sessionSendAsync).toHaveBeenCalledOnce();
+      const body = clientMocks.sessionSendAsync.mock.calls[0]![1];
+      expect(body.model).toEqual(expected);
+      expect(body.variant).toBe(source === 'answer' ? 'high' : undefined);
+    }
+  );
+
   it('reports a missing original request instead of sending a recovery prompt', async () => {
     const { stateModule, hookModule } = await loadModules();
     flushSolid();

@@ -278,6 +278,28 @@ describe('V2 generated transcript records', () => {
     }
   );
 
+  it('keeps the last complete model after a saved blank selection', async () => {
+    const adapter = historyAdapter([
+      {
+        id: 'msg_model',
+        type: 'model-switched',
+        model: { providerID: 'openai', id: 'model', variant: 'high' },
+        time: { created: 1 },
+      },
+      {
+        id: 'msg_blank',
+        type: 'model-switched',
+        model: { providerID: '', id: '' },
+        time: { created: 2 },
+      },
+      { id: 'msg_user', type: 'user', text: 'Run tests', time: { created: 3 } },
+    ]);
+    const saved = [
+      { info: { model: { providerID: 'openai', modelID: 'model', variant: 'high' } } },
+    ];
+    expect(await readHistory(adapter)).toMatchObject(saved);
+  });
+
   it('preserves the durable interruption after a completed response and background notice', async () => {
     const records: SessionMessageInfo[] = [
       { id: 'msg_user', type: 'user', text: 'Run tests', time: { created: 1 } },

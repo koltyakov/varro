@@ -190,7 +190,7 @@ function WorkspaceLoading() {
       <Show when={isChatTab}>
         <LoadingChatTabNotice />
       </Show>
-      <div class="server-status-surface">
+      <div class="server-status-surface is-loading">
         <ServiceLoading ariaLabel="Loading workspace">
           <Show when={defaultAppState.startupWaitingForPlugins()}>
             <div class="server-status-content">

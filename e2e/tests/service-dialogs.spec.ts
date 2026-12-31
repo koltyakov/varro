@@ -12,10 +12,17 @@ for (const theme of ['dark', 'light']) {
     const heading = page.getByRole('heading', { name: title, exact: true });
     await expect(heading).toBeVisible();
     const panel = page.locator('.server-status-surface, .service-dialog').filter({ has: heading });
-    await expect(panel).toHaveCSS(
-      'background-color',
-      theme === 'light' ? 'rgb(250, 251, 252)' : 'rgb(29, 31, 35)'
-    );
+    if (name === 'startup') {
+      const background = await page
+        .locator('body')
+        .evaluate((element) => getComputedStyle(element).backgroundColor);
+      await expect(panel).toHaveCSS('background-color', background);
+    } else {
+      await expect(panel).toHaveCSS(
+        'background-color',
+        theme === 'light' ? 'rgb(250, 251, 252)' : 'rgb(29, 31, 35)'
+      );
+    }
     for (const width of [300, 360, 478]) {
       await page.setViewportSize({ width, height: 620 });
       const overflow = await panel.evaluate((root) =>

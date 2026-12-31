@@ -90,11 +90,17 @@ export function ServiceDots(props: { compact?: boolean }) {
   );
 }
 
-export function ServiceLoading(props: { children?: JSX.Element; ariaLabel?: string }) {
+/** Dots centered in the view, with optional content above and below that cannot move them. */
+export function ServiceLoading(props: {
+  above?: JSX.Element;
+  children?: JSX.Element;
+  ariaLabel?: string;
+}) {
   return (
     <div class="service-loading" role="status" aria-label={props.ariaLabel}>
+      <div class="service-loading-side is-above">{props.above}</div>
       <ServiceDots />
-      {props.children}
+      <div class="service-loading-side">{props.children}</div>
     </div>
   );
 }

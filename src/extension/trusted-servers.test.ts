@@ -16,7 +16,13 @@ function setup(stored?: unknown) {
     value = next;
   });
   const get = <T>(_key: string): T | undefined => value as T | undefined;
-  return { trusted: new TrustedServers({ get, update }), update, stored: () => value };
+  const onEntriesChanged = vi.fn<(hasEntries: boolean) => void>();
+  return {
+    trusted: new TrustedServers({ get, update }, onEntriesChanged),
+    update,
+    onEntriesChanged,
+    stored: () => value,
+  };
 }
 
 describe('trusted servers', () => {
@@ -56,19 +62,34 @@ describe('trusted servers', () => {
     expect(trusted.has(url, foreign('501'))).toBe(false);
   });
 
+  it('reports whether anything is stored, initially and after each change', async () => {
+    const { trusted, onEntriesChanged } = setup();
+    await trusted.remember(url, unknown);
+    await trusted.clear();
+    expect(onEntriesChanged.mock.calls).toEqual([[false], [true], [false]]);
+    expect(setup([`${url} unknown`]).onEntriesChanged).toHaveBeenCalledExactlyOnceWith(true);
+    expect(setup([42]).onEntriesChanged).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
   it('forgets an entry whose write has not finished', async () => {
     // VS Code updates its in-memory value first and settles once the value is on disk.
     let value: unknown;
     const writes: Array<() => void> = [];
-    const trusted = new TrustedServers({
-      get: <T>(_key: string): T | undefined => value as T | undefined,
-      update: (_key, next: unknown) => {
-        value = next;
-        return new Promise<void>((resolve) => writes.push(resolve));
+    const onEntriesChanged = vi.fn<(hasEntries: boolean) => void>();
+    const trusted = new TrustedServers(
+      {
+        get: <T>(_key: string): T | undefined => value as T | undefined,
+        update: (_key, next: unknown) => {
+          value = next;
+          return new Promise<void>((resolve) => writes.push(resolve));
+        },
       },
-    });
+      onEntriesChanged
+    );
     const remembered = trusted.remember(url, unknown);
+    expect(onEntriesChanged).toHaveBeenLastCalledWith(true);
     const cleared = trusted.clear();
+    expect(onEntriesChanged).toHaveBeenLastCalledWith(false);
     for (const finish of writes) finish();
     await Promise.all([remembered, cleared]);
     expect(trusted.has(url, unknown)).toBe(false);

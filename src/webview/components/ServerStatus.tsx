@@ -32,7 +32,6 @@ import {
   ServiceAction,
   ServiceActivity,
   ServiceDetails,
-  ServiceDots,
   ServiceHeading,
   ServiceLoading,
 } from './ServiceStatus';
@@ -156,22 +155,25 @@ export function ServerStatus() {
   });
 
   return (
-    <div class="server-status-surface">
+    <div class={['server-status-surface', { 'is-loading': serverStatus().state !== 'error' }]}>
       <Show when={serverStatus().state === 'starting'}>
         <Connecting waiting={waitingForWindow()} />
       </Show>
       <Show when={serverStatus().state === 'stopped'}>
-        <div class="service-loading" role="status" aria-label="Detecting OpenCode server">
-          <Show when={defaultAppState.state.emptyStateLogoUri}>
-            <img
-              class="server-status-detecting-logo animate-pulse-soft"
-              src={defaultAppState.state.emptyStateLogoUri}
-              alt="Varro"
-            />
-          </Show>
+        <ServiceLoading
+          ariaLabel="Detecting OpenCode server"
+          above={
+            <Show when={defaultAppState.state.emptyStateLogoUri}>
+              <img
+                class="server-status-detecting-logo animate-pulse-soft"
+                src={defaultAppState.state.emptyStateLogoUri}
+                alt="Varro"
+              />
+            </Show>
+          }
+        >
           <strong>Looking for OpenCode</strong>
-          <ServiceDots compact />
-        </div>
+        </ServiceLoading>
       </Show>
       <Show when={serverStatus().state === 'error'}>
         <Switch fallback={<FailureState message={message()} detail={detail()} />}>

@@ -280,6 +280,13 @@ for (const trayFraction of [0.1, 0.3, 0.6]) {
 
 // Replay of a v2 session: following text grouped the finished tool preview one frame before its
 // first paced chunk painted, so Thinking flashed for a single frame between them.
+// Deltas batched with their part's start recover from history instead of streaming, so space them
+// past the bridge's 16 ms batch.
+const EVENT_SPACING_MS = 40;
+// Thinking may return once text has been idle for 600 ms. Stop well before that, by time rather
+// than by frame count, so slow frames cannot reach it.
+const TEXT_OBSERVATION_MS = 400;
+const TEXT_TIMEOUT_MS = 5_000;
 for (const virtualized of [false, true]) {
   test(`following text replaces a tool preview without a Thinking flash: ${virtualized ? 'measured' : 'short'}`, async ({
     page,
@@ -300,8 +307,8 @@ for (const virtualized of [false, true]) {
     await expect(page.locator('.interactive-loading-row.is-reserved')).toHaveCount(1);
     await page.waitForTimeout(700);
 
-    const samples = await page.evaluate(
-      async ({ sessionID, messageID }) => {
+    const { activeBeforeText, samples } = await page.evaluate(
+      async ({ sessionID, messageID, spacingMs, observationMs, timeoutMs }) => {
         // SAFETY: The isolated fixture installs typed persistence and production-event replay helpers.
         const harness = (
           window as Window & {
@@ -321,7 +328,11 @@ for (const virtualized of [false, true]) {
           (part): part is ToolPart => part.type === 'tool' && part.state.status === 'running'
         );
         if (!tool) throw new Error('Missing running tool');
-        harness.replayServerEvent({
+        const send = async (event: ServerEvent) => {
+          harness.replayServerEvent(event);
+          await new Promise<void>((resolve) => setTimeout(resolve, spacingMs));
+        };
+        await send({
           type: 'message.part.updated',
           properties: {
             part: {
@@ -337,7 +348,7 @@ for (const virtualized of [false, true]) {
             } satisfies ToolPart,
           },
         });
-        harness.replayServerEvent({
+        await send({
           type: 'message.updated',
           properties: {
             info: {
@@ -352,8 +363,8 @@ for (const virtualized of [false, true]) {
           id: 'tool-grouping-following-step',
           time: { created: Date.now() },
         };
-        harness.replayServerEvent({ type: 'message.updated', properties: { info } });
-        harness.replayServerEvent({
+        await send({ type: 'message.updated', properties: { info } });
+        await send({
           type: 'message.part.updated',
           properties: {
             part: {
@@ -366,6 +377,7 @@ for (const virtualized of [false, true]) {
             },
           },
         });
+        const activeItems = list.querySelectorAll('.assistant-active-activity-item').length;
         harness.replayServerEvent({
           type: 'message.part.delta',
           properties: {
@@ -376,26 +388,46 @@ for (const virtualized of [false, true]) {
             delta: 'The checkout has a pre-existing modification in the installer.',
           },
         });
-        const result: Array<{ thinking: boolean; active: number; text: boolean }> = [];
-        for (let frame = 0; frame < 30; frame += 1) {
-          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-          result.push({
+        const frames: Array<{ ms: number; thinking: boolean; active: number; text: boolean }> = [];
+        const start = performance.now();
+        const paint = new MessageChannel();
+        let textAt: number | undefined;
+        while (true) {
+          // Read just after each paint, so a state shown for a single frame is not missed.
+          await new Promise<void>((resolve) => {
+            paint.port1.addEventListener('message', () => resolve(), { once: true });
+            paint.port1.start();
+            requestAnimationFrame(() => paint.port2.postMessage(null));
+          });
+          const ms = performance.now() - start;
+          if (textAt === undefined ? ms > timeoutMs : ms - textAt > observationMs) break;
+          const text = (
+            list.querySelector('[data-msg-id="tool-grouping-following-step"]')?.textContent ?? ''
+          ).includes('The checkout');
+          if (text) textAt ??= ms;
+          frames.push({
+            ms: Math.round(ms),
             thinking: !!list.querySelector(
               '.interactive-loading-row:not(.is-reserved):not(.trailing-assistant-summary-row) .loading-verb'
             ),
             active: list.querySelectorAll('.assistant-active-activity-item').length,
-            text: (
-              list.querySelector('[data-msg-id="tool-grouping-following-step"]')?.textContent ?? ''
-            ).includes('The checkout'),
+            text,
           });
         }
-        return result;
+        paint.port1.close();
+        return { activeBeforeText: activeItems, samples: frames };
       },
-      { sessionID: fixtureSessionID, messageID: fixtureMessageID }
+      {
+        sessionID: fixtureSessionID,
+        messageID: fixtureMessageID,
+        spacingMs: EVENT_SPACING_MS,
+        observationMs: TEXT_OBSERVATION_MS,
+        timeoutMs: TEXT_TIMEOUT_MS,
+      }
     );
+    // Thinking is expected once the preview expires, so the text must arrive while it still shows.
+    expect(activeBeforeText).toBe(1);
     expect(samples.at(-1)).toMatchObject({ active: 0, text: true });
-    expect(
-      samples.flatMap((sample, frame) => (sample.thinking ? [{ frame, ...sample }] : []))
-    ).toEqual([]);
+    expect(samples.filter((sample) => sample.thinking)).toEqual([]);
   });
 }

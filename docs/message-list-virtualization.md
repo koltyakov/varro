@@ -545,15 +545,18 @@ the deficit. Never add the shortfall to the target or reserve space for summary 
 - Capture the clicked header before releasing follow. Keep it fixed as details grow, including
   running commands and Code Mode calls in the active tray. Transfer exit space to append reserve
   at the current target.
-- Reserve the shortfall before collapse. For Explored, measure the group below its summary.
+- Reserve the shortfall before collapse. For Explored, measure from its summary to the group's end,
+  which can sit in a later message. If that end is unmounted, reserve for all content below.
   For a tool, measure the detail element named by `aria-controls` and retain the header anchor.
   For a sent follow-up or long prompt, record the closed row height on opening and reserve the
   difference on closing. Drop it when width or font changes and reserve all but one line instead.
   Add the extra top padding a follow-up's reply loses.
 - After restoring geometry, resume previously active follow only at physical bottom. Wait for
-  details or error before judging fit, without prolonging the anchor. Closing tools, Explored,
-  follow-ups and long prompts opened since pausing also resumes at bottom, in any order. Release
-  surplus reserve first. A tap may close them. Outer scroll input cancels the handoff. Never reattach an already detached reader, editor or focused diff.
+  details or error before judging fit, without prolonging the anchor. Until outer scroll input
+  cancels the pause, closing a tool, Explored, follow-up or long prompt also resumes at bottom.
+  Do not track which were opened, since tools remount when they join Explored. Release surplus
+  reserve first. A tap may close them. Never reattach an already detached reader, editor or
+  focused diff.
 - Diff focus pauses follow. Expansion or collapse disengages it. Decide on blur after native event
   propagation. Resume only previously active follow without intervening movement or upward wheel
   intent. Opening an overlay from header or preview hides composer panels. Reserve the loss through
@@ -1020,7 +1023,8 @@ reserves or anchoring.
   through nested scrolling, remount, completion and the next prompt. Toggle
   [follow-ups and long prompts](../e2e/tests/scroll-disclosure-close.spec.ts) while the list rests
   on reserved space and check every frame. Without a reserve, a short measurement cannot clamp.
-  Then send more output to verify follow, including after a resize or with Explored also opened.
+  Then send more output to verify follow, including after a resize, with Explored
+  also opened and with its group spanning mounted and unmounted messages.
 
 ### Activity and streaming
 

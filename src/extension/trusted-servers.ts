@@ -16,7 +16,12 @@ function trustEntry(url: string, account: LocalServerAccount): string | undefine
 
 /** Servers the user chose to always connect to in this workspace. Grants no lifecycle rights. */
 export class TrustedServers {
-  constructor(private readonly storage: Pick<Memento, 'get' | 'update'>) {}
+  constructor(
+    private readonly storage: Pick<Memento, 'get' | 'update'>,
+    private readonly onEntriesChanged: (hasEntries: boolean) => void
+  ) {
+    this.notify();
+  }
 
   has(url: string, account: LocalServerAccount): boolean {
     const entry = trustEntry(url, account);
@@ -27,11 +32,22 @@ export class TrustedServers {
     const entry = trustEntry(url, account);
     const entries = this.read();
     if (!entry || entries.includes(entry)) return;
-    await this.storage.update(STORAGE_KEY, [...entries, entry]);
+    await this.store([...entries, entry]);
   }
 
   async clear(): Promise<void> {
-    await this.storage.update(STORAGE_KEY, undefined);
+    await this.store(undefined);
+  }
+
+  private async store(entries: string[] | undefined): Promise<void> {
+    const write = this.storage.update(STORAGE_KEY, entries);
+    // VS Code applies the value in memory before the write settles, and `has` already sees it.
+    this.notify();
+    await write;
+  }
+
+  private notify(): void {
+    this.onEntriesChanged(this.read().length > 0);
   }
 
   private read(): string[] {

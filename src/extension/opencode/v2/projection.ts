@@ -35,9 +35,10 @@ export function v2ModelRef(value: unknown): UnknownRecord | undefined {
     return match ? { providerID: match[1], id: match[2], variant: match[3] } : undefined;
   }
   const model = asRecord(value);
-  if (!model || !isString(model.providerID)) return undefined;
+  if (!model || !isString(model.providerID) || !model.providerID) return undefined;
   const id = model.modelID ?? model.id ?? model.model;
-  return isString(id)
+  // OpenCode stores a blank model as the session's choice, and every later turn then fails.
+  return isString(id) && id
     ? {
         providerID: model.providerID,
         id,

@@ -10,16 +10,6 @@ export type StatusSession = {
   statuses: readonly SessionListFilter[];
 };
 
-/** Sessions that wait for the user come first, and work in progress comes last. */
-const MENU_ORDER: readonly SessionListFilter[] = [
-  'attention',
-  'failed',
-  'plan-ready',
-  'completed',
-  'running',
-  'pending',
-];
-
 /** Matches the indicator that session list rows show. */
 const DISPLAY_PRIORITY: readonly SessionListFilter[] = [
   'failed',
@@ -30,6 +20,7 @@ const DISPLAY_PRIORITY: readonly SessionListFilter[] = [
   'completed',
 ];
 
+/** Lists sessions that have a status, most recently updated first. */
 export function getStatusSessions(
   sessions: readonly Session[],
   hasStatus: (session: Session, status: SessionListFilter) => boolean
@@ -41,10 +32,7 @@ export function getStatusSessions(
     const status = statuses[0];
     if (status) entries.push({ session, status, statuses });
   }
-  // Sorting is stable, so each status keeps the incoming order.
-  return entries.toSorted(
-    (left, right) => MENU_ORDER.indexOf(left.status) - MENU_ORDER.indexOf(right.status)
-  );
+  return entries.toSorted((left, right) => right.session.time.updated - left.session.time.updated);
 }
 
 export function countStatusSessions(

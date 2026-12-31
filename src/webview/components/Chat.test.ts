@@ -1837,9 +1837,9 @@ describe('header status badges', () => {
 
     const rows = document.querySelectorAll<HTMLElement>('.session-status-menu [role="menuitem"]');
     expect([...rows].map((row) => row.dataset.sessionId)).toEqual([
-      'attention-1',
-      'completed-1',
       'running-1',
+      'completed-1',
+      'attention-1',
     ]);
   });
 

@@ -390,6 +390,7 @@ its event stream retries with backoff, and nothing uses the server until a check
 `Varro: Forget Trusted Servers` clears the entries and invalidates current consent, so the
 next verification asks again without resetting admission or marking the server as errored.
 An answer to a prompt that was already open then approves that one check and is not stored.
+The `varro:hasTrustedServers` context key hides the command while nothing is stored.
 
 Once the running connection has a complete same-user PID/birth/account identity,
 routine REST traffic reuses that confirmed connection. A managed lease must identify

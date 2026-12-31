@@ -184,7 +184,7 @@ Varro asks before connecting when the process listening on the port belongs to a
 - **Always connect in this workspace** saves the address together with the owner. Varro asks again if the owner changes. If the owner could not be verified, this accepts any process on that port that Varro cannot identify, including another user's, so avoid it on shared machines. It is offered only when `varro.server.port` is a fixed port and the owner check finished.
 - **Cancel** leaves the server alone. Varro asks again when you select **Restart OpenCode**, run a command that needs OpenCode, open a chat from a notification, or reload the window.
 
-Run **Varro: Forget Trusted Servers** to clear the saved choices. Varro then asks again, including for the current connection.
+Run **Varro: Forget Trusted Servers** to clear the saved choices. Varro then asks again, including for the current connection. The command appears only when this workspace has saved choices and Varro has been opened.
 
 ### Use a different port
 

@@ -614,8 +614,7 @@ export class OpenCodeV2Adapter {
       if (isString(directory)) context.directory = directory;
       if (type === 'session.agent.selected' && isString(data.agent)) context.agent = data.agent;
       const model = asRecord(data.model);
-      if (type === 'session.model.selected' && isString(model?.id) && isString(model.providerID))
-        context.model = model as ModelRef;
+      if (type === 'session.model.selected' && v2ModelRef(model)) context.model = model as ModelRef;
       if (type === 'session.inbox.enqueued' && isString(data.inboxID)) {
         const item = asRecord(data.item);
         const payload = asRecord(item?.payload);
@@ -1771,7 +1770,9 @@ export class OpenCodeV2Adapter {
             : undefined;
         const messages = ordered.flatMap((message) => {
           if (message.type === 'agent-switched') context.agent = message.agent;
-          if (message.type === 'model-switched') context.model = message.model;
+          // Earlier versions could save a blank model when retrying.
+          if (message.type === 'model-switched' && v2ModelRef(message.model))
+            context.model = message.model;
           if (!isV2TranscriptMessage(message)) return [];
           if (message.type === 'idle' && message.outcome === 'failed' && assistantFailed) return [];
           const projected = projectV2Message(

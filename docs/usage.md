@@ -639,7 +639,7 @@ cleared by a failed read.
 - Start a fresh session with `Varro: New Session` or the new chat button. Right-click the button to choose `New Chat`, `New Chat Editor`, or `New Chat Window`. Crafted composer text is kept for the new session, while file, image, terminal, and message-edit context is cleared.
 - Open the session list from the back button in the header.
 - Search uses OpenCode's native root-session search across loaded and older history and returns up to 30 results. Matching fields depend on the installed OpenCode version. Run `Varro: Search Sessions` to open and focus search directly.
-- Filter or jump to `Running`, `Needs attention`, `Failed`, `Plan ready`, and `Completed` sessions from the header badges. Right-click any badge to list the sessions behind all of them, starting with those that need your input, and choose one to open it. `Option`/`Alt`-click a session there or in the session list to open it in an editor tab.
+- Filter or jump to `Running`, `Needs attention`, `Failed`, `Plan ready`, and `Completed` sessions from the header badges. Right-click any badge to list the sessions behind all of them, most recently updated first, and choose one to open it. `Option`/`Alt`-click a session there or in the session list to open it in an editor tab.
 - Open sub-agent sessions from the parent session row when they exist.
 - Top-level sessions can be renamed, pinned, or moved to the recycle bin. Drag a pinned session's handle, or focus it and press `ArrowUp` or `ArrowDown`, to reorder pinned sessions. Pins, ToDo marks, and the recycle bin stay in sync across windows. Any session can open in the sidebar, an editor tab, or the OpenCode TUI, and its ID can be copied. Opening an editor session in the sidebar closes its matching editor tab. OpenCode has discontinued sharing. Existing v1 share links retain an **Unshare session** action to clear the local link.
 - Deleted session roots move into a recycle bin section where you can restore them or delete them permanently for 24 hours before they expire.
@@ -1357,7 +1357,7 @@ Recorded steps have limits:
 - `Varro: Next Session`
 - `Varro: Go Back in Session History` or `Varro: Go Forward in Session History`, or `Alt+Left` / `Alt+Right` (`Ctrl+-` / `Ctrl+Shift+-` on macOS) while the sidebar chat has focus
 - `Varro: Restart Server`
-- `Varro: Forget Trusted Servers` clears every server you chose to [always connect to](docker-server.md#connection-approval) in this workspace
+- `Varro: Forget Trusted Servers` clears every server you chose to [always connect to](docker-server.md#connection-approval) in this workspace. The command appears only when there are saved choices to clear
 - `Varro: Show OpenCode Schedules` opens the **OpenCode Schedules** tab listing OpenCode v2 automations (timers, cron schedules, and MCP event watches) with their next and last runs and last output. You can pause or resume a schedule, run an active timer schedule now (OpenCode 2.4.5 or newer), and delete a paused or completed schedule after confirming. Pause an active schedule before deleting it. **Current project** limits the list to the chat's folder; turn it off to see schedules from every folder on the server. The composer shows a calendar count when the selected folder has active schedules, leaving out paused and completed ones; select it to open the tab with **Current project** on. The command is hidden with OpenCode v1 or a server without automations
 - `Varro: About`
 - `Varro: Open GitHub`

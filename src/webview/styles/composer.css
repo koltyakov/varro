@@ -2982,6 +2982,15 @@
     opacity 0.12s;
 }
 
+/* The revealed actions cover the label, so their surface must match the light card in base.css. */
+:where(body.vscode-light) .chat-queue-item {
+  --chat-queue-row-surface: color-mix(
+    in srgb,
+    var(--color-vscode-fg) 2.5%,
+    var(--color-vscode-sidebar)
+  );
+}
+
 .chat-queue-item.is-dragging {
   opacity: 0.5;
 }
@@ -3082,18 +3091,6 @@
 
 .chat-queue-item.is-paused .chat-queue-label {
   color: var(--color-vscode-muted);
-}
-
-/* Paused rows keep the normal row surface; the muted text and the Paused chip carry the state. */
-.chat-queue-item:hover:not(.is-editing):not(.is-drag-over) {
-  --chat-queue-row-surface: color-mix(
-    in srgb,
-    var(--color-vscode-fg) 5%,
-    var(--color-vscode-surface-soft)
-  );
-  border-color: transparent;
-  border-radius: 0;
-  background: var(--chat-queue-row-surface);
 }
 
 .chat-queue-body {

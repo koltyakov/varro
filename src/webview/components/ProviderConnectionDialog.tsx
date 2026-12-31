@@ -28,7 +28,13 @@ import {
 } from '../lib/provider-connection-state';
 import { openProviderSetup } from '../lib/provider-setup';
 import { state } from '../lib/state';
-import { arrowLeftIcon, checkIcon, lockIcon, navArrowDownIcon } from '../lib/ui-icons';
+import {
+  arrowLeftIcon,
+  checkIcon,
+  lockIcon,
+  navArrowDownIcon,
+  terminalIcon,
+} from '../lib/ui-icons';
 import { CopyIconButton } from './CopyIconButton';
 import type { ConnectionChoice } from './ConnectionSetup';
 import { SetupLink, SetupStep } from './OpenCodeSetup';
@@ -460,26 +466,31 @@ export function ProviderConnectionDialog(props: {
       <div class="provider-connect-overlay">
         <div
           ref={modalFocus()}
-          class="provider-connect-dialog service-dialog"
+          class={[
+            'provider-connect-dialog service-dialog',
+            { 'is-claude-code-login': usesClaudeCodeLogin() },
+          ]}
           role="dialog"
           aria-modal="true"
           aria-labelledby="provider-connect-title"
         >
           <ProviderDialogHeader
             id="provider-connect-title"
-            icon={lockIcon}
+            icon={usesClaudeCodeLogin() ? terminalIcon : lockIcon}
             title={
-              props.setup && authorization()?.method === 'auto'
-                ? 'Finish in your browser'
-                : props.setup === 'api'
-                  ? 'Use an API key'
-                  : props.setup === 'chatgpt'
-                    ? 'Sign in with ChatGPT'
-                    : props.reauthentication
-                      ? 'Re-authenticate provider'
-                      : 'Connect provider'
+              usesClaudeCodeLogin()
+                ? 'Sign in with Claude Code'
+                : props.setup && authorization()?.method === 'auto'
+                  ? 'Finish in your browser'
+                  : props.setup === 'api'
+                    ? 'Use an API key'
+                    : props.setup === 'chatgpt'
+                      ? 'Sign in with ChatGPT'
+                      : props.reauthentication
+                        ? 'Re-authenticate provider'
+                        : 'Connect provider'
             }
-            provider={selectedProvider()?.name}
+            provider={usesClaudeCodeLogin() ? undefined : selectedProvider()?.name}
             onClose={close}
           />
 
@@ -624,33 +635,44 @@ export function ProviderConnectionDialog(props: {
                             : connect());
                       }}
                     >
-                      <button
-                        type="button"
-                        class="provider-connect-back"
-                        onClick={() => (props.setup === 'chatgpt' ? close() : returnToMethods())}
-                      >
-                        <BackArrowIcon />
-                        {props.setup === 'chatgpt'
-                          ? 'Choose another service'
-                          : skipMethods()
-                            ? 'Back to providers'
-                            : 'Back to methods'}
-                      </button>
+                      <Show when={!usesClaudeCodeLogin()}>
+                        <button
+                          type="button"
+                          class="provider-connect-back"
+                          onClick={() => (props.setup === 'chatgpt' ? close() : returnToMethods())}
+                        >
+                          <BackArrowIcon />
+                          {props.setup === 'chatgpt'
+                            ? 'Choose another service'
+                            : skipMethods()
+                              ? 'Back to providers'
+                              : 'Back to methods'}
+                        </button>
+                      </Show>
                       <Show when={!authorization()}>
                         <Show when={usesClaudeCodeLogin()}>
-                          <div class="provider-connect-authorization">
-                            <div class="provider-connect-instructions">
-                              Claude Code manages this login. Run <code>claude auth login</code> in
-                              the terminal, then return here to confirm you've signed in.
+                          <p>Run this command in a terminal, then return here to confirm.</p>
+                          <div class="provider-connect-command">
+                            <div class="provider-connect-command-field">
+                              <code>{CLAUDE_LOGIN_COMMAND}</code>
+                              <CopyIconButton text={CLAUDE_LOGIN_COMMAND} label="command" />
                             </div>
                             <Show when={supportsTerminals()}>
                               <button
                                 type="button"
-                                class="provider-connect-secondary"
+                                class="provider-connect-secondary gap-1.5"
+                                aria-label="Run in terminal"
+                                title="Run in terminal"
                                 disabled={isSubmitting()}
                                 onClick={() => openProviderSetup('claude-agent')}
                               >
-                                Run claude auth login
+                                <UiIcon
+                                  source={terminalIcon}
+                                  width={15}
+                                  height={15}
+                                  aria-hidden="true"
+                                />
+                                Run
                               </button>
                             </Show>
                           </div>
@@ -815,10 +837,17 @@ export function ProviderConnectionDialog(props: {
                       <div class="provider-connect-actions">
                         <button
                           type="button"
-                          class="provider-connect-secondary"
+                          class={
+                            usesClaudeCodeLogin()
+                              ? 'provider-connect-back'
+                              : 'provider-connect-secondary'
+                          }
                           onClick={() => (props.setup ? close() : returnToMethods())}
                         >
-                          Cancel
+                          <Show when={usesClaudeCodeLogin()} fallback="Cancel">
+                            <BackArrowIcon />
+                            Back to methods
+                          </Show>
                         </button>
                         <button
                           type="submit"
@@ -856,7 +885,7 @@ export function ProviderConnectionDialog(props: {
             </Show>
           </div>
 
-          <Show when={supportsTerminals()}>
+          <Show when={supportsTerminals() && !usesClaudeCodeLogin()}>
             <div class="provider-connect-footer">
               <span>Provider not listed or having trouble?</span>
               <button type="button" onClick={useTerminal} disabled={isSubmitting()}>
@@ -926,9 +955,10 @@ export function ProviderConnectionDialog(props: {
 }
 
 const GENERIC_API_METHOD: ProviderAuthMethod = { type: 'api', label: 'API key' };
+const CLAUDE_LOGIN_COMMAND = 'claude auth login';
 const CLAUDE_AGENT_AUTH_METHOD: ProviderAuthMethod = {
   type: 'external',
-  label: 'Claude Code login (claude auth login)',
+  label: `Claude Code login (${CLAUDE_LOGIN_COMMAND})`,
 };
 
 type AuthMethodPresentation = {
