@@ -15,8 +15,9 @@ import {
   mapArray,
 } from 'solid-js';
 import { storePath } from '@solidjs/signals';
-import { Portal } from '@solidjs/web';
+import { Portal, type JSX } from '@solidjs/web';
 import { createRecordSnapshots } from '../../lib/record-snapshots';
+import { createScrollbarHover } from '../../lib/scrollbar-hover';
 import {
   getModelDisplayName,
   getSelectedAgentForSession,
@@ -1419,6 +1420,97 @@ export function SessionListSectionHeader(props: {
   );
 }
 
+function SessionListScroll(props: {
+  grouped?: boolean;
+  onOverflowChange: (overflow: boolean) => void;
+  children: JSX.Element;
+}) {
+  let scroll!: HTMLDivElement;
+  let rows!: HTMLDivElement;
+  let grabOffset = 0;
+  const invalidateScrollbarBounds = createScrollbarHover(() => scroll, 'sessions');
+  const [height, setHeight] = createSignal(0);
+  const [contentHeight, setContentHeight] = createSignal(0);
+  const [top, setTop] = createSignal(0);
+  const range = () => contentHeight() - height();
+  const thumbHeight = () => Math.max(Math.min(24, height() / 2), height() ** 2 / contentHeight());
+  const travel = () => height() - thumbHeight();
+  const thumbTop = () => (top() / range()) * travel();
+
+  onSettled(() => {
+    const measure = () => {
+      invalidateScrollbarBounds();
+      const viewport = scroll.clientHeight;
+      const content = rows.offsetHeight;
+      setHeight(viewport);
+      setContentHeight(content);
+      setTop(scroll.scrollTop);
+      props.onOverflowChange(content > viewport);
+    };
+    // Windowing replaces estimated gaps with measured rows without resizing the viewport.
+    const observer = globalThis.ResizeObserver && new ResizeObserver(measure);
+    observer?.observe(scroll);
+    observer?.observe(rows);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+      props.onOverflowChange(false);
+    };
+  });
+
+  return (
+    <div
+      ref={(el) => {
+        scroll = el;
+      }}
+      class={['session-list-scroll', { 'session-list-section-scroll': props.grouped }]}
+      onScroll={() => setTop(scroll.scrollTop)}
+    >
+      <Show when={height() > 0 && range() > 0}>
+        <div class="session-list-scrollbar" aria-hidden="true">
+          <div
+            style={{ height: `${height()}px` }}
+            onPointerDown={(event) => {
+              if (event.button !== 0 || event.pointerType === 'touch') return;
+              event.preventDefault();
+              const track = event.currentTarget;
+              const offset = event.clientY - track.getBoundingClientRect().top - thumbTop();
+              if (event.target === track) {
+                scroll.scrollTop += offset < 0 ? -height() : height();
+                return;
+              }
+              grabOffset = offset;
+              track.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              const track = event.currentTarget;
+              if (event.pointerType === 'touch' || !track.hasPointerCapture(event.pointerId))
+                return;
+              const y = event.clientY - track.getBoundingClientRect().top - grabOffset;
+              scroll.scrollTop = (y / travel()) * range();
+            }}
+          >
+            <div
+              class="session-list-scrollbar-thumb"
+              style={{ height: `${thumbHeight()}px`, transform: `translateY(${thumbTop()}px)` }}
+            />
+          </div>
+        </div>
+      </Show>
+      <div
+        ref={(el) => {
+          rows = el;
+        }}
+        class="session-list-rows"
+      >
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
 function SessionListSkeleton(props: { empty: boolean; label: string; debounce?: number }) {
   const [visible, setVisible] = createSignal(false);
   const timer = setTimeout(() => setVisible(true), 150 + (props.debounce ?? 0));
@@ -2669,47 +2761,6 @@ export function SessionListView(props: {
     void reorderPinnedSession(sourceSessionId, targetSessionId);
   };
 
-  const updateScrollableContent = () => {
-    const scroll = containerRef?.querySelector<HTMLElement>('.session-list-scroll');
-    setHasScrollableContent(!!scroll && scroll.scrollHeight > scroll.clientHeight);
-  };
-  let scrollabilityUpdateScheduled = false;
-  let scrollabilityUpdateDisposed = false;
-  const scheduleScrollableContentUpdate = () => {
-    if (scrollabilityUpdateScheduled || scrollabilityUpdateDisposed) return;
-    scrollabilityUpdateScheduled = true;
-    queueMicrotask(() => {
-      scrollabilityUpdateScheduled = false;
-      if (!scrollabilityUpdateDisposed) updateScrollableContent();
-    });
-  };
-
-  createEffect(
-    () => [visibleSessions(), expandedGroupedSection(), sessionDiffSummaryCache()],
-    scheduleScrollableContentUpdate
-  );
-
-  onSettled(() => {
-    const cleanups: Array<() => void> = [];
-
-    const observer =
-      globalThis.ResizeObserver === undefined
-        ? null
-        : new ResizeObserver(scheduleScrollableContentUpdate);
-    if (containerRef) observer?.observe(containerRef);
-    window.addEventListener('resize', scheduleScrollableContentUpdate);
-    scheduleScrollableContentUpdate();
-    cleanups.push(() => {
-      scrollabilityUpdateDisposed = true;
-      observer?.disconnect();
-      window.removeEventListener('resize', scheduleScrollableContentUpdate);
-    });
-
-    return () => {
-      for (const cleanup of cleanups.toReversed()) cleanup();
-    };
-  });
-
   createEffect(
     () => new Set(visibleSessions().map((session) => session.id)),
     (ids) => updateRelevantDiffSummarySessions(diffSummaryOwner, ids)
@@ -3095,7 +3146,9 @@ export function SessionListView(props: {
   };
 
   const renderScrollableContent = () => (
-    <div class="session-list-scroll">{renderSessionItems(visibleSessions)}</div>
+    <SessionListScroll onOverflowChange={setHasScrollableContent}>
+      {renderSessionItems(visibleSessions)}
+    </SessionListScroll>
   );
 
   const renderGroupedSection = (section: SessionListGroupedSection) => {
@@ -3123,7 +3176,7 @@ export function SessionListView(props: {
               onToggle={() => toggleGroupedSection(section)}
             />
             <Show when={expanded()}>
-              <div class="session-list-scroll session-list-section-scroll">
+              <SessionListScroll grouped onOverflowChange={setHasScrollableContent}>
                 {renderSessionItems(
                   items,
                   0,
@@ -3142,7 +3195,7 @@ export function SessionListView(props: {
                     onLoadMore={archive ? loadMoreArchivedSessions : loadMoreSessions}
                   />
                 </Show>
-              </div>
+              </SessionListScroll>
             </Show>
           </div>
         );
@@ -3161,7 +3214,7 @@ export function SessionListView(props: {
               archiveTargets={recycleBinIdentity()}
             />
             <Show when={expanded()}>
-              <div class="session-list-scroll session-list-section-scroll">
+              <SessionListScroll grouped onOverflowChange={setHasScrollableContent}>
                 <For each={recycleBinEntries()}>
                   {(entry) => (
                     <RecycleBinListItem
@@ -3175,7 +3228,7 @@ export function SessionListView(props: {
                     />
                   )}
                 </For>
-              </div>
+              </SessionListScroll>
             </Show>
           </div>
         );

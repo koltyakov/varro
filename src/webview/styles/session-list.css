@@ -24,17 +24,13 @@
   .interactive-session > .session-list-view > .session-list-workspace-selector,
   .interactive-session > .session-list-view > .session-list-search,
   .interactive-session > .session-list-view .session-list-section-header,
-  .interactive-session > .session-list-view .session-list-scroll > * {
+  .interactive-session > .session-list-view .session-list-rows > * {
     width: min(100%, var(--chat-content-max-width));
     margin-inline: auto;
   }
 
-  .interactive-session > .session-list-view .session-list-scroll {
-    scrollbar-gutter: stable both-edges;
-  }
-
-  .interactive-session > .session-list-view .session-list-scroll > .session-item,
-  .interactive-session > .session-list-view .session-list-scroll > .session-list-continuation {
+  .interactive-session > .session-list-view .session-list-rows > .session-item,
+  .interactive-session > .session-list-view .session-list-rows > .session-list-continuation {
     width: min(100%, calc(var(--chat-content-max-width) - 2 * var(--chat-horizontal-padding)));
     border-radius: var(--radius-control);
   }
@@ -377,8 +373,43 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  overflow-y: overlay;
+}
+
+.session-list-scroll,
+.session-list-scrollbar-thumb {
   --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb);
+}
+
+/* Keep wheel events on the list without adding the track to its content height. */
+.session-list-scrollbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-raised);
+  width: 10px;
+  height: 0;
+  margin-left: auto;
+}
+
+.session-list-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--scrollbar-thumb-color) padding-box;
+}
+
+.session-list-scroll[data-hide-scrollbar] > .session-list-scrollbar:not(:active) {
+  visibility: hidden;
+}
+
+@media (pointer: coarse) {
+  .session-list-scrollbar {
+    display: none;
+  }
+}
+
+@media not (pointer: coarse) {
+  .session-list-scroll {
+    scrollbar-width: none;
+  }
 }
 
 .session-list-content {
@@ -435,7 +466,8 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 }
 
 @media (max-width: 959px) {
-  .session-list-scroll {
+  .session-list-scroll,
+  .session-list-scrollbar-thumb {
     --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb-desktop);
   }
 }
@@ -611,7 +643,7 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   align-items: center;
   row-gap: 8px;
   height: var(--session-skeleton-height);
-  padding-inline: 32px 12px;
+  padding-inline: 32px var(--chat-horizontal-padding);
 }
 
 .session-list-skeleton-row::before,
@@ -927,7 +959,7 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 8px 12px;
+  padding: 8px var(--chat-horizontal-padding) 8px 12px;
   background: none;
   transition: background-color 0.08s;
 }

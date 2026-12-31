@@ -4450,12 +4450,8 @@ describe('SessionListView selection', () => {
     const scrollIntoView = vi.fn();
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
-    applyState(
-      storePath('sessions', [
-        session('session-1', Date.now()),
-        session('session-2', Date.now() - 1),
-      ])
-    );
+    const now = Date.now();
+    applyState(storePath('sessions', [session('session-1', now), session('session-2', now - 1)]));
 
     try {
       cleanup = render(() => <SessionListView embedded />, container);
@@ -5775,17 +5771,16 @@ describe('SessionListView load errors', () => {
     const scroll = container.querySelector<HTMLElement>('.session-list-scroll')!;
     expect(list.classList).not.toContain('has-bottom-separator');
 
-    Object.defineProperties(scroll, {
-      clientHeight: { configurable: true, value: 100 },
-      scrollHeight: { configurable: true, value: 101 },
-    });
+    const rows = scroll.querySelector<HTMLElement>('.session-list-rows')!;
+    Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, value: 101 });
     window.dispatchEvent(new Event('resize'));
     flushSolid();
     await Promise.resolve();
     flushSolid();
     expect(list.classList).toContain('has-bottom-separator');
 
-    Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 100 });
+    Object.defineProperty(rows, 'offsetHeight', { configurable: true, value: 100 });
     window.dispatchEvent(new Event('resize'));
     flushSolid();
     await Promise.resolve();

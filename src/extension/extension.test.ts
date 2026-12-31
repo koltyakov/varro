@@ -1739,6 +1739,7 @@ describe('extension manifest', () => {
         'varro.chat.inputMaxWidth',
         'varro.chat.fontSize',
         'varro.chat.answerScrollGestures',
+        'varro.chat.autoHideScrollbar',
       ],
       Permissions: [
         'varro.permissions.defaultMode',

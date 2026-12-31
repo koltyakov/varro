@@ -813,6 +813,12 @@
             "type": "boolean",
             "default": true,
             "description": "Hold Ctrl (Cmd on macOS) and scroll over an answer to jump to its start or end. Disable this if you use the same gesture for zoom."
+          },
+          "varro.chat.autoHideScrollbar": {
+            "order": 15,
+            "type": "boolean",
+            "default": false,
+            "description": "Hide scrollbars in narrow chats and narrow session lists until the pointer moves near the right edge."
           }
         }
       },

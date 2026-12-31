@@ -1416,6 +1416,7 @@ Chat:
 - `varro.chat.maxWidth` - maximum width of the conversation and input. Choose Narrow (`narrow`), Standard (`standard`, the default), Wide (`wide`) or Extra Wide (`extraWide`). Wide matches the previous layout.
 - `varro.chat.inputMaxWidth` - choose Match Chat (`matchChat`, the default), Compact (`compact`), Narrow (`narrow`), Standard (`standard`) or Wide (`wide`). The input, panels above it and status row stay centered and never exceed the chat width.
 - `varro.chat.fontSize` - chat text size from `6` through `100`; defaults to `null`, which uses VS Code's `chat.fontSize`. Tool and diff editor content follows `chat.editor.fontSize`
+- `varro.chat.autoHideScrollbar` - set to `true` to hide scrollbars in chat and session views narrower than 960 px, including the sessions sidebar. Move the pointer within 60 px of the right edge to show the scrollbar. Defaults to `false`. Touch scrolling is unchanged.
 
 The chat input shows elapsed time during active turns. When three or more panels are visible above the input, Varro groups them into tabs.
 

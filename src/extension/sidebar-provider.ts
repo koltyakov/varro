@@ -1028,6 +1028,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         event.affectsConfiguration('varro.chat.expandThinking') ||
         event.affectsConfiguration('varro.chat.groupActiveEdits') ||
         event.affectsConfiguration('varro.chat.answerScrollGestures') ||
+        event.affectsConfiguration('varro.chat.autoHideScrollbar') ||
         event.affectsConfiguration('varro.chat.maxWidth') ||
         event.affectsConfiguration('varro.chat.inputMaxWidth') ||
         event.affectsConfiguration('varro.chat.fontSize') ||

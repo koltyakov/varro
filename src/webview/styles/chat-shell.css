@@ -237,6 +237,11 @@ html[data-composer-max-width='wide'] {
   --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb-desktop);
 }
 
+/* Keep the native gutter and drag target fixed as the pointer approaches. */
+.interactive-list[data-hide-scrollbar]:not([data-pointer-scroll-owned]) {
+  --scrollbar-thumb-color: transparent;
+}
+
 /* On macOS and Linux, Chromium can present a blank frame during a large native
    scroll. Mixed background attachments repaint with the virtual range without
    changing the visible background or taking over input. On Linux, limit this

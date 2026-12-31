@@ -187,6 +187,9 @@ export function createMountBridgeOperations(deps: {
           if (payload.answerScrollGestures !== undefined) {
             appStore.setState(storePath('answerScrollGestures', payload.answerScrollGestures));
           }
+          if (payload.autoHideScrollbar !== undefined) {
+            appStore.setState(storePath('autoHideScrollbar', payload.autoHideScrollbar));
+          }
           if (payload.showChangedFiles !== undefined) {
             uiStore.setShowChangedFiles(payload.showChangedFiles);
           }

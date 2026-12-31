@@ -49,6 +49,7 @@ import {
   type AssistantActivityPart,
 } from '../lib/assistant-activity';
 import { isAssistantMessage } from '../lib/message-metrics';
+import { createScrollbarHover } from '../lib/scrollbar-hover';
 import {
   registerPermissionRemovalHandler,
   registerQueuedMessageRemovalHandler,
@@ -518,6 +519,7 @@ export function MessageList(
   let stickyPreviewGeometryRefreshPending = false;
   let forceStickyPreviewGeometryRefresh = false;
   let lastScrollbarInset = -1;
+  const invalidateScrollbarBounds = createScrollbarHover(() => containerRef, 'chat');
   let lastContainerClientHeight = -1;
   let lastHostViewportWidth = -1;
   let lastHostViewportHeight = -1;
@@ -3622,6 +3624,7 @@ export function MessageList(
 
   function updateScrollbarInset() {
     if (!containerRef) return;
+    invalidateScrollbarBounds();
     const scrollbarInset = Math.max(0, containerRef.offsetWidth - containerRef.clientWidth);
     if (scrollbarInset === lastScrollbarInset) return;
 

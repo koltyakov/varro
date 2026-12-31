@@ -618,6 +618,7 @@ export class WebviewSession {
       expandThinking: config.expandThinking,
       groupActiveEdits: config.groupActiveEdits,
       answerScrollGestures: config.answerScrollGestures,
+      autoHideScrollbar: config.autoHideScrollbar,
       showChangedFiles: config.showChangedFiles,
       showAutoApproveDots: config.showAutoApproveDots,
       busySendMode: config.busySendMode,

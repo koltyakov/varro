@@ -55,11 +55,20 @@ export function WindowedSessionItems(props: {
   const sessionRows = createMemo(() =>
     props.items.flatMap((item, index) => (item.sessionId !== undefined ? [index] : []))
   );
+  // Learn the ordinary row height once. Changing the estimate as each batch mounts
+  // would move the thumb even with the pointer held still. Group headers keep their
+  // own measurements and must not determine the estimate for sessions.
+  let sessionHeight: number | undefined;
+  const rowHeight = (key: string) => {
+    const measured = heights.get(key);
+    if (measured !== undefined) return measured;
+    if (sessionHeight !== undefined && untrack(sessionIndexes).has(key)) return sessionHeight;
+    return ESTIMATED_ROW_HEIGHT;
+  };
   const metrics = createMemo(() => {
     revision();
     const prefix = [0];
-    for (const key of keys())
-      prefix.push(prefix.at(-1)! + (heights.get(key) ?? ESTIMATED_ROW_HEIGHT));
+    for (const key of keys()) prefix.push(prefix.at(-1)! + rowHeight(key));
     return { prefix, totalHeight: prefix.at(-1)!, itemCount: keys().length };
   });
   const updateViewport = () => {
@@ -83,18 +92,26 @@ export function WindowedSessionItems(props: {
       if (!element.isConnected) continue;
       const height = element.getBoundingClientRect().height;
       if (height > 0 && heights.get(key) !== height) {
+        if (height !== rowHeight(key)) changed = true;
+        if (
+          sessionHeight === undefined &&
+          sessionIndexes().has(key) &&
+          !element.classList.contains('starts-unpinned-group')
+        ) {
+          sessionHeight = height;
+        }
         heights.set(key, height);
-        changed = true;
       }
     }
     if (changed) setRevision((value) => value + 1);
-    if (changed && !atEnd) {
+    if (changed && anchor > 0 && !atEnd) {
       // Keep the same visible row when measurements above it replace estimates.
       let nextAnchorTop = 0;
       const orderedKeys = keys();
       for (let index = 0; index < anchor; index += 1)
-        nextAnchorTop += heights.get(orderedKeys[index]!) ?? ESTIMATED_ROW_HEIGHT;
-      scroll.scrollTop += nextAnchorTop - (previous.prefix[anchor] ?? 0);
+        nextAnchorTop += rowHeight(orderedKeys[index]!);
+      const adjustment = nextAnchorTop - (previous.prefix[anchor] ?? 0);
+      if (adjustment) scroll.scrollTop += adjustment;
     }
     updateViewport();
   };

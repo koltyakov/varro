@@ -25,6 +25,7 @@ export type ExtensionConfigState = {
   expandThinking?: boolean;
   groupActiveEdits?: boolean;
   answerScrollGestures?: boolean;
+  autoHideScrollbar?: boolean;
   showChangedFiles?: boolean;
   showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;
@@ -55,6 +56,7 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'expandThinking'
   | 'groupActiveEdits'
   | 'answerScrollGestures'
+  | 'autoHideScrollbar'
   | 'showChangedFiles'
   | 'showAutoApproveDots'
   | 'busySendMode'

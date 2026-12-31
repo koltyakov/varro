@@ -9,6 +9,7 @@ import {
   postWebviewMessage,
   sampleMessageTopAcrossFrames,
   scrollToBottom,
+  setAutoHideScrollbar,
   waitForAnimationFrames,
 } from './helpers';
 import { appendDeltaToRapidStreaming, runDiffEditBurst } from './scroll-helpers';
@@ -359,6 +360,63 @@ test('reveals new streamed parts once without replaying entrances when reopening
 
 // Headless Chromium hides native scrollbars by default, making thumb drags inert.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
+
+test('narrow chat reveals the scrollbar near the right edge without moving messages', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 475, height: 800 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const list = page.getByRole('log', { name: 'Chat messages' });
+  await expect(list).toBeVisible();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  const color = () =>
+    list.evaluate((el) => getComputedStyle(el, '::-webkit-scrollbar-thumb').backgroundColor);
+  const hidden = 'rgba(0, 0, 0, 0)';
+  const visible = await color();
+  expect(visible).not.toBe(hidden);
+  await setAutoHideScrollbar(page, true);
+  await expect.poll(color).toBe(hidden);
+  const thumb = await getThumb(list);
+  const geometry = () => list.evaluate((el) => [el.clientWidth, el.scrollTop, el.scrollHeight]);
+  const initial = await geometry();
+  await page.mouse.move(thumb.x - 80, thumb.y);
+  expect(await color()).toBe(hidden);
+  await page.mouse.move(thumb.x - 48, thumb.y);
+  expect(await color()).toBe(visible);
+  expect(await geometry()).toEqual(initial);
+  await page.mouse.move(thumb.x, thumb.y);
+  expect(await color()).toBe(visible);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x - 85, thumb.y - 60, { steps: 5 });
+  expect(await color()).toBe(visible);
+  await page.mouse.up();
+  await expect.poll(async () => (await getThumb(list)).top).toBeLessThan(thumb.top);
+  await expect.poll(color).toBe(hidden);
+  await page.mouse.move(thumb.x - 35, thumb.y);
+  expect(await color()).toBe(visible);
+  await page.mouse.move(thumb.x - 35, 760);
+  expect(await color()).toBe(hidden);
+
+  await setAutoHideScrollbar(page, false);
+  await expect.poll(color).toBe(visible);
+  await setAutoHideScrollbar(page, true);
+  await expect.poll(color).toBe(hidden);
+  await page.setViewportSize({ width: 960, height: 800 });
+  await expect.poll(color).toBe(visible);
+  await page.setViewportSize({ width: 475, height: 800 });
+  await expect.poll(color).toBe(hidden);
+  await list.press('End');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  expect(await color()).toBe(hidden);
+  for (const theme of ['light', 'high-contrast', 'high-contrast-light']) {
+    await postWebviewMessage(page, { type: 'theme/update', payload: { theme } });
+    await expect(page.locator('body')).toHaveAttribute('data-vscode-theme-kind', theme);
+    await page.mouse.move(440, 300);
+    expect(await color()).not.toBe(hidden);
+    await page.mouse.move(200, 300);
+    expect(await color()).toBe(hidden);
+  }
+});
 
 test('a held thumb keeps its position when toggling diffs during an edit burst', async ({
   page,

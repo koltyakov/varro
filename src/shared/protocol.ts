@@ -1212,6 +1212,7 @@ export type InitialWebviewState = {
   expandThinking?: boolean;
   groupActiveEdits?: boolean;
   answerScrollGestures?: boolean;
+  autoHideScrollbar?: boolean;
   showChangedFiles?: boolean;
   showAutoApproveDots?: boolean;
   busySendMode?: BusySendMode;

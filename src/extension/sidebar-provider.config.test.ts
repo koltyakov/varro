@@ -1039,6 +1039,7 @@ describe('SidebarProvider local config routing', () => {
     ['chat.expandThinking', true, { expandThinking: true }],
     ['chat.groupActiveEdits', true, { groupActiveEdits: true }],
     ['chat.answerScrollGestures', false, { answerScrollGestures: false }],
+    ['chat.autoHideScrollbar', true, { autoHideScrollbar: true }],
     ['chat.sessionsPaneSide', 'left', { desktopSessionPaneSide: 'left' }],
     ['chat.maxWidth', 'wide', { chatMaxWidth: 'wide' }],
     ['chat.inputMaxWidth', 'compact', { composerMaxWidth: 'compact' }],
