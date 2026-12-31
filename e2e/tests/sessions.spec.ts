@@ -418,12 +418,11 @@ for (const [menuScheme, theme] of [
     const text = await menu.evaluate((element) => getComputedStyle(element).color);
     const ring = menu.locator('.is-running');
     await expect(ring).toHaveCSS('border-top-color', text);
-    // It lines up with the dots above it. Offsets ignore the rotation.
-    const readSpan = (element: Element) =>
-      element instanceof HTMLElement ? [element.offsetLeft, element.offsetWidth] : null;
-    expect(await ring.evaluate(readSpan)).toEqual(
-      await menu.locator('.is-failed').evaluate(readSpan)
-    );
+    await expect(ring).toHaveCSS('width', '12px');
+    await expect(ring).toHaveCSS('height', '12px');
+    // The larger ring stays centered over the dots. Offsets ignore the rotation.
+    const centerX = (element: HTMLElement) => element.offsetLeft + element.offsetWidth / 2;
+    expect(await ring.evaluate(centerX)).toBe(await menu.locator('.is-failed').evaluate(centerX));
   });
 }
 

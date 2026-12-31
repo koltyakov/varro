@@ -671,7 +671,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .mcp-picker-item .dr
   right: -4px;
   z-index: var(--z-popover);
   margin-bottom: 2px;
-  width: 300px;
+  width: 260px;
   max-width: calc(100vw - 24px);
   max-height: min(396px, calc(100vh - 120px));
   overscroll-behavior: contain;

@@ -4344,8 +4344,9 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
   object-fit: contain;
 }
 
-/* Keep file, material and diagnostic hues recognizable on tinted chips. Narrow the
-   brightness range first so deep blues lift on dark themes and yellows darken on light. */
+/* Keep file, material and diagnostic hues recognizable on tinted chips. Dark themes only
+   lift brightness, because narrowing contrast washes colors out next to the Explorer icons.
+   Light themes narrow the range first so yellows darken. */
 body:is(.vscode-light, .vscode-high-contrast-light) {
   --chip-icon-filter: contrast(0.5) brightness(0.65) saturate(2);
   --chip-icon-note: #24313b;
@@ -4356,7 +4357,7 @@ body:is(.vscode-light, .vscode-high-contrast-light) {
 
 :is(.chat-attachment-chip, .inline-chip):not(.disabled)
   :is(.file-type-icon, .material-chip-icon, .problems-icon) {
-  filter: var(--chip-icon-filter, contrast(0.45) brightness(1.5));
+  filter: var(--chip-icon-filter, brightness(1.15));
 }
 
 :is(.chat-attachment-chip, .inline-chip):not(.disabled) [data-chip-icon='message-text'] {
