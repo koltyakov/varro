@@ -86,6 +86,15 @@ import type { OpenCodeRequestOptions } from '../../open-code-transport';
 import { PromptAdmissions } from '../../prompt-admissions';
 import { OpenCodeResponseTooLargeError } from '../../opencode-response-error';
 import { OpenCodeV2SessionState } from './session-state';
+import {
+  addCarriedRules,
+  findAutoRules,
+  getCarriedRules,
+  hasSameRules,
+  readAgentRules,
+  removeCarriedRules,
+  toNativeRules,
+} from './auto-permission-rules';
 import { getOpenCodeApiCapabilities } from '../../opencode-api-capabilities';
 import { describeJob, OpenCodeV2BackgroundWork } from './background-work';
 import {
@@ -114,7 +123,6 @@ import {
   projectV2Session,
   v1Action,
   v2ModelRef,
-  v2Rules,
   isV2TranscriptMessage,
   isV2UserPrompt,
   normalizeV2Error,
@@ -770,6 +778,32 @@ export class OpenCodeV2Adapter {
         throw new Error(`Invalid OpenCode v2 response for ${targetPath.split('?')[0]}`);
       return response.data as T;
     };
+    const readAgents = async (target = query('/api/agent', true)) => {
+      let agents = await data<AgentInfo[]>('GET', target);
+      for (let read = 1; agents.length === 0 && read < EMPTY_AGENT_CATALOG_READS; read += 1) {
+        await delay(EMPTY_AGENT_CATALOG_RETRY_MS, undefined, { signal: options.signal });
+        agents = await data<AgentInfo[]>('GET', target);
+      }
+      return agents;
+    };
+    /** Auto rules would lift configured denials, so the denials have to follow them. */
+    const sessionRules = async (permission: unknown, location = directory) => {
+      const rules = toNativeRules(permission);
+      if (findAutoRules(rules) < 0) return rules;
+      const target = new URL('/api/agent', 'http://localhost');
+      if (location) target.searchParams.set('location[directory]', location);
+      try {
+        const agents = readAgentRules(await readAgents(target.pathname + target.search));
+        if (agents.length === 0) throw new Error('OpenCode returned no agents');
+        return addCarriedRules(rules, getCarriedRules(agents));
+      } catch (cause) {
+        options.signal?.throwIfAborted();
+        throw new Error(
+          'Could not read the deny rules in your OpenCode config, so Auto approve was not applied. Try again.',
+          { cause }
+        );
+      }
+    };
     const input = asRecord(body) ?? {};
     if (method === 'GET' && route === '/openapi.json') return raw('GET', '/openapi.json');
 
@@ -784,12 +818,7 @@ export class OpenCodeV2Adapter {
       return true;
     }
     if (route === '/agent' && method === 'GET') {
-      let nativeAgents = await data<AgentInfo[]>('GET', query('/api/agent', true));
-      for (let read = 1; nativeAgents.length === 0 && read < EMPTY_AGENT_CATALOG_READS; read += 1) {
-        await delay(EMPTY_AGENT_CATALOG_RETRY_MS, undefined, { signal: options.signal });
-        nativeAgents = await data<AgentInfo[]>('GET', query('/api/agent', true));
-      }
-      const agents = nativeAgents.map(projectV2Agent);
+      const agents = (await readAgents()).map(projectV2Agent);
       const config = asRecord(await this.request('GET', '/config', undefined, options));
       for (const [name, value] of Object.entries(asRecord(config?.agent) ?? {})) {
         const agent = asRecord(value);
@@ -1070,7 +1099,8 @@ export class OpenCodeV2Adapter {
         title: input.title,
         id: input.id,
         metadata: input.metadata,
-        permissions: input.permission !== undefined ? v2Rules(input.permission) : undefined,
+        permissions:
+          input.permission !== undefined ? await sessionRules(input.permission) : undefined,
         model: v2ModelRef(input.model),
         agent: input.agent,
         location: directory ? { directory } : undefined,
@@ -1537,11 +1567,16 @@ export class OpenCodeV2Adapter {
             throw new Error('Invalid session archive timestamp');
           const nativeArchive =
             changesArchive && (await this.capabilities(options)).sessionArchiving;
-          if (input.title !== undefined || input.permission !== undefined || nativeArchive) {
-            const nativePatch: UnknownRecord = {
-              title: input.title,
-              permissions: input.permission !== undefined ? v2Rules(input.permission) : undefined,
-            };
+          let permissions =
+            input.permission !== undefined ? toNativeRules(input.permission) : undefined;
+          if (permissions && findAutoRules(permissions) >= 0) {
+            const stored = await data<SessionInfo>('GET', endpoint);
+            permissions = await sessionRules(permissions, stored.location.directory);
+            // Every send refreshes these rules. Most of the time nothing changed.
+            if (hasSameRules(permissions, stored.permissions)) permissions = undefined;
+          }
+          if (input.title !== undefined || permissions || nativeArchive) {
+            const nativePatch: UnknownRecord = { title: input.title, permissions };
             if (nativeArchive) nativePatch.archived = isNumber(time?.archived);
             await raw('PATCH', endpoint, nativePatch);
           }
@@ -3128,7 +3163,10 @@ export class OpenCodeV2Adapter {
     value: SessionInfo,
     options: OpenCodeRequestOptions = {}
   ): Promise<UnknownRecord> {
-    const projected = projectV2Session(value);
+    const projected = projectV2Session({
+      ...value,
+      permissions: value.permissions && removeCarriedRules(value.permissions),
+    });
     const annotations = await this.annotations.read(value.id);
     const time = { ...value.time, ...asRecord(annotations.time) };
     if (

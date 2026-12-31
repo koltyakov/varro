@@ -13,7 +13,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { asRecord, isNumber, isString, type UnknownRecord } from '../shared/type-utils';
 import { parseServerEvent } from '../shared/protocol';
 import { parseHealthResponse } from '../shared/health';
-import { ASK_AGENT } from './open-code-process';
+import {
+  getSessionPermissionRulesForMode,
+  splitSessionPermissionRules,
+} from '../shared/permission-rules';
+import { ASK_AGENT } from './ask-agent';
+import { AutoApproveJudge } from './auto-approve-judge';
+import { HiddenSessionManager } from './hidden-session-manager';
+import { v2Rules } from './opencode/v2/projection';
 import { OpenCodeTransport } from './open-code-transport';
 import { getOpenCodeApiCapabilities } from './opencode-api-capabilities';
 import { compareVersions } from './server-utils';
@@ -74,6 +81,35 @@ return {
   write: await attempt(() => tools.write({ path: 'ask-marker.txt', content: 'executed' })),
 };`;
 }
+
+/** A prompt that makes the fixture model call one tool. */
+function callTool(tool: string, input: UnknownRecord) {
+  return `RUN_TOOL:${tool}:${Buffer.from(JSON.stringify(input)).toString('base64')}`;
+}
+
+/** A stdio MCP server with the tools `echo` and `read`. */
+const FIXTURE_MCP_SERVER = `
+const tools = ['echo', 'read'].map((name) => ({
+  name, description: 'Fixture ' + name, inputSchema: { type: 'object', properties: {} },
+}));
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result =
+    method === 'initialize'
+      ? {
+          protocolVersion: params.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'fixture', version: '1' },
+        }
+      : method === 'tools/list'
+        ? { tools }
+        : method === 'tools/call'
+          ? { content: [{ type: 'text', text: 'MCP_RAN_' + params.name }] }
+          : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+});
+`;
 
 function createAdapterFixture() {
   let childTree: IsolatedProcessTree | undefined;
@@ -162,24 +198,28 @@ function createAdapterFixture() {
         const tools = Array.isArray(payload.tools) ? payload.tools.map(asRecord) : [];
         const marker = userContent.includes('RUN_PERMISSION_MARKER');
         const shell = marker || userContent.includes('RUN_BACKGROUND_FIXTURE');
+        // Arguments are encoded, so a prompt inside them does not match before a subagent gets it.
+        const [, scriptedTool, scriptedInput] = /RUN_TOOL:(\w+):([\w+/=]+)/.exec(userContent) ?? [];
         const codeMode = userContent.includes('RUN_ASK_FETCH');
-        const toolName = codeMode ? 'execute' : shell ? 'shell' : 'read';
+        const toolName = scriptedTool ?? (codeMode ? 'execute' : shell ? 'shell' : 'read');
         const fixtureTool = tools
           .map((tool) => asRecord(tool?.function))
           .find((tool) => tool?.name === toolName);
         if (
           fixtureTool &&
-          (shell || codeMode || userContent.includes('RUN_READ_FIXTURE')) &&
+          (scriptedTool || shell || codeMode || userContent.includes('RUN_READ_FIXTURE')) &&
           !messages.slice(lastUser + 1).some((message) => message?.role === 'tool')
         ) {
           const fields = asRecord(asRecord(fixtureTool.parameters)?.properties) ?? {};
-          const args = codeMode
-            ? { code: askFetchScript(`http://${request.headers.host}/ask-page`) }
-            : marker
-              ? { command: 'echo executed > permission-marker.txt' }
-              : shell
-                ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
-                : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
+          const args = scriptedInput
+            ? JSON.parse(Buffer.from(scriptedInput, 'base64').toString())
+            : codeMode
+              ? { code: askFetchScript(`http://${request.headers.host}/ask-page`) }
+              : marker
+                ? { command: 'echo executed > permission-marker.txt' }
+                : shell
+                  ? { command: 'node -e "setTimeout(() => {}, 30000)"', background: true }
+                  : { [fields.filePath ? 'filePath' : 'path']: join(root, 'workspace/probe.txt') };
           response.write(
             `data: ${JSON.stringify({ id: 'chatcmpl-tool', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_fixture_${toolName}`, type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } }] }, finish_reason: null }] })}\n\n`
           );
@@ -3381,5 +3421,195 @@ describe.skipIf(!binary)('released OpenCode adapter contract with isolated turn 
         ]);
       });
     }
+  );
+});
+
+describe.skipIf(!binary)('configured denials in Auto approve', () => {
+  const adapter = createAdapterFixture();
+  const auto = getSessionPermissionRulesForMode('auto', 'update');
+  const deny = (action: string, resource = '*') => ({ action, resource, effect: 'deny' });
+  const allow = (action: string, resource = '*') => ({ action, resource, effect: 'allow' });
+
+  beforeAll(() => adapter.start(), 60000);
+  afterAll(() => adapter.stop());
+
+  async function createWorkspace(name: string, config: UnknownRecord) {
+    const directory = join(adapter.root, name);
+    const skill = join(directory, '.opencode/skills/secret-skill');
+    await mkdir(skill, { recursive: true });
+    expect(spawnSync('git', ['init', '--quiet'], { cwd: directory }).status).toBe(0);
+    await writeFile(
+      join(skill, 'SKILL.md'),
+      '---\nname: secret-skill\ndescription: SECRET_SKILL_FIXTURE\n---\nReply.\n'
+    );
+    await writeFile(join(directory, 'mcp.cjs'), FIXTURE_MCP_SERVER);
+    await writeFile(
+      join(directory, 'opencode.json'),
+      JSON.stringify({
+        mcp: {
+          mymcp: { type: 'local', command: [process.execPath, join(directory, 'mcp.cjs')] },
+        },
+        ...config,
+      })
+    );
+    const request = (method: string, path: string, body?: UnknownRecord) =>
+      adapter.transport.request(method, path, body, { directory });
+    await vi.waitFor(
+      async () =>
+        expect(asRecord(asRecord(await request('GET', '/mcp'))?.mymcp)?.status).toBe('connected'),
+      { timeout: 20000, interval: 100 }
+    );
+    return { directory, request };
+  }
+  type Workspace = Awaited<ReturnType<typeof createWorkspace>>;
+
+  async function createSession({ request }: Workspace, body: UnknownRecord) {
+    const session = asRecord(await request('POST', '/session', body));
+    if (!isString(session?.id)) throw new Error('Missing isolated session');
+    return session.id;
+  }
+
+  const send = ({ request }: Workspace, id: string, agent: string, text: string) =>
+    request('POST', `/session/${id}/prompt_async`, {
+      agent,
+      model: { providerID: 'fixture', modelID: 'fixture' },
+      parts: [{ type: 'text', text }],
+    });
+
+  const waitForToolResult = ({ request }: Workspace, id: string) =>
+    vi.waitFor(
+      async () => {
+        const entries = (await request('GET', `/session/${id}/message`)) as MessageEntry[];
+        const part = entries
+          .flatMap((message) => message.parts)
+          .find((candidate) => candidate.type === 'tool');
+        const state = asRecord(asRecord(part)?.state);
+        expect(['completed', 'error']).toContain(state?.status);
+        return String(state?.output ?? state?.error);
+      },
+      { timeout: 20000, interval: 100 }
+    );
+
+  /** What a fresh chat offers: the tools a script finds, and the text the model receives. */
+  async function readCatalog(workspace: Workspace, id: string) {
+    const code = `const found = await search({ query: 'mymcp', limit: 50 });
+return 'FOUND:' + found.items.map((item) => item.path).filter((path) => path.includes('mymcp')).sort().join() + ';';`;
+    const start = adapter.modelRequests.length;
+    await send(workspace, id, 'build', callTool('execute', { code }));
+    const result = await waitForToolResult(workspace, id);
+    const prompt = JSON.stringify(
+      adapter.modelRequests
+        .slice(start)
+        .map(asRecord)
+        .find((value) => value?.tools && JSON.stringify(value.messages).includes('RUN_TOOL'))
+    );
+    return {
+      found: /FOUND:([^;]*);/.exec(result)?.[1],
+      offersEcho: /mymcp[^a-z]{1,6}echo/.test(prompt),
+      offersSkill: prompt.includes('SECRET_SKILL_FIXTURE'),
+    };
+  }
+
+  it('hides the same tools and skills as Default, #97', async (context) => {
+    const { version } = await adapter.transport.readHealthInfo();
+    if (adapter.transport.version !== 2 || compareVersions(version ?? '0', '2.7.0') < 0)
+      return context.skip();
+    const workspace = await createWorkspace('auto-catalog', {
+      permissions: [deny('mymcp_*'), allow('mymcp_read'), deny('skill', 'secret-skill')],
+      agent: { 'varro-ask': ASK_AGENT },
+    });
+    const inDefault = await readCatalog(workspace, await createSession(workspace, {}));
+    const autoSession = await createSession(workspace, { permission: auto });
+    const inAuto = await readCatalog(workspace, autoSession);
+
+    // The same rules without the configured denials after them bring everything back.
+    const unprotected = await createSession(workspace, {});
+    await workspace.request('PATCH', `/api/session/${unprotected}`, { permissions: v2Rules(auto) });
+    const before = await readCatalog(workspace, unprotected);
+
+    expect(before).toMatchObject({ offersSkill: true });
+    expect(before.found).toContain('echo');
+    expect(inDefault).toMatchObject({ offersEcho: false, offersSkill: false });
+    expect(inDefault.found).toMatch(/read$/);
+    expect(inDefault.found).not.toContain('echo');
+    expect(inAuto).toEqual(inDefault);
+
+    // Nothing reports the carried rules as rules of the user.
+    const stored = asRecord(await workspace.request('GET', `/session/${autoSession}`));
+    expect(splitSessionPermissionRules(stored ?? {})).toMatchObject({ mode: 'auto', own: [] });
+  }, 90000);
+
+  it.each([
+    { name: 'its own rules', key: 'parent', config: [], parent: [deny('mymcp_*')] },
+    { name: 'the config', key: 'config', config: [deny('mymcp_*')], parent: [] },
+  ])(
+    'runs a tool in a subagent that allows it when $name deny it to the parent, #98',
+    async ({ key, config, parent }) => {
+      const { version } = await adapter.transport.readHealthInfo();
+      if (adapter.transport.version !== 2 || compareVersions(version ?? '0', '2.7.0') < 0) return;
+      const workspace = await createWorkspace(`auto-subagent-${key}`, {
+        permissions: config,
+        agents: {
+          parent: { mode: 'primary', permissions: parent },
+          child: {
+            mode: 'subagent',
+            description: 'Runs the fixture tool',
+            permissions: [allow('mymcp_*')],
+          },
+        },
+      });
+      const judge = new AutoApproveJudge(
+        {
+          apiVersion: 2,
+          request: (...args: Parameters<OpenCodeTransport['request']>) =>
+            adapter.transport.request(...args),
+        },
+        new HiddenSessionManager()
+      );
+      /** Answers the next request for the fixture tool as Auto approve does. */
+      const review = async (sessionID?: string) => {
+        const permission = await vi.waitFor(
+          async () => {
+            const pending = (await workspace.request('GET', '/permission')) as UnknownRecord[];
+            const match = pending.find(
+              (item) =>
+                item.permission === 'mymcp_echo' && (!sessionID || item.sessionID === sessionID)
+            );
+            if (!match) throw new Error('No pending tool request');
+            return match;
+          },
+          { timeout: 20000, interval: 100 }
+        );
+        const verdict = await judge.judge(
+          {
+            permission: { ...permission, messageID: asRecord(permission.tool)?.messageID },
+          },
+          workspace.directory
+        );
+        await workspace.request('POST', `/permission/${String(permission.id)}/reply`, {
+          reply: verdict.decision === 'allow' ? 'once' : 'reject',
+        });
+        return { sessionID: String(permission.sessionID), decision: verdict.decision };
+      };
+      const useTool = callTool('execute', { code: 'return await tools.mymcp.echo({});' });
+
+      const direct = await createSession(workspace, { permission: auto });
+      await send(workspace, direct, 'parent', useTool);
+      expect(await review(direct)).toMatchObject({ decision: 'reject' });
+      expect(await waitForToolResult(workspace, direct)).not.toContain('MCP_RAN');
+
+      const root = await createSession(workspace, { permission: auto });
+      await send(
+        workspace,
+        root,
+        'parent',
+        callTool('subagent', { agent: 'child', description: 'Use the tool', prompt: useTool })
+      );
+      const child = await review();
+      expect(child.sessionID).not.toBe(root);
+      expect(child.decision).toBe('allow');
+      expect(await waitForToolResult(workspace, child.sessionID)).toContain('MCP_RAN_echo');
+    },
+    90000
   );
 });

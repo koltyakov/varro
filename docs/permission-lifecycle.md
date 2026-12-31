@@ -42,6 +42,31 @@ tree again before returning provider results. Keep `browser_*` actions in `BROWS
 `EDITOR_TOOLS`. Apply normal prompts, judging and Full access. Preserve VS Code's separate
 confirmation for opening or navigating a page.
 
+### Configured denials in Auto (V2)
+
+Auto's leading `* -> ask` follows agent and config rules, so alone it lifts every denial: OpenCode
+offers denied tools and skills again and runs denied direct actions (#97). The V2 adapter therefore
+stores denials after the Auto rules (`src/extension/opencode/v2/auto-permission-rules.ts`):
+`varro_auto_v1_<count>` marker, Auto rules, `<count>` carried rules, user rules. The Auto catch-all
+supersedes the marker.
+
+- Only the adapter knows about this block. It adds it on session create and update and removes it
+  from every session it returns. The rest of the host and the webview see plain Auto rules, so
+  carried denials never count as the user's or survive a switch to Default or Full.
+- Children copy session rules and can run another agent. Carry a denial only when every agent in
+  `GET /api/agent` has it and none has its own later overlapping exception. Never carry one agent's
+  denial into another (#98). Exceptions shared by all agents follow as `ask`; keep `allow` only for
+  an exact directly allowed action.
+- Match Varro's managed Ask rules by content and ignore them here. A custom Ask agent counts.
+  OpenCode plugins append rules after an agent's own, so never expect Ask's rules to be last.
+- Downgrade direct reads, searches and launches to `ask` where only some agents deny them. Ignore the
+  standard `*` and `subagent` denials of built-in agents: every launch would otherwise wait for a view.
+- `settleSessionRules` saves the Auto rules again before each send so config changes apply. The
+  adapter skips an unchanged write. If agents cannot be read, fail the write or the send.
+- Remaining gaps: denials of only some agents still show in the catalog, a saved approval can settle
+  their asks before Varro sees them, and a folder that is still loading can list agents before their
+  config rules. Older Varro windows treat the carried rules as the user's. V1 is unchanged.
+
 ### User session rules
 
 Ordinary sends preserve user rules, including session `Allow always`. Empty updates do nothing
@@ -342,35 +367,31 @@ confirmation to remove.
 
 ## Automatic judging
 
-Auto checks V2 configured rules with agent confirmation, local rules, at most one selected
+Auto checks the requesting agent's V2 rules, local rules, at most one selected
 decision reviewer, then the chat judge. Insufficient context asks. A verdict never acknowledges
 the request.
 
-### Configured rules and agent confirmation
+### Rules of the requesting agent
 
-Use the owning workspace. Read config with a two-second bound, no verdict caching; failures
-reveal the request. Ignore JSONC comments. To bypass the judge, V2 shell, MCP and custom tools
-need explicit configured `allow` on every concrete resource. Ignore save suggestions and command display
-metadata. MCP resources are `*`, so named tools and server patterns like `tinyticket_*` can
-qualify. Blanket actions (`*`, `*_*`) and grants covering every command still need review.
-Last matching `deny` rejects; explicit `ask` exceptions require manual review. Unconfigured
-resources and ordinary ask-by-default continue through Auto. Other built-ins keep their own rules.
+On V2 the rules of the requesting agent decide, because OpenCode resolves config rules before the
+agent's own. Read `GET /api/agent` and, for a source message ID,
+`GET /api/session/{sessionID}/message/{messageID}` in parallel, plus `GET /config` for shell, MCP
+and custom tools. Both native routes exist at V2.0.6. Bound each read to two seconds, 1 MiB for
+agents and 4 MiB for messages, without caching verdicts. Scope the message ID to the owning session
+and use that assistant's `agent`, including the child's own agent for a subagent (#98).
 
-Auto's session ask can override an agent denial. Only for a candidate configured grant, confirm
-the requesting agent against its resolved last-match rules. Read `GET /api/agent` and, for a
-source message ID, `GET /api/session/{sessionID}/message/{messageID}` in parallel. Both exist
-at V2.0.6. Use abort signals, two seconds each, 1 MiB for agents and 4 MiB for messages.
-Scope the webview-provided message ID to the owning session. Use that assistant's `agent`,
-including the child's own agent for a subagent.
+1. An agent `deny` for any resource rejects, for built-in actions too. Auto's session ask lifts it.
+2. Built-in actions other than shell stop here: an allowance never bypasses their review.
+3. Allow when the agent's last matching rule for every concrete resource is a scoped `allow`. It can
+   come from config or the agent's definition. Ignore save suggestions and command metadata. MCP
+   resources are `*`, so named tools and server patterns like `tinyticket_*` can qualify. Blanket
+   actions (`*`, `*_*`) and grants covering every command still need review.
+4. An `ask` exception to a config allowance requires manual review, as does an agent `ask` for a
+   request that config allows. Unconfigured resources and ordinary ask-by-default continue through Auto.
 
-- `allow` retains the grant, `deny` rejects, `ask` or no match asks. Ask on unlisted agents,
-  unreadable rules or failed, malformed, empty or late catalogs.
-- Without a readable assistant agent (missing ID, read failure or non-assistant message),
-  require every listed agent to allow every resource; otherwise ask. The managed Ask agent's
-  final `* -> deny` usually prevents this fallback.
-- This check can only narrow a configured grant. Agent-only grants never bypass review.
-  Configured ask/deny and unconfigured outcomes skip confirmation. Outside this check, local
-  rules and reviewers don't enforce agent restrictions; session rules still take precedence.
+Ask on an unlisted agent, unreadable rules or a failed, malformed, empty or late read. Without a
+readable assistant agent, config alone decides and a grant needs every listed agent to allow every
+resource. Built-in actions without a source message continue through Auto.
 
 ### Local rules
 
@@ -577,6 +598,7 @@ npm run test -- src/webview/hooks/useOpenCode.permissions.test.ts
 npm run test -- src/webview/hooks/session-event-handlers.test.ts
 npm run test -- src/webview/lib/stores/permissions-store.test.ts
 npm run test -- src/extension/auto-approve-judge.test.ts
+npm run test -- src/extension/opencode/v2/auto-permission-rules.test.ts
 npm run test -- src/extension/session-state-manager.test.ts
 npm run test -- src/shared/attention-contract.test.ts
 npm run test -- src/webview/hooks/permission-rules.test.ts
@@ -596,6 +618,7 @@ Also run `npm run lint:check` and `npm run typecheck` when implementation or typ
 | Owner election and leases | `src/extension/sidebar-provider.ts`, `src/extension/rest-proxy.ts` |
 | Grouping, summaries and mutation guards | `src/webview/lib/permission-grouping.ts`, `src/webview/lib/state-permissions.ts` |
 | Local and model judge policy | `src/extension/auto-approve-judge.ts` |
+| Configured denials in Auto | `src/extension/opencode/v2/auto-permission-rules.ts`, `src/extension/opencode/v2/adapter.ts` |
 | Rules and V1 replacement | `src/extension/native-permission-rules.ts`, `src/extension/v1-session-rules.ts` |
 | Model fallback | `src/extension/helper-model-selection.ts` |
 | Decision gate, Jev, credentials and selection | `src/extension/jev-decisions.ts`, `src/extension/decision-providers.ts` |

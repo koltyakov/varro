@@ -9,7 +9,7 @@ Permission checks happen before an action runs. A tool shown as waiting or runni
 | Mode | Behavior | Good fit |
 | --- | --- | --- |
 | `Default` | Uses your OpenCode global, project, and agent permission rules, with direct `todowrite` and `question` allowances. Varro shows other requests that OpenCode decides to ask about. | You manage permissions in OpenCode configuration. |
-| `Auto approve` | Approves known safe actions with local rules and, on v2, shell, MCP, and custom-tool requests that both your OpenCode config and the requesting agent's rules explicitly allow. Varro can ask a model to review other requests and shows a prompt when it cannot make a safe decision. | You want routine work to continue with a manual fallback. |
+| `Auto approve` | Approves known safe actions with local rules and, on v2, shell, MCP, and custom-tool requests that the requesting agent's rules or your OpenCode config explicitly allow. On v2, tools and skills denied by your config stay unavailable. Varro can ask a model to review other requests and shows a prompt when it cannot make a safe decision. | You want routine work to continue with a manual fallback. |
 | `Full access` | Allows every permission without prompting, including commands, unknown tools, and MCP tools. This mode overrides restrictive agent rules for the session. Deny rules that you added to the session still apply. | You trust the task, instructions, tools, and workspace. |
 
 Changing modes affects pending requests as well as later actions. Switching to `Default` removes Varro's mode rules and returns permission evaluation to OpenCode configuration. Varro still answers `todowrite` and `question` asks once without installing session rules. Switching to `Full access` approves requests that are already waiting.
@@ -65,25 +65,24 @@ Read the command, path, URL, or tool details before responding. `Allow always` c
 
 ## How automatic review works
 
-In `Auto approve`, OpenCode runs file reads and searches, subagent launches, todo updates, and questions without asking. Varro decides every other request in this order and stops at the first decision:
+In `Auto approve`, OpenCode runs file reads and searches, subagent launches, todo updates, and questions without asking.
+
+On v2, tools and skills that your OpenCode config denies stay hidden and blocked, as in `Default`. Varro reads these rules when you select the mode and before each message, so a config change applies from your next message. If a later config rule makes an exception, such as `mymcp_read` after denying `mymcp_*`, that tool stays available and is reviewed.
+
+This covers denials that hold for every agent. If one of your agents allows what the config denies, or only some agents have the `deny`, the tool can still be listed for the others. Varro then rejects the call when the agent that makes it is not allowed to. Reads, searches and subagent launches that one of your own agents denies are checked the same way. The limits of OpenCode's built-in agents and Varro's Ask agent on launching subagents are not.
+
+Each subagent follows its own rules. A subagent can use a tool that its parent is denied if the subagent's own definition allows it. If its definition says `ask`, Varro reviews the request or asks you. It does not deny it.
+
+Varro decides every other request in this order and stops at the first decision:
 
 1. A request that OpenCode marks as requiring confirmation, such as one from a managed policy, asks you.
-2. On v2, shell commands, MCP tools, and custom tools from plugins are checked against the `permissions` rules in your global and project OpenCode config, including rules converted from the v1 `permission` format. The last matching rule decides each requested resource, as in OpenCode:
-   - A `deny` for any resource rejects the request.
-   - An `ask` that overrides an earlier `allow` asks you.
-   - The config allows the request when every resource is allowed by a rule that names the tool, an MCP server prefix such as `tinyticket_*`, or a shell command pattern such as `git *`.
-   - Grants that cover everything still go to review: an action made only of wildcards, such as `*`, `*_*`, or v1's `"permission": "allow"`, and a shell rule that matches every command. Unmatched resources and ordinary ask-by-default rules also continue.
-   - If Varro cannot read the config within 2 seconds, it asks you.
-
-   OpenCode applies an agent's own rules after your config, so a request the config allows is then checked against the rules of the agent that made it. Varro finds that agent from the request's message, including a subagent in a child session:
-   - The request is approved only when that agent's rules also allow every resource.
-   - An agent `deny` rejects the request, and an agent `ask` asks you.
-   - When Varro cannot tell which agent made the request, it approves only if no agent restricts it, and asks you otherwise. Varro's built-in Ask agent denies these tools, so such requests usually ask.
-   - If Varro cannot read the agents within 2 seconds, or the agent is no longer listed, it asks you.
-
-   Agent rules only narrow a config allowance. An agent rule that allows something never approves it here, and a config `deny` or `ask` still applies even when the agent's rules would allow the request. Requests for other built-in actions, such as edits, file and directory access, web fetches, subagents, browser control, artifact publishing, machine port forwarding, and secret requests, skip this step, so their configured rules neither approve nor reject them here.
-
-   Outside this step, Auto approve's session rules take precedence over agent rules, so an agent's `deny` does not block a request on its own: OpenCode runs the actions listed above without asking, and the later steps decide the rest.
+2. On v2, Varro checks the rules of the agent that made the request. It finds that agent from the request's message, including a subagent in a child session. OpenCode applies an agent's own rules after your global and project config, so they can make an exception to it in either direction. The last matching rule decides each requested resource:
+   - A `deny` for any resource rejects the request, whatever the tool.
+   - Shell commands, MCP tools, and custom tools from plugins are approved when every resource is allowed by a rule that names the tool, an MCP server prefix such as `tinyticket_*`, or a shell command pattern such as `git *`. The rule can be in your config or in the agent's own definition.
+   - An `ask` that overrides an earlier `allow` in your config, or an agent `ask` for something your config allows, asks you.
+   - Grants that cover everything still go to review: an action made only of wildcards, such as `*`, `*_*`, or v1's `"permission": "allow"`, and a shell rule that matches every command. Unmatched resources and ordinary ask-by-default rules also continue. So do allowances for other built-in actions, such as edits, file and directory access, web fetches, subagents, browser control, artifact publishing, machine port forwarding, and secret requests.
+   - If Varro cannot read the rules within 2 seconds, or the agent is no longer listed, it asks you.
+   - When Varro cannot tell which agent made the request, only your config decides. Varro then approves only if no agent restricts the request.
 3. Local rules approve web searches, workspace edits in a Git repository that delete no files and leave Git metadata alone, and some read-only shell commands. Shell commands that may expose data outside the workspace ask you.
 4. External-directory access is decided locally. It is approved only when scopes you previously approved with `Allow always` cover every requested path, and asks you otherwise. It is never sent to a reviewer.
 5. A request without enough detail to judge asks you.

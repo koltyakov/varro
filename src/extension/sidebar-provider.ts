@@ -4361,8 +4361,23 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   /**
    * Waits until the V1 rules of a session are complete, before a message can start a turn. Also
    * finishes a rule removal that had to wait for a running turn, because new subagents inherit it.
+   *
+   * On V2, saving the Auto rules again makes the adapter add the denials that are configured now.
    */
   private async settleSessionRules(sessionID: string, directory?: string): Promise<void> {
+    if (this.server.apiVersion === 2) {
+      await this.enqueuePermissionModeOperation(sessionID, async () => {
+        const { rules, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
+        if (layers.mode !== 'auto') return;
+        await this.server.request(
+          'PATCH',
+          `/session/${encodeURIComponent(sessionID)}`,
+          { permission: rules },
+          { directory }
+        );
+      });
+      return;
+    }
     if (this.server.apiVersion !== 1) return;
     await this.enqueuePermissionModeOperation(sessionID, async () => {
       const { session, layers } = await this.loadSessionPermissionLayers(sessionID, directory);

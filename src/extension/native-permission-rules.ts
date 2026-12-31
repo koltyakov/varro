@@ -3,13 +3,13 @@ import type { PermissionRule } from '../shared/opencode-types';
 import { isSamePermissionRule, mergeLatestPermissionRules } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 
-type NativePermissionRule = {
+export type NativePermissionRule = {
   action: string;
   resource: string;
   effect: 'allow' | 'ask' | 'deny';
 };
 
-function parseRule(value: unknown): NativePermissionRule | null {
+export function parseNativePermissionRule(value: unknown): NativePermissionRule | null {
   const rule = asRecord(value);
   if (
     typeof rule?.action !== 'string' ||
@@ -46,7 +46,7 @@ export function resolveAutoPermissionEffect(
   let last: NativePermissionRule | undefined;
   let matchedAllow = false;
   for (const value of rules) {
-    const rule = parseRule(value);
+    const rule = parseNativePermissionRule(value);
     // An unfamiliar entry must not leave an earlier allowance authoritative.
     if (!rule) return undefined;
     if (matches(action, rule.action) && matches(resource, rule.resource)) {
@@ -76,7 +76,7 @@ export function resolveAgentPermissionEffect(
 ): NativePermissionRule['effect'] | undefined {
   const parsed: NativePermissionRule[] = [];
   for (const value of rules) {
-    const rule = parseRule(value);
+    const rule = parseNativePermissionRule(value);
     if (!rule) return undefined;
     parsed.push(rule);
   }
@@ -89,7 +89,7 @@ export function resolveAgentPermissionEffect(
   return effects.every((effect) => effect === 'allow') ? 'allow' : 'ask';
 }
 
-function covers(existing: string, proposed: string): boolean {
+export function coversPattern(existing: string, proposed: string): boolean {
   existing = normalizePattern(existing);
   proposed = normalizePattern(proposed);
   if (existing === proposed || existing === '*') return true;
@@ -100,7 +100,7 @@ function covers(existing: string, proposed: string): boolean {
   return proposed.startsWith(prefix);
 }
 
-function mayOverlap(left: string, right: string): boolean {
+export function patternsMayOverlap(left: string, right: string): boolean {
   left = normalizePattern(left);
   right = normalizePattern(right);
   if (!/[*?]/.test(left)) return matches(left, right);
@@ -119,18 +119,18 @@ export function appendNativePermissionAllows(
   const result = [...existing];
   for (const resource of new Set(patterns)) {
     const covered = result.some((value, index) => {
-      const rule = parseRule(value);
+      const rule = parseNativePermissionRule(value);
       return (
         rule?.effect === 'allow' &&
         matches(action, rule.action) &&
-        covers(rule.resource, resource) &&
+        coversPattern(rule.resource, resource) &&
         result.slice(index + 1).every((laterValue) => {
-          const later = parseRule(laterValue);
+          const later = parseNativePermissionRule(laterValue);
           return (
             later !== null &&
             (later.effect === 'allow' ||
               !matches(action, later.action) ||
-              !mayOverlap(resource, later.resource))
+              !patternsMayOverlap(resource, later.resource))
           );
         })
       );
@@ -164,18 +164,23 @@ export function missingSessionAllowPatterns(
           (rule) =>
             rule?.action === 'ask' &&
             matches(permission, String(rule.permission)) &&
-            mayOverlap(pattern, String(rule.pattern))
+            patternsMayOverlap(pattern, String(rule.pattern))
         )
     );
   });
 }
 
 function ruleCovers(rule: PermissionRule, other: PermissionRule): boolean {
-  return covers(rule.permission, other.permission) && covers(rule.pattern, other.pattern);
+  return (
+    coversPattern(rule.permission, other.permission) && coversPattern(rule.pattern, other.pattern)
+  );
 }
 
 function rulesMayOverlap(left: PermissionRule, right: PermissionRule): boolean {
-  return mayOverlap(left.permission, right.permission) && mayOverlap(left.pattern, right.pattern);
+  return (
+    patternsMayOverlap(left.permission, right.permission) &&
+    patternsMayOverlap(left.pattern, right.pattern)
+  );
 }
 
 /** The selected denials, with each later rule that can change their result, in order. */

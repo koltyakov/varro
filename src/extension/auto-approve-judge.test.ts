@@ -96,6 +96,14 @@ function createJudgeServer({
       if (method === 'GET' && path === '/config' && config) return structuredClone(config);
       if (method === 'GET' && path === '/config/providers' && providers)
         return structuredClone(providers);
+      // Every message comes from a Build agent without rules of its own.
+      if (method === 'GET' && path === '/api/agent') {
+        const configured = Array.isArray(config?.permissions) ? config.permissions : [];
+        const permissions = [{ action: '*', resource: '*', effect: 'allow' }, ...configured];
+        return { data: [{ id: 'build', permissions }] };
+      }
+      if (method === 'GET' && path.startsWith('/api/session/'))
+        return { data: { type: 'assistant', agent: 'build' } };
       if (method === 'POST' && path === '/session') {
         const id = sessionID(sessions.length + 1);
         sessions.push(id);
@@ -268,8 +276,6 @@ describe('AutoApproveJudge', () => {
         directory: '/owner',
         sessionLocation: ticket.sessionID,
       });
-      // Only a configured allowance needs the requesting agent's rules.
-      expect(request).toHaveBeenCalledTimes(decision === 'allow' ? 3 : 1);
     });
 
     it.each([
@@ -307,9 +313,15 @@ describe('AutoApproveJudge', () => {
     });
 
     it('keeps required prompts and external directory checks out of configured grants', async () => {
-      const request = vi.fn(async () => ({
-        permissions: [...rules, { action: 'external_directory', resource: '*', effect: 'allow' }],
-      }));
+      const permissions = [
+        ...rules,
+        { action: 'external_directory', resource: '*', effect: 'allow' },
+      ];
+      const request = createAgentRuleServer({
+        permissions,
+        agents: [{ id: 'build', permissions }],
+        messages: { 'session-1/msg-1': 'build' },
+      });
       const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
       for (const permission of [
         { ...ticket, metadata: { required: true } },
@@ -317,7 +329,7 @@ describe('AutoApproveJudge', () => {
       ]) {
         await expect(judge.judge({ permission })).resolves.toMatchObject({ decision: 'ask' });
       }
-      expect(request).not.toHaveBeenCalled();
+      expect(request.mock.calls.map(([, path]) => path)).not.toContain('/config');
     });
 
     // Action names and resource shapes as OpenCode sends them. OpenCode itself grants
@@ -747,7 +759,85 @@ describe('AutoApproveJudge', () => {
         judge.judge({ permission: { ...ticket('msg-build'), type: 'other_update' } })
       ).resolves.toMatchObject({ decision: 'ask', reason: 'Reviewer consulted.' });
       expect(sessions).toHaveLength(1);
-      expect(request.mock.calls.map(([, path]) => path)).not.toContain('/api/agent');
+    });
+
+    describe('when only the parent agent denies a tool, #98', () => {
+      const allow = { action: '*', resource: '*', effect: 'allow' };
+      const deny = { action: 'mytool_*', resource: '*', effect: 'deny' };
+      const permit = { action: 'mytool_*', resource: '*', effect: 'allow' };
+      const call = (sessionID: string) => ({
+        id: `perm-${sessionID}`,
+        sessionID,
+        messageID: 'msg-1',
+        type: 'mytool_list',
+        pattern: ['*'],
+        metadata: {},
+      });
+
+      it.each([
+        { name: 'its own rules', global: [], parent: [deny] },
+        { name: 'the config', global: [deny], parent: [] },
+      ])('lets the child run it when the denial is in $name', async ({ global, parent }) => {
+        const request = createAgentRuleServer({
+          permissions: global,
+          agents: [
+            { id: 'parent', permissions: [allow, ...global, ...parent] },
+            { id: 'child', permissions: [allow, ...global, permit] },
+          ],
+          messages: { 'ses-parent/msg-1': 'parent', 'ses-child/msg-1': 'child' },
+        });
+        const judge = createJudge(request);
+        await expect(judge.judge({ permission: call('ses-parent') })).resolves.toEqual({
+          decision: 'reject',
+          reason: "Denied by the parent agent's configured tool permissions.",
+        });
+        await expect(judge.judge({ permission: call('ses-child') })).resolves.toMatchObject({
+          decision: 'allow',
+        });
+      });
+
+      it('asks the user when the child agent asks', async () => {
+        const ask = { action: 'mytool_*', resource: '*', effect: 'ask' };
+        const request = createAgentRuleServer({
+          permissions: [permit],
+          agents: [{ id: 'child', permissions: [allow, permit, ask] }],
+          messages: { 'ses-child/msg-1': 'child' },
+        });
+        await expect(
+          createJudge(request).judge({ permission: call('ses-child') })
+        ).resolves.toMatchObject({ decision: 'ask' });
+      });
+    });
+
+    it.each([
+      { type: 'websearch', pattern: ['weather'] },
+      { type: 'edit', pattern: ['src/a.ts'] },
+      { type: 'skill', pattern: ['release'] },
+      { type: 'task', pattern: ['general'] },
+      { type: 'read', pattern: ['secret/key.pem'] },
+    ])('rejects a $type request that the requesting agent denies', async ({ type, pattern }) => {
+      const action = type === 'task' ? 'subagent' : type;
+      const request = createAgentRuleServer({
+        permissions: [],
+        agents: [
+          { id: 'build', permissions: [{ action: '*', resource: '*', effect: 'allow' }] },
+          { id: 'reviewer', permissions: [{ action, resource: '*', effect: 'deny' }] },
+        ],
+        messages: { 'session-1/msg-1': 'reviewer' },
+      });
+      const permission = { ...ticket('msg-1'), type, pattern };
+      await expect(createJudge(request).judge({ permission })).resolves.toEqual({
+        decision: 'reject',
+        reason: "Denied by the reviewer agent's configured tool permissions.",
+      });
+    });
+
+    it('asks about a built-in action when the agent rules cannot be read', async () => {
+      const request = createAgentRuleServer({ permissions: [], agents: null, messages });
+      const permission = { ...ticket('msg-build'), type: 'websearch', pattern: ['weather'] };
+      await expect(createJudge(request).judge({ permission })).resolves.toMatchObject({
+        decision: 'ask',
+      });
     });
   });
 

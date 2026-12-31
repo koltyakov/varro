@@ -24,6 +24,7 @@ import { parseJsonObject } from './one-shot-generation';
 import type { JevDecisions } from './jev-decisions';
 import type { NativeDecisions } from './native-decisions';
 import { logger } from './logger';
+import { v2Action } from './opencode/v2/projection';
 import { tracePrompt } from './prompt-trace';
 import type { OpenCodeRequestOptions } from './open-code-transport';
 import {
@@ -479,12 +480,17 @@ export class AutoApproveJudge {
     return null;
   }
 
+  /**
+   * Applies the rules of the agent that asked, as OpenCode would without Auto's session rules.
+   * An agent's own rules follow the config, so they can add an exception to it in both directions.
+   * For built-in actions other than shell only a denial counts. Null leaves the request to review.
+   */
   private async judgeConfiguredPermission(
     permission: NormalizedJudgePermission,
     workspacePath: string | undefined
   ): Promise<AutoApproveJudgeResponse | null> {
-    const action = permission.type === 'bash' ? 'shell' : permission.type;
-    if (action !== 'shell' && BUILT_IN_ACTIONS.has(action.toLowerCase())) return null;
+    const action = v2Action(permission.type);
+    const isBuiltIn = action !== 'shell' && BUILT_IN_ACTIONS.has(action.toLowerCase());
     const scope = action === 'shell' ? 'shell' : 'tool';
     const resources =
       typeof permission.pattern === 'string' ? [permission.pattern] : permission.pattern;
@@ -494,39 +500,70 @@ export class AutoApproveJudge {
       resources.some((resource) => !resource.trim())
     )
       return null;
+    // Without a source message nothing tells which agent's denial applies.
+    if (isBuiltIn && !permission.messageID) return null;
+    const allowed: AutoApproveJudgeResponse = {
+      decision: 'allow',
+      reason: `Allowed by configured ${scope} permissions.`,
+    };
+    const confirm: AutoApproveJudgeResponse = {
+      decision: 'ask',
+      reason: `Configured ${scope} permissions require confirmation.`,
+    };
     try {
-      const config = asRecord(
-        await this.withTimeout(
-          // Configuration depends on the path OpenCode stored, which can be another spelling.
-          this.request('GET', '/config', undefined, workspacePath, {
-            sessionLocation: permission.sessionID,
-          }),
-          CONFIG_PERMISSION_TIMEOUT_MS
-        )
-      );
-      if (!config)
-        return { decision: 'ask', reason: `Cannot verify configured ${scope} permissions.` };
-      const rules = config.permissions;
-      if (!Array.isArray(rules)) return null;
-      const effects = resources.map((resource) =>
-        resolveAutoPermissionEffect(rules, action, resource)
-      );
-      if (effects.includes('deny')) {
-        return { decision: 'reject', reason: `Denied by configured ${scope} permissions.` };
-      }
-      if (effects.includes('ask')) {
-        return { decision: 'ask', reason: `Configured ${scope} permissions require confirmation.` };
-      }
-      if (effects.every((effect) => effect === 'allow')) {
-        return await this.confirmAgentPermission(
-          permission,
-          action,
-          resources,
-          scope,
-          workspacePath
+      const readAgents = () => this.readAgentPermissions(permission.sessionID, workspacePath);
+      const [configured, knownAgents, agentID] = await Promise.all([
+        isBuiltIn ? null : this.readConfiguredEffects(action, resources, permission, workspacePath),
+        permission.messageID ? readAgents() : null,
+        this.readRequestingAgent(permission, workspacePath),
+      ]);
+      if (!agentID) {
+        if (!configured) return null;
+        if (configured.includes('deny')) {
+          return { decision: 'reject', reason: `Denied by configured ${scope} permissions.` };
+        }
+        if (configured.includes('ask')) return confirm;
+        if (!configured.every((item) => item === 'allow')) return null;
+        const agents = knownAgents ?? (await readAgents());
+        const isUnrestricted = [...agents.values()].every(
+          (rules) => resolveAgentPermissionEffect(rules, action, resources) === 'allow'
         );
+        if (isUnrestricted) return allowed;
+        return {
+          decision: 'ask',
+          reason: `Cannot tell which agent asked, and another agent's configured ${scope} permissions restrict this request.`,
+        };
       }
-      return null;
+      const rules = knownAgents?.get(agentID);
+      const effect = rules && resolveAgentPermissionEffect(rules, action, resources);
+      if (!rules || !effect) {
+        return {
+          decision: 'ask',
+          reason: `Cannot verify configured ${scope} permissions for the ${agentID} agent.`,
+        };
+      }
+      if (effect === 'deny') {
+        return {
+          decision: 'reject',
+          reason: `Denied by the ${agentID} agent's configured ${scope} permissions.`,
+        };
+      }
+      if (!configured) return null;
+      if (
+        resources.every(
+          (resource) => resolveAutoPermissionEffect(rules, action, resource) === 'allow'
+        )
+      ) {
+        return allowed;
+      }
+      if (configured.includes('ask')) return confirm;
+      if (!configured.every((item) => item === 'allow')) return null;
+      return effect === 'allow'
+        ? allowed
+        : {
+            decision: 'ask',
+            reason: `The ${agentID} agent's configured ${scope} permissions require confirmation.`,
+          };
     } catch (error) {
       logger.warn(
         `Could not read configured ${scope} permissions: ${error instanceof Error ? error.message : String(error)}`
@@ -535,54 +572,25 @@ export class AutoApproveJudge {
     }
   }
 
-  /**
-   * OpenCode applies an agent's own rules after configured ones, and Auto's session `* -> ask`
-   * rule turns their denials into asks. A configured grant holds only for the agent that asked.
-   */
-  private async confirmAgentPermission(
-    permission: NormalizedJudgePermission,
+  /** What the global and project config alone say about each resource. */
+  private async readConfiguredEffects(
     action: string,
     resources: readonly string[],
-    scope: 'shell' | 'tool',
+    permission: NormalizedJudgePermission,
     workspacePath: string | undefined
-  ): Promise<AutoApproveJudgeResponse> {
-    const [agents, agentID] = await Promise.all([
-      this.readAgentPermissions(permission.sessionID, workspacePath),
-      this.readRequestingAgent(permission, workspacePath),
-    ]);
-    const allowed: AutoApproveJudgeResponse = {
-      decision: 'allow',
-      reason: `Allowed by configured ${scope} permissions.`,
-    };
-    if (!agentID) {
-      const unrestricted = [...agents.values()].every(
-        (rules) => resolveAgentPermissionEffect(rules, action, resources) === 'allow'
-      );
-      if (unrestricted) return allowed;
-      return {
-        decision: 'ask',
-        reason: `Cannot tell which agent asked, and another agent's configured ${scope} permissions restrict this request.`,
-      };
-    }
-    const rules = agents.get(agentID);
-    const effect = rules && resolveAgentPermissionEffect(rules, action, resources);
-    if (effect === 'allow') return allowed;
-    if (effect === 'deny') {
-      return {
-        decision: 'reject',
-        reason: `Denied by the ${agentID} agent's configured ${scope} permissions.`,
-      };
-    }
-    if (effect === 'ask') {
-      return {
-        decision: 'ask',
-        reason: `The ${agentID} agent's configured ${scope} permissions require confirmation.`,
-      };
-    }
-    return {
-      decision: 'ask',
-      reason: `Cannot verify configured ${scope} permissions for the ${agentID} agent.`,
-    };
+  ) {
+    const config = asRecord(
+      await this.withTimeout(
+        // Configuration depends on the path OpenCode stored, which can be another spelling.
+        this.request('GET', '/config', undefined, workspacePath, {
+          sessionLocation: permission.sessionID,
+        }),
+        CONFIG_PERMISSION_TIMEOUT_MS
+      )
+    );
+    if (!config) throw new Error('OpenCode returned no configuration');
+    const rules = Array.isArray(config.permissions) ? config.permissions : [];
+    return resources.map((resource) => resolveAutoPermissionEffect(rules, action, resource));
   }
 
   /** Every agent's rules as OpenCode resolved them, with configured rules included. */

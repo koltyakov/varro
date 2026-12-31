@@ -24,6 +24,7 @@ import { OpenCodeV2Adapter } from './adapter';
 import { findProviderLimitAdapter } from '../../provider-limits/index';
 import { OpenCodeV2SessionState } from './session-state';
 import { OpenCodeTransport } from '../../open-code-transport';
+import { getSessionPermissionRulesForMode } from '../../../shared/permission-rules';
 import { asRecord } from '../../../shared/type-utils';
 import type { UnknownRecord } from '../../../shared/type-utils';
 import { parseServerEvent } from '../../../shared/protocol';
@@ -2179,6 +2180,85 @@ describe('v2 provider refresh', () => {
       undefined,
       expect.objectContaining({ unscoped: true })
     );
+  });
+});
+
+describe('Auto approve session rules', () => {
+  const auto = getSessionPermissionRulesForMode('auto', 'update');
+  const deny = (action: string) => ({ action, resource: '*', effect: 'deny' as const });
+
+  function sessionServer(denied: string[]) {
+    const state = { denied, stored: new Array<unknown>(), writes: 0 };
+    const agentLocations: (string | null)[] = [];
+    const adapter = new OpenCodeV2Adapter(async (method, path, body) => {
+      const url = new URL(path, 'http://localhost');
+      if (url.pathname === '/api/agent') {
+        agentLocations.push(url.searchParams.get('location[directory]'));
+        return { data: [{ id: 'build', permissions: state.denied.map(deny), request: {} }] };
+      }
+      const permissions = asRecord(body)?.permissions;
+      if (method !== 'GET' && Array.isArray(permissions)) {
+        state.stored = permissions;
+        state.writes += 1;
+      }
+      return {
+        data: {
+          id: 'ses_1',
+          location: { directory: '/stored' },
+          time: { created: 1, updated: 1 },
+          permissions: state.stored,
+        },
+      };
+    });
+    return { adapter, agentLocations, state };
+  }
+
+  it('stores configured denials after the Auto rules without reporting them, #97', async () => {
+    const { adapter, agentLocations, state } = sessionServer(['mymcp_*']);
+    const options = { directory: '/repo' };
+    const created = await adapter.request('POST', '/session', { permission: auto }, options);
+
+    expect(state.stored.at(-1)).toEqual(deny('mymcp_*'));
+    expect(created).toMatchObject({ permission: auto.map(({ action }) => ({ action })) });
+    expect(asRecord(created)?.permission).toHaveLength(auto.length);
+    expect(agentLocations).toEqual(['/repo']);
+  });
+
+  it('saves the same rules again only when the configured denials changed', async () => {
+    const { adapter, agentLocations, state } = sessionServer(['mymcp_*']);
+    const save = () => adapter.request('PATCH', '/session/ses_1', { permission: auto });
+    await save();
+    await save();
+    expect(state.writes).toBe(1);
+
+    state.denied = ['mymcp_*', 'websearch'];
+    await save();
+    expect(state.writes).toBe(2);
+    expect(state.stored.slice(-2)).toEqual([deny('mymcp_*'), deny('websearch')]);
+
+    state.denied = [];
+    await save();
+    expect(state.stored).toHaveLength(auto.length);
+    expect(new Set(agentLocations)).toEqual(new Set(['/stored']));
+  });
+
+  it('does not save Auto rules when the configured denials are unknown', async () => {
+    const wire = vi.fn(async (_method: string, path: string) => {
+      if (path.startsWith('/api/agent')) throw new Error('Agents unavailable');
+      return { data: { id: 'ses_1', location: { directory: '/repo' }, time: {} } };
+    });
+    await expect(
+      new OpenCodeV2Adapter(wire).request('PATCH', '/session/ses_1', { permission: auto })
+    ).rejects.toThrow('Could not read the deny rules');
+    expect(wire.mock.calls.map(([method]) => method)).not.toContain('PATCH');
+  });
+
+  it('writes the rules of other modes without reading agents', async () => {
+    const { adapter, agentLocations, state } = sessionServer(['mymcp_*']);
+    const full = getSessionPermissionRulesForMode('full', 'update');
+    await adapter.request('PATCH', '/session/ses_1', { permission: full });
+    expect(state.stored).toHaveLength(full.length);
+    expect(agentLocations).toEqual([]);
   });
 });
 

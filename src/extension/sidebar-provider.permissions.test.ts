@@ -1864,6 +1864,27 @@ describe('SidebarProvider permission replay', () => {
       }
     });
 
+    it('saves the Auto rules again before a send, so V2 applies current denials, #97', async () => {
+      const auto = getSessionPermissionRulesForMode('auto', 'update');
+      const session = await createSessionRules([...auto, approval]);
+
+      await session.send();
+
+      expect(session.patches).toEqual(apiVersion === 2 ? [[...auto, approval]] : []);
+      expect(session.rules()).toEqual([...auto, approval]);
+      expect(session.sent()).toHaveLength(1);
+    });
+
+    it.each(['full', 'default'] as const)('leaves %s rules alone before a send', async (mode) => {
+      const rules = getSessionPermissionRulesForMode(mode, 'update');
+      const session = await createSessionRules(rules);
+
+      await session.send();
+
+      expect(session.patches).toEqual([]);
+      expect(session.sent()).toHaveLength(1);
+    });
+
     it('clears session approvals when the mode changes', async () => {
       const session = await createSessionRules([]);
       await session.selectMode('auto');
