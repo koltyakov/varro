@@ -1,20 +1,37 @@
 # Architecture Guide
 
-This document maps the current Varro codebase to the runtime behavior of the extension.
+This document maps the current Varro codebase to the runtime behavior of the extension. For setup,
+tests and debugging, see the [development guide](development.md).
+
+Varro has three layers: the VS Code extension host in `src/extension/`, shared protocol and context
+helpers in `src/shared/`, and the Solid webview in `src/webview/`. Some areas have rules that the code
+alone does not show. Read their guides before changing them:
+
+| Area | Guide |
+| --- | --- |
+| Sending, queueing, steering, retries, Stop | [Prompt delivery](prompt-delivery.md) |
+| Which window and view may act on a session | [Session ownership](session-ownership.md) |
+| Permissions, questions, automatic approval | [Permission lifecycle](permission-lifecycle.md) |
+| Transcript rendering and scrolling | [Message list virtualization](message-list-virtualization.md) |
+| Starting, sharing and stopping the server | [Server ownership](server-ownership.md), [Windows startup](windows-startup.md) |
+| Reconnects and restarts | [Restart continuity](restart-recovery.md) |
+| Differences between OpenCode v1 and v2 | [OpenCode v1 and v2 support](opencode-v2-support.md) |
+| Running the webview in another host | [Host extensions](host-extensions.md) |
 
 ## High-Level Flow
 
 1. VS Code activates the extension from `src/extension/extension.ts`.
 2. Activation constructs `OpenCodeServer`, `ContextProvider`, and the `SidebarProvider` composition root, then registers commands. It does not start OpenCode yet.
-3. `WebviewSession` resolves the view, shows a static loading document, restores host recovery state, and asks `SidebarProviderBridge` to render the final HTML with inline initial state and separate CSS/JS asset URIs.
+3. When a visible chat view resolves, the host starts connecting to OpenCode in parallel with view setup. `WebviewSession` shows a static loading document, restores host recovery state, and asks `SidebarProviderBridge` to render the final HTML with inline initial state and separate CSS/JS asset URIs.
 4. `src/webview/index.tsx` mounts `AppRoot`; the runtime installs bridge listeners and sends `ready` to the extension host.
-5. The host replays current context, config, status, recovery, and Ralph state, then lazily attaches to a running OpenCode server or spawns `opencode serve`.
+5. The host replays current context, config, status, recovery, and Ralph state. It ensures startup is underway.
 6. Once the server is running, the webview loads sessions, agents, providers, MCP status, questions, and session statuses through the request bridge.
 7. `RestProxy` handles allowed OpenCode and local `/varro/*` requests, while `ServerEventBridge` forwards workspace-scoped SSE events.
 8. The webview stores transport data and derives higher-level running, attention-needed, failed, completed, and plan-ready UI states.
 9. Interrupted sessions can resume after reload, while Ralph loops continue independently in the extension host.
 
-Server startup is deferred: activation only constructs `OpenCodeServer`; `SidebarProviderRuntime.ensureServerStarted()` issues the actual start when the UI first needs it.
+`SidebarProviderRuntime.ensureServerStarted()` attaches to a running server or starts `opencode serve`.
+Requests and commands that need the server can also trigger startup, even without a visible view.
 
 ## Dependency rules
 
@@ -37,7 +54,7 @@ separately. Lazy imports still have to respect the runtime boundaries.
 - Instantiates `OpenCodeServer`, `ContextProvider`, and `SidebarProvider`
 - Registers the webview view provider and VS Code commands
 - Sets the `varro:activated` context key
-- Does not start the OpenCode server directly; startup is deferred until the webview first needs it
+- Does not start the OpenCode server; see [the startup flow](#high-level-flow)
 - Moves released user-level values of renamed settings to their current keys through `migrateRenamedSettings()` in `renamed-settings.ts` before any setting is read; remote windows skip the move, and workspace values are read through fallbacks
 - Registers a webview panel serializer for the `varro.editor` view type so editor-tab chats are restored after reload
 
@@ -51,7 +68,7 @@ Registers the VS Code command surface that surrounds the chat UI.
 - `varro.chat.newSession`, `varro.chat.newEditor`, `varro.chat.newWindow`, and `varro.chat.newTerminalEditor`
 - `varro.chat.searchSessions`
 - `varro.chat.toggleDictation` posts `command/toggle-dictation` to the focused chat, or reveals the last focused one first
-- `varro.chat.abort`
+- `varro.chat.abort`, and `varro.session.stop` for hosts that stop a chat without an open view. The latter is not contributed to VS Code; see [Host extensions](host-extensions.md#stop-a-chat-without-a-view)
 - `varro.chat.previousSession`
 - `varro.chat.nextSession`
 - `varro.chat.navigateBack` and `varro.chat.navigateForward` step through the sidebar's browser-style history of opened sessions
@@ -71,14 +88,15 @@ Registers the VS Code command surface that surrounds the chat UI.
 - `varro.chat.addTerminalSelectionToContext`
 - `varro.chat.addProblemsToContext`, also offered as a quick fix when problems context is enabled
 - `varro.chat.copyLinkText`, `varro.chat.copyLink`, and `varro.chat.copyPath` for webview context menus
-- `varro.chat.explainSelection`, `varro.chat.reviewSelection`, and `varro.chat.improveSelection`, which are registered but not contributed to menus
+- `varro.chat.explainSelection`, `varro.chat.reviewSelection`, and `varro.chat.improveSelection`, which are registered for programmatic use but not contributed to the Command Palette or menus
 
 Chat and context commands route through `SidebarProvider` and `ContextProvider`; server, output, Source Control, About, and `AGENTS.md` actions use their corresponding extension-host services. `extension.ts` also registers `varro.test.openPath`, only for the `file-link-open` sandbox scenario.
 
 #### `src/extension/server.ts`
 
 - Orchestrates OpenCode startup, compatibility policy, restart safety, and workspace selection
-- Checks health before auto-starting
+- Checks for a running server through v2 `/api/info` or `/api/status`, or v1 `/global/health`, before it starts one
+- Starts `opencode serve --service --port <port>` for v2, or `opencode serve --port <port>` for v1, only when auto-start is enabled
 - Connects to the OpenCode event stream at v2 `/api/event` or v1 `/global/event` and routes detailed events to directory owners while projecting safe session catalog events across open workspace roots
 - Emits `status` and `event` to the rest of the extension
 
@@ -97,11 +115,10 @@ For v2 servers, the transport delegates to `OpenCodeV2Adapter` in `opencode/v2/a
 
 Important behavior:
 
-- Workspace-sensitive requests carry an authoritative directory through both the request bridge and OpenCode transport. `RestProxy` resolves the persisted session-history preference, aggregates lists and statuses using exact-directory, project, or cross-project catalogs, and filters cross-project catalogs to the selected directory for Nested scope. This includes sessions from nested Git projects without exposing sibling directories. It filters hidden and recycled sessions before global sorting and pagination, then authorizes direct session operations from the validated catalog. Permissions, questions, messages, tools, and diffs remain directory-owned.
-- On macOS and Linux, `OpenCodeTransport` sends managed servers the physical (symlink-resolved) workspace directory, matching a terminal-launched OpenCode TUI, and restores the editor's symlinked spelling in single-line path values from responses and events. The rest of Varro keeps comparing VS Code paths. OpenCode matches directories by exact text, and older Varro versions and `/cd` saved some sessions under the symlinked spelling. `savedDirectories` finds those spellings in the local database, and the transport also asks for each one when it lists a folder's sessions. Pending requests use the server's loaded locations instead; see `docs/permission-lifecycle.md`. Windows and attach-only servers receive exact editor paths.
-- After a retryable provider failure, `continuation-pool.ts` allows three automatic retries per prompt. The count starts over 30 minutes after the last attempt, so that a long run survives several outages. All Varro apps of the user share one file with the retries, the scheduled Continues and the Stops, so they spend one budget and only one of them sends each prompt. The failure is identified by the server's last message. Without the file or an answer from the host, nothing is retried.
-- Everything that Varro sends by itself (retries, scheduled Continues, queued prompts) reads that file right before it is sent and again afterwards. A Stop from another app in between cancels or interrupts it. If the file cannot be read, retries and scheduled Continues are not sent. The IDs of these prompts end in `VrAuto`, so that no app takes their arrival for a person who continues the chat.
-- Stop first shares itself through that file, for at most 250 ms, and then interrupts the agent. After that it cancels the background work of the chat and its subagents, except services, and repeats the interrupt. It fails with the names of the commands that are still running. For 30 seconds afterwards it interrupts an agent that a late subagent or command result wakes up, unless a person continued the chat, here or in another app. A Stop by a person (`hold`) also stops Ralph and parks the queued prompts of the chat in every Varro app. Varro's own interrupts, for example for a model switch, only end the current turn.
+- Workspace-sensitive requests carry an authoritative directory through both the request bridge and OpenCode transport. `RestProxy` resolves the persisted session-history preference, aggregates lists and statuses using exact-directory, project, or cross-project catalogs, and filters cross-project catalogs to the selected directory for Nested scope. This includes sessions from nested Git projects without exposing sibling directories. It filters hidden and recycled sessions before global sorting and pagination, then authorizes direct session operations from the validated catalog. Permissions, questions, messages, tools, and diffs remain directory-owned. See [Session ownership](session-ownership.md).
+- V2 requests are authenticated and use location-scoped APIs. On v1, workspace-sensitive requests carry both a `directory` query parameter and an `x-opencode-directory` header. Global v1 paths omit the query parameter; health and `/global/event` are unscoped, while other global REST calls can still carry the header. Session status and most session-child routes are deliberately unscoped, and Windows leaves additional session reads unscoped to avoid path casing and separator problems. Varro filters aggregate session lists, statuses, permissions, and questions to the active workspace itself. Direct session-child routes are addressed by ID, normally one from filtered session state.
+- On macOS and Linux, `OpenCodeTransport` sends managed servers the physical (symlink-resolved) workspace directory, matching a terminal-launched OpenCode TUI, and restores the editor's symlinked spelling in single-line path values from responses and events. The rest of Varro keeps comparing VS Code paths. OpenCode matches directories by exact text, and older Varro versions and `/cd` saved some sessions under the symlinked spelling. `savedDirectories` finds those spellings in the local database, and the transport also asks for each one when it lists a folder's sessions. Pending requests use the server's loaded locations instead; see [Permission lifecycle](permission-lifecycle.md). Windows and attach-only servers receive exact editor paths.
+- Automatic retries, scheduled Continues and Stops are shared by all Varro apps of the user through one file (`continuation-pool.ts`). See [Prompt delivery](prompt-delivery.md#automatic-continuation) for the retry budget, what a Stop ends, and the checks around each send.
 - If the SSE stream drops while the server is running, Varro retries with exponential backoff.
 - If the event stream drops but REST still works, Varro marks the event stream as degraded so the UI can show a reconnecting banner.
 - If the child process exits after startup, Varro attempts a limited restart sequence.
@@ -110,8 +127,8 @@ Important behavior:
 
 #### `src/extension/context-provider.ts`
 
-- Watches editor focus, selection changes, diagnostics, and workspace folder changes
-- Maintains the current `EditorContext`
+- Watches editor focus, selection changes, diagnostics, and workspace folder changes, and debounces editor and diagnostics updates
+- Maintains the current `EditorContext`: workspace folder, active file and language, text selection, and up to 20 diagnostics of the active editor
 - Captures terminal selection by temporarily invoking the VS Code terminal copy command
 - Reads and opens files requested by the webview
 
@@ -147,38 +164,14 @@ Supporting host components define the main boundaries:
 - Permission review: `auto-approve-judge.ts` evaluates eligible automatic decisions behind `/varro/permission/judge`, using the chat-model judge, direct TypeSafe Jev (`jev-decisions.ts`), or an OpenCode-hosted v2 decision model (`native-decisions.ts`). `decision-providers.ts` owns the TypeSafe credential and the `varro.permissions.decisionModel` selection, `permission-review-policy.ts` holds the prior-decision wording every reviewer shares, `native-permission-rules.ts` evaluates native permission rules and appends non-redundant allow rules, and `server-memory-permission-store.ts` persists server-memory permission rules per server. See [Permission Lifecycle And Safety](permission-lifecycle.md).
 - Helper generation: `one-shot-generation.ts` provides v2 stateless generation for title fallback, commit messages, dictation polishing (`dictation-polish-service.ts`), titles of running shell commands (`shell-title-service.ts`, requested by `active-command-title.ts` in the webview), follow-up suggestions (`followup-service.ts`), change walkthroughs (`walkthrough-service.ts`), and background-process classification. Title fallback, commit messages, and dictation polishing fall back to helper sessions when it is unavailable; walkthroughs and shell titles require it. `prompt-completion-service.ts` serves inline prompt suggestions without an agent run or utility session. See [Stateless helper generation](helper-generation.md).
 
-It also exposes the Varro extension-host API namespace, `/varro/*`. `VARRO_API_ENDPOINTS` and `VarroSessionEndpointAction` in `src/shared/protocol.ts` are the canonical inventory; representative routes include:
-
-- `GET /varro/provider-limit`
-- `POST /varro/plan/open`
-- `GET /varro/opencode-config`
-- `POST /varro/opencode-config/model-routing`
-- `GET /varro/workspace-file`
-- `GET /varro/workspace-file/pick`
-- `GET /varro/workspace-path/resolve`
-- `POST /varro/permission/judge`
-- `GET /varro/permission/judge/model`
-- `GET /varro/session/:sessionID/diff-summary`
-- `GET /varro/session/:sessionID/step-files`
-- `POST /varro/session/:sessionID/pin`
-- `POST /varro/session/:sessionID/rename-if-untitled`
-- `POST /varro/session/:sessionID/activate`
-- `DELETE /varro/session/:sessionID/delete`
-- `GET /varro/session-trash`
-- `POST /varro/session-trash/:rootID/restore`
-- `DELETE /varro/session-trash/:rootID/delete`
-- `DELETE /varro/session-trash`
-
-Other endpoint groups cover local and remote images, prompt completion, model pricing, startup diagnostics, OpenCode config permissions, global permissions, and provider disabling, MCP defaults and config, skill deletion, permission allow scopes and server-memory rules, decision providers, citation paths and symbols, copied-selection matching, workspace problems, session-history scope, and hiding transferred sessions. Session actions also include location, reference, follow-up usage, permission mode, pin reordering, and todos.
-
-Those paths share the same `api/request` bridge as OpenCode REST calls, but the extension host resolves them locally instead of forwarding them to OpenCode.
+It also serves the local [`/varro/*` API namespace](#varro-api-namespace).
 
 Commit-message generation is invoked by a VS Code command. Usage reports, opening a session in the OpenCode TUI, and read-only tool-output documents use dedicated webview messages rather than `/varro/*` routes.
 
 Drag and drop has two paths here.
 
 - Path-based drops are normalized and attached directly.
-- Content-only drops are written into a temporary `varro-drops` directory before being attached.
+- Drops without a local path, as from Finder or a browser, arrive as file bytes. The host writes them into a temporary `varro-drops` directory before attaching them.
 
 Besides the sidebar view, `SidebarProvider` hosts chats in editor tabs (`varro.chat.newEditor`) and in compact auxiliary windows (`varro.chat.newWindow`, which moves a new editor chat into its own window). Each editor panel gets its own `WebviewSession` endpoint.
 
@@ -213,7 +206,8 @@ Next to the `/varro/*` namespace, the architectural choice is explicit: Varro tr
 
 Handles attachment semantics.
 
-- Normalizes and merges line ranges
+- Represents explicit context files as `DroppedFile` entries with optional line ranges; directories never carry ranges
+- Normalizes, merges and compacts overlapping line ranges
 - Avoids duplicate context entries for the same path
 - Formats selection references such as `[Selection from path lines 12-20]`
 - Lets the composer subtract already-attached ranges from the live editor selection
@@ -267,7 +261,7 @@ It stores:
 - the unsent composer text draft
 - prompts on their way to OpenCode, until it confirms them (VS Code webviews only)
 
-Browser preferences, composer text, and explicit file or folder draft attachments are persisted through `BrowserPersistence`, which reads VS Code webview state first and mirrors values to `localStorage`. Model visibility, additions, pins, display names, and remembered variants are UI preferences that do not modify OpenCode model IDs; the extension host persists and broadcasts their shared snapshot so sidebar and editor webviews stay consistent. The authoritative queued-message snapshot, including image, PDF, terminal, diagnostic, and file attachment data, is also stored in extension-host workspace state.
+Browser preferences, composer text, and explicit file or folder draft attachments are persisted through `BrowserPersistence`, which reads VS Code webview state first and mirrors values to `localStorage`. Model visibility, additions, pins, display names, and remembered variants are UI preferences that do not modify OpenCode model IDs; the extension host persists and broadcasts their shared snapshot so sidebar and editor webviews stay consistent. The extension host stores the authoritative queued-message snapshot in workspace state, including image, PDF, terminal, diagnostic, and file attachment data, so that it survives webview and window reloads.
 
 Ralph loop state is owned by the extension host (`src/extension/ralph-host.ts`, persisted in the workspace Memento). `src/webview/lib/stores/ralph-store.ts` is a render mirror fed by `ralph/state` broadcasts, with optimistic local updates for immediate dashboard feedback.
 
@@ -335,12 +329,15 @@ Ralph is a plan-driven orchestration layer that runs on the extension host, so i
 
 The lists below show representative traffic rather than every protocol variant. The `ExtensionMessage` and `WebviewMessage` unions in `src/shared/protocol.ts` are the canonical inventory.
 
+In the webview, `src/webview/lib/bridge.ts` wraps `postMessage` and matches API responses to their requests. `src/webview/lib/client.ts` has typed helpers for OpenCode and `/varro/*` endpoints.
+
 ### Webview to extension
 
 The webview sends:
 
 - `api/request` for OpenCode REST calls
-- `workspace/select`, `commands/state`, and `queued-messages/update` for workspace, command, and queue synchronization
+- `workspace/select`, `commands/state`, and `queued-messages/*` for workspace, command, and queue synchronization; `queued-messages/claim` asks for a [dispatch lease](prompt-delivery.md#queued-prompts)
+- `session/send-pending` when a send starts, so that a Stop can overtake it
 - `files/search`, `files/pick`, `files/drop`, `files/drop-content`, `files/remove`, and `files/clear` for context management
 - `vscode/open`, `vscode/open-text`, `vscode/open-external`, and `vscode/open-settings` for editor integration
 - `session/export` and `session/open-in-opencode` to export or hand a session to the OpenCode TUI
@@ -380,19 +377,56 @@ Typical part sequence:
 7. explicitly attached diagnostics and inline problem references, when problems context is enabled
 8. explicit context files and folders, pasted images, and native PDFs in attachment order; images require vision support, while unsupported or unknown PDF input blocks sending without a path-reference fallback. V2 also checks the native model catalog before PDF admission. See [PDF compatibility](pdf-compatibility.md).
 
-This is where Varro turns live VS Code context into OpenCode-compatible prompt parts.
+This is where Varro turns live VS Code context into OpenCode-compatible prompt parts. [Prompt delivery](prompt-delivery.md) covers what happens to the prompt after that.
 
 ### Varro API namespace
 
-`/varro/*` is a documented extension-host namespace on top of the shared webview `api/request` transport. The routes below are representative; `VARRO_API_ENDPOINTS` in `src/shared/protocol.ts` lists them all.
+`/varro/*` is an extension-host namespace on top of the shared webview `api/request` transport. The host resolves these paths locally instead of forwarding them to OpenCode. `VARRO_API_ENDPOINTS` and `VarroSessionEndpointAction` in `src/shared/protocol.ts` are the canonical inventory. Representative routes:
 
-- `/varro/provider-limit` returns best-effort provider quota metadata for the current provider and model.
-- `/varro/plan/open` normalizes a plan response, saves it into the local OpenCode plans directory, and opens the file in VS Code.
-- `/varro/opencode-config` and `/varro/opencode-config/model-routing` read and update Varro-managed OpenCode model routing.
-- `/varro/workspace-file`, `/varro/workspace-file/pick`, and `/varro/workspace-path/resolve` provide workspace-scoped file selection and path resolution.
-- `/varro/permission/judge` evaluates eligible automatic permission decisions in the extension host, while `/varro/permission/judge/model` reports the model Varro resolves for that judge.
-- `/varro/session/:sessionID/*` handles diff summaries, pinning, conditional renaming, activation, and deletion, among the other session actions in `VarroSessionEndpointAction`.
-- `/varro/session-trash` and its child paths expose the recycle-bin workflow managed by the extension host.
+| Route | Purpose |
+| --- | --- |
+| `GET /varro/provider-limit` | Best-effort provider quota metadata for the current provider and model |
+| `POST /varro/plan/open` | Normalizes a plan response, saves it in the local OpenCode plans directory and opens it in VS Code |
+| `GET /varro/opencode-config`, `POST /varro/opencode-config/model-routing` | Read and update Varro-managed OpenCode model routing |
+| `GET /varro/workspace-file`, `GET /varro/workspace-file/pick`, `GET /varro/workspace-path/resolve` | Workspace-scoped file selection and path resolution |
+| `POST /varro/permission/judge`, `GET /varro/permission/judge/model` | Evaluate eligible automatic permission decisions, and report the model resolved for that judge |
+| `GET /varro/session/:sessionID/diff-summary`, `GET .../step-files` | Changed files of a session and its steps |
+| `POST /varro/session/:sessionID/pin`, `.../rename-if-untitled`, `.../activate` | Pin, conditionally rename or activate a session |
+| `DELETE /varro/session/:sessionID/delete` | Delete a session permanently |
+| `GET /varro/session-trash`, `DELETE /varro/session-trash` | List or empty the recycle bin |
+| `POST /varro/session-trash/:rootID/restore`, `DELETE /varro/session-trash/:rootID/delete` | Restore or permanently delete one recycled session |
+
+Other endpoint groups cover local and remote images, prompt completion, model pricing, startup diagnostics, OpenCode config permissions, global permissions, and provider disabling, MCP defaults and config, skill deletion, permission allow scopes and server-memory rules, decision providers, citation paths and symbols, copied-selection matching, workspace problems, session-history scope, and hiding transferred sessions. Session actions also include location, reference, retry reservations, follow-up usage, permission mode, pin reordering, and todos.
+
+### Provider limits
+
+The service behind `/varro/provider-limit` first checks [V2 Console and Go limits](opencode-v2-support.md#catalog-generation-and-account-limits)
+on the server for those providers. Attach-only V1 has no quota checks. Attach-only V2 also supports
+OpenAI with active Codex OAuth. Never fall back to another account when the server returns an error.
+
+Where provider adapters are allowed, `src/extension/provider-limits/` tries these sources in order:
+
+1. Enabled provider-limit adapters, including direct provider or local metadata probes for supported providers
+2. Provider or model metadata already returned by OpenCode
+3. `/experimental/console` metadata from OpenCode
+
+The host caches results briefly before the composer toolbar shows them.
+
+Adapters may read OpenCode and provider-specific local credentials, inspect local provider metadata, and make authenticated quota requests. The Anthropic adapter can refresh and atomically update `~/.claude/.credentials.json` when credentials from that file are rejected. Commit-message generation, dictation cleanup, command descriptions, chat title fallback and the auto-approve judge can also make a one-off OpenAI quota lookup for GPT Luna Fast eligibility when neither their VS Code model setting nor a valid `small_model` is configured and an OpenAI GPT Luna Fast model is available. [Provider-Limit Polling And Credentials](usage.md#provider-limit-polling-and-credentials) is the user-facing disclosure; update it when this behavior changes.
+
+### Provider connections
+
+The webview submits provider credentials through the existing `api/request` bridge to OpenCode's `/provider`, `/provider/auth`, provider OAuth, and `/auth/:providerID` endpoints. The extension host never receives API keys or authorization codes as dedicated protocol messages. `ProviderConnectionDialog` supports the API-key and OAuth methods that OpenCode advertises, and `ProviderDisconnectionDialog` removes saved credentials. Terminal login and logout remain as fallbacks.
+
+After an embedded authentication change, the webview sends `providers/auth-changed`. `ProviderFileRefreshController` coalesces it with the auth-file event and restarts a managed server after sustained idle, because providers such as Amazon Bedrock copy saved credentials into process environment state. Configuration-only changes use deferred instance invalidation instead.
+
+Authentication failures are projected into provider reconnect state. The failed assistant response and the Models view can open a reauthentication dialog locked to that provider.
+
+### MCP and plan flows
+
+- The webview loads MCP status on startup, and the MCP picker stores the wanted servers per session. `useOpenCode.ts` connects newly selected servers, disconnects removed ones and refreshes the status.
+- **Open plan** normalizes the Markdown and writes it to the OpenCode plans directory before opening it in VS Code.
+- **Implement the plan** switches to the build flow and continues from the plan instead of asking the plan agent to revise it.
 
 ## Session And Attention Model
 
@@ -434,12 +468,10 @@ The webview adds more derived states on top of that data.
 - The webview JavaScript and CSS are bundled as separate local webview resources; only initial state and the small host bridge bootstrap are inline under a CSP nonce.
 - File search uses `vscode.workspace.findFiles()` with a short-lived cache and ranking heuristic. In Git workspaces it filters the results to paths reported by `git ls-files --cached --others --exclude-standard`, so ignored files stay out of search.
 - Session lists aggregate exact open workspace roots. Unrelated OpenCode history is rejected, and an optional webview filter narrows the catalog without changing execution scope.
-- Queued follow-up prompts are persisted in extension-host workspace state and auto-dispatched once their owning session is connected and idle, including background sessions. The browser-side mirror excludes image-bearing entries from synchronous local storage.
-- Message loads are windowed: opening a session fetches the newest 200 messages, reaching the top automatically prepends the next 200-message page while preserving the visible anchor, and the boundary banner becomes a `Retry` action only after a page request fails.
-- Finder or browser drops that do not expose file paths fall back to temporary file writes in `varro-drops`.
+- While a turn runs, a message is queued or steers the turn, depending on `varro.chat.busySendMode`. Queued prompts are dispatched once their session is connected and idle, including background sessions. See [Prompt delivery](prompt-delivery.md#queue-or-steer).
+- Message loads are windowed: opening a session fetches the newest 200 messages, reaching the top automatically prepends the next 200-message page while preserving the visible anchor, and the boundary banner becomes a `Retry` action only after a page request fails. During a turn, a new model step and a status poll on a healthy event stream load only the newest 10 messages. If the first of them isn't loaded yet, the whole window follows, so a gap can't stay open.
 - The event stream can be degraded while REST remains healthy, so the UI treats live updates and request availability separately.
 - Provider limits are best-effort metadata; they are not guaranteed for every provider or model.
-- Provider connection management calls OpenCode's `/provider`, `/provider/auth`, provider OAuth, and `/auth/:providerID` endpoints through the existing request bridge. The extension host never receives API keys or authorization codes as dedicated protocol messages.
-- Authentication failures are projected into provider reconnect state. The failed assistant response and Models view can open a provider-locked reauthentication dialog; after success, `providers/auth-changed` lets `ProviderFileRefreshController` coalesce the auth-file event and restart a managed server after sustained idle, because some providers copy saved credentials into process environment state.
 - Ralph runs persist in the extension host's workspace Memento and reattach on activation, independent of webview lifetime; runs persisted by older builds in webview localStorage are migrated to the host through `ralph/sync`.
+- On larger layouts, the session list can stay pinned beside the main chat pane.
 - Server startup is lazy and workspace-scoped, which keeps activation lightweight and helps multi-project use against a shared OpenCode instance.

@@ -35,10 +35,7 @@ await import('./webview/index');
   and configuration are copied at registration. State inside supplied services remains host-owned.
 - With no adapter, Varro uses its existing VS Code transport, browser storage, per-view state,
   product metadata, and editor, window, and terminal actions. A missing capability retains this default.
-- `capabilities` hides actions the host cannot perform: `editors` for editor tabs, folders, and
-  windows; `detachedEditors` for separate chat windows only; `terminals` for terminal actions. A host
-  that reuses the packaged webview without an adapter can set the same object as `hostCapabilities`
-  in `__initialWebviewState` before the app loads. A registered adapter takes precedence.
+- `capabilities` tells the webview what the host's editor can do; see [host capabilities](#host-capabilities).
 - `send` and `subscribe` replace the transport while retaining the core's message validation and
   ordering. The subscription returns a disposer. Core cleanup calls it before dropping handlers.
 - `projectStorage` implements `Storage` without replacing `window.localStorage`. `viewState` is the
@@ -52,6 +49,55 @@ await import('./webview/index');
 Menu slots are `chat.new` and `session.actions`. Core renders text-only buttons, captures the current
 session target on invocation, prevents duplicate clicks, and reports callback failures through the
 normal error UI. Extensions do not receive component instances or mutate internal stores.
+
+## Host capabilities
+
+`HostCapabilities` in `src/shared/protocol.ts` has two kinds of fields. All are optional.
+
+| Field | When missing | Effect |
+| --- | --- | --- |
+| `editors` | On | `false` hides actions that need editor tabs, folders or windows. It also turns off `detachedEditors`. |
+| `detachedEditors` | On | `false` hides separate chat windows only. |
+| `terminals` | On | `false` hides terminal actions. |
+| `holdsTextOnReturn` | Off | `true` keeps the text on screen when much more arrived while the page was hidden or disconnected, instead of moving a followed chat to its new end. |
+
+An adapter passes them as `capabilities`. A host reusing the packaged webview without an
+adapter can set the same object as `hostCapabilities` in
+`__initialWebviewState` instead. If both name a field, the adapter's value wins.
+
+VS Code sets none of them. `holdsTextOnReturn` suits hosts whose page is often suspended, such as a
+browser on a phone. [Hidden views and missed output](message-list-virtualization.md#hidden-views-and-missed-output)
+has its exact scroll behavior.
+
+For a new field, choose the default so that an existing host behaves as before: a missing field that
+hides something means supported, and a missing field that changes behavior means off. Read it through a
+function in `src/webview/host/extensions.ts`, not from the initial state.
+
+## Stop a chat without a view
+
+A host that runs beside the Varro extension can stop a chat that no Varro view has open:
+
+```ts
+await vscode.commands.executeCommand<void>('varro.session.stop', { sessionId, directory });
+```
+
+- Like the Stop button, it pauses queued prompts and stops retries, scheduled Continue and Ralph.
+  See [what a Stop does](prompt-delivery.md#stop) for propagation to other hosts.
+- It stops the given session and its running subagents. It does not look for a parent, so pass the
+  root session to stop the whole chat.
+- `directory` is optional: the session's folder on the extension host. Without it, Varro uses the
+  folder it knows for the session, or else the current workspace.
+- It resolves without a value once OpenCode has confirmed the Stop. It rejects if the ID is invalid,
+  the session fails the directory check, or the interrupt or cancellation fails. When V2 detects
+  surviving jobs it names them. Subagents are stopped independently, so some can be
+  stopped even if the command rejects.
+- It does not open or focus a view. Varro does not contribute the command to VS Code, so it is absent
+  from the Command Palette, and calling it does not activate the extension.
+
+To open a chat instead, use [`varro.chat.openSession`](usage.md#open-a-chat-from-another-vs-code-extension).
+
+A host that sends prompts by itself, without this extension, shares retries, scheduled Continues and
+Stops through a [versioned file](prompt-delivery.md#automatic-continuation).
 
 ## Context providers
 

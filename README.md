@@ -166,6 +166,7 @@ Global configuration reloads when OpenCode is idle. Project changes may need `Va
 - [Permissions guide](https://github.com/koltyakov/varro/blob/main/docs/permissions.md)
 - [Configure primary agents](https://github.com/koltyakov/varro/blob/main/docs/usage.md#configure-primary-agents)
 - [VS Code fork compatibility](https://github.com/koltyakov/varro/blob/main/docs/vscode-forks.md)
+- [Engineering guides by task](https://github.com/koltyakov/varro/blob/main/docs/README.md)
 - [Development guide](https://github.com/koltyakov/varro/blob/main/docs/development.md)
 - [Architecture overview](https://github.com/koltyakov/varro/blob/main/docs/architecture.md)
 - [Issues and feature requests](https://github.com/koltyakov/varro/issues)

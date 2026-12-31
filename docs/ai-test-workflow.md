@@ -2,14 +2,18 @@
 
 ## Choose the suite
 
-Match requests case-insensitively. Honor narrower scope and record omissions. The controller owns
-setup, recovery, evidence and cleanup. Ask only for decisions such as missing credentials, denied
+Match requests case-insensitively. Use the scope the user requests, then any standing scope
+they have specified for this checkout. Otherwise use the table below. Announce the scope and
+record omissions. A focused run still requires each selected case's prerequisites, companion
+checks, isolation, supervision, evidence and cleanup. Never report it as full coverage.
+
+The controller owns setup and bounded recovery. Ask only for decisions such as missing credentials, denied
 automation or a conflicting user fixture. Recover hidden controls, short tool windows and missing
 captures within budget. Continue independent cases.
 
 | Request | Required coverage |
 | --- | --- |
-| Run AI tests / Run fuzzy tests | [Fuzzy preflight](ai-fuzzy-verification.md#automated-preflight), AI-01 through AI-08, [DIF-01 through DIF-07](#required-diff-scrolling-coverage), [ACT-01 through ACT-17](ai-action-matrix.md), plus [AI-09 through AI-19 when triggered](ai-fuzzy-verification.md#extended-scenarios) |
+| Run AI tests / Run fuzzy tests | [Fuzzy preflight](ai-fuzzy-verification.md#automated-preflight), [AI-01 through AI-08](ai-scenarios.md#standard-scenarios), [DIF-01 through DIF-07](ai-scenarios.md#required-diff-scrolling-coverage), [ACT-01 through ACT-17](ai-action-matrix.md), plus [AI-09 through AI-19 when triggered](ai-scenarios.md#extended-scenarios) |
 | Run streaming tests | [Streaming preflight and STR-01 through STR-04](ai-streaming-verification.md), including DIF. Use native input during read-only replay. No live models or recorded tool execution. |
 | AI parity or live regression | [Action matrix](ai-action-matrix.md) on each target backend, including DIF for ACT-07, plus requested scenarios |
 | Startup only | [Focused startup verification](ai-fuzzy-verification.md#focused-startup-verification) |
@@ -64,7 +68,7 @@ so controllers can click, type, reload and take screenshots over CDP as usual.
 | Request | Environment |
 | --- | --- |
 | Default | None. The window opens behind other apps and needs no virtual display. |
-| "Use the secondary screen" | `VARRO_TEST_DISPLAY=secondary`, or part of a display name such as `DeskPad`. The window is visible there and still takes no focus. The launch fails if the display is not connected. |
+| "Use the secondary screen" | `VARRO_TEST_DISPLAY=secondary`, or part of a display name. The window is visible there and still takes no focus. The launch fails if the display is not connected. |
 | Physical keyboard input or macOS activation is under test | `VARRO_TEST_FOREGROUND=1`. Tell the user before launching, because this takes focus. |
 
 Background windows have no Dock icon and cannot become the active app, even when clicked. Displays can
@@ -207,8 +211,8 @@ If a Vite process from this checkout already holds port 4174, verify the reporte
 stopping it. The launcher leaves existing servers alone.
 
 - State the plan before starting: machines, steps, time budget, and what is left out.
-- Run the complete preflight once per source revision. After a fix, run its focused tests. Run the
-  complete suites once more at the end, not after every fix.
+- Run the preflight for the [selected scope](#choose-the-suite) once per source revision.
+  After a fix, run its focused tests. Rerun all suites in scope once more at the end.
 - Report results as they arrive. A slow machine never holds back another machine's findings.
 - When the budget ends, clean up and report the untested cases as `BLOCKED`. Offer a follow-up run
   instead of extending the current one without asking.
@@ -278,73 +282,9 @@ interactive results `checkpointed replay` and verify the effect through resumed 
 
 ## Required diff scrolling coverage
 
-Default AI/fuzzy and streaming runs must include the cases below in the isolated real VS Code host.
-They are also required for targeted changes to file previews, deferred content, row measurement,
-virtualization, or scroll ownership. Use retained playback for rendering cases; live tool execution
-remains a separate requirement of AI-07 and ACT-07. The basic `runAi01` sequence alone does not cover
-this matrix.
-
-Prepare virtualized, varied-height history containing multiple multi-file diffs and repeated edits to
-the same file. Include deferred details and enough history to completely unmount diff rows. Verify
-those preconditions. For rendering, try this run's AI-07/08 capture, then a suitable retained
-capture, then [guarded history selection](ai-streaming-verification.md#select-history) within
-scope. For ACT-07 match captures to each target backend and report provenance separately.
-Keep streaming's own selection requirements. Block uncovered variations if inputs run out.
-
-| Case | Required actions | Pass evidence |
-| --- | --- | --- |
-| DIF-01 | At physical bottom, toggle file diffs off/on repeatedly, both settled and during playback. Include details arriving after the initial summary has settled. | Every toggle/hydration frame reaches the new physical bottom without easing or removed-content reserve; bottom gap is at most 1 CSS px. Separate unrelated later stream growth from the toggle boundary. |
-| DIF-02 | Repeat off/on while detached with a recorded painted marker. While details are pending, wheel away from bottom. | The same marker stays anchored during the setting change; subsequent hydration does not undo the gesture or restart bottom follow. |
-| DIF-03 | With diffs off, then on, wheel up/down using small and large deltas across core, overscan, and full-unmount boundaries. Pause after each sequence. | Visible content follows native input without an additional settling jump, blank viewport, or alternating summary/diff heights. Record native deltas and shared-marker movement. |
-| DIF-04 | With diffs off, then on, drag the native scrollbar slowly and quickly in both directions, to the top and back down. Hold the thumb for at least 350 ms before moving, then for 1 second at its destination; observe another second after release. Repeat with diffs on while edits/tools arrive. | Confirm actual thumb movement. No owner fights the held pointer, visibly reverses it, trembles at the destination, or snaps back after release. Record per-frame input responsiveness, including the long drag to top. |
-| DIF-05 | Load and measure diffs, move them out of the core and fully out of the mounted range, then return while details reload. | Mounted overscan retains geometry. Unloaded content reserves exactly its previous measured height until hydration; a summary/placeholder never overwrites that exact measurement. Record row IDs, node identity, loaded/reserved heights, and remounts to detect eviction/refetch loops. |
-| DIF-06 | Observe successive edits to several files and repeated edits to one file while bottom-following, wheel-detached, and holding the scrollbar. Toggle diffs during the sequence. | Edits remain ordered and appear once; no repeated entrance, collapsed/reappearing diff, stale height, escalating follow lag, or loss of direct-input ownership. Record actual update counts and gaps. |
-| DIF-07 | Expand a scrollable diff, wheel inside it, then close it and resume outer scrolling. | Inner wheel movement stays local while it has range; expansion, focus, and closure do not leave a stale outer-scroll owner. |
-
-Run these deterministic checks alongside editor observations. Verify each requirement below and
-report uncovered checks as `BLOCKED`:
-
-```sh
-npm run test:e2e -- e2e/tests/scroll-diff-preview.spec.ts e2e/tests/scroll-burst-follow.spec.ts
-```
-
-For DIF-01 and DIF-05, include a deterministic delayed-response regression that outlasts the initial
-settle window, at least 350 ms. For DIF-06, also exercise a deterministic burst of at least ten edit
-updates within one second, including same-file replacement and multi-file growth. Keep synthetic
-timing tests separate from editor playback/live evidence. Do not alter a retained capture's short
-gaps or inject synthetic state into a live editor to claim the real-editor case passed.
-
-For the isolated DIF-06 followed burst, pass the segment's `{ frames, events, dropped }` to
-`scoreBurstFollow` in `scripts/ai-burst-follow.mjs`. Record its status alongside edit and hydration
-checks. Sample through at least 700 ms after the last tool update. Check forward movement above
-64 px of lag, reversals, arrival within 1 px in strictly under 700 ms and continued settlement.
-Per-update peak gaps are diagnostics only. Report a window with no paint as `null` with zero
-samples. Two updates can share a frame, and one height change can span several update windows.
-
-Observe consecutive frames around each boundary, not just the final position. Pair screenshots with
-clipping-aware geometry of the same painted marker. A `scrollTop` correction accompanied by equal
-growth above a stationary marker is valid compensation, not input reversal. Height reservations must
-match the measured row exactly; any visible drift tolerance must be stated in the ledger, no more
-than 2 CSS px, and must not hide repeated oscillation or accumulating drift.
-
-Record frame-gap distributions and maximums during wheel/drag input, gaps above 50 ms, long tasks,
-mounted-row counts, and visible anchor motion. Sustained low frame rate or pauses during a drag are
-failures even if the final destination is correct. A gap or long task above 100 ms requires a
-same-capture reproduction and attribution before a performance pass. Preserve full metrics and mark
-capture/export overhead separately; do not silently discard it or use a good average FPS to clear
-height oscillation.
-
-For detached diff-toggle attribution, verify mounted previews before Hide File Diffs and their removal
-afterward. Include deferred summaries whose patch bodies are unloaded outside the mounted range. Trace
-the first toggle as well as warm repeats; a settled snapshot with no mounted previews is not a valid
-substitute for the original interaction. Inspect repeated mount/measurement and layout passes, not just
-the longest JavaScript stack.
-
-Put each DIF case and its settled/streaming, diffs-off/on, and execution-mode coverage in the ledger.
-Missing deferred content, rapid edits, native thumb movement, or frame evidence leaves that case
-`BLOCKED`, not passed. Continue the independent cases and use the normal bounded recovery workflow.
-Retain a minimal reproduction and specify a deterministic regression for each confirmed failure.
-When implementing a fix, [add and verify the regression](ai-fuzzy-verification.md#turning-a-fuzzy-failure-into-a-regression).
+Use [DIF-01 through DIF-07 and the deterministic checks](ai-scenarios.md#required-diff-scrolling-coverage)
+for default fuzzy and streaming runs, ACT-07, and targeted changes to file previews, deferred
+content, row measurement, virtualization or scroll ownership.
 
 ## AI judgment beyond the script
 

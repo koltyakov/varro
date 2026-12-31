@@ -146,7 +146,7 @@ Varro uses one per-user state root for files shared across editor windows and di
 Relative or empty `LOCALAPPDATA` and `XDG_STATE_HOME` values are ignored for new paths.
 The root contains `scratch/` for no-project files, `servers/` for server ownership records, `opencode-v2/` for
 `<sessionID>.json` annotations and session locks, `followups/` for follow-up suggestions and admission records,
-`session-marks/` for the recycle bin, pins and ToDo marks,
+`session-marks/` for the recycle bin, pins, ToDo marks and continuation state,
 and `provider-quota-v2/` for shared quota snapshots and polling locks. Annotation JSON includes `generationTiming`,
 the text/reasoning boundaries used with OpenCode's token counts to estimate tok/s.
 Quota disk sharing remains disabled on Windows until private ACL handling is supported.
@@ -167,6 +167,10 @@ old pins, and any bin entries and ToDo marks older than the dropped removals. Ea
 marks are merged once and then removed from VS Code storage; migrated recycle bin entries get a new 24-hour
 period because other hosts may still have been using those chats. Older Varro versions do not read
 these files. Varro never replaces a file it cannot read or whose version it does not support.
+
+`session-marks/continuations.json` shares automatic retries, scheduled **Continue after reset**
+requests and Stops across Varro hosts. This lets one host send a scheduled prompt even when
+several windows have the chat open. See [automatic continuation](prompt-delivery.md#automatic-continuation).
 
 Varro deletes a chat permanently only while holding the recycle bin's lock and after rereading the
 entry, so a chat restored in another window is kept, even if it was moved to the recycle bin again

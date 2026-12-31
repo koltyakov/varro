@@ -32,16 +32,19 @@ The report also records and explicitly probes the OpenCode version declared by `
 npm run test:compatibility:adapters
 ```
 
-This separate matrix installs the declared v1 floor, tested v1 SDK version, and tested v2 client version using their matching CLI packages. It exercises Varro's production transport, adapters, and process manager against real isolated servers. A local deterministic provider tests streaming and a read tool without external model credentials. V2 also gets real permission and form request/reply checks.
+This separate matrix installs both support floors and the tested v1 SDK and v2 client versions using their matching CLI packages. It exercises Varro's production transport, adapters, and process manager against real isolated servers. A local deterministic provider tests streaming and a read tool without external model credentials. V2 also gets real permission and form request/reply checks.
 
 CLI installations and the generated verification report live under `artifacts/opencode-adapters/`. Each server gets a distinct database, configuration, state directory, and fixture repository under `artifacts/ai-test-data/`. The suite does not use production sessions. Native v2 form/permission cases are explicitly skipped for v1.
 
 Fixtures retain cleanup ownership across simulated editor reloads and stop the actual listener and launch tree, not only the CLI wrapper. Cleanup attempts every resource even when disposal or evidence writes fail. Each adapter run also checks its unique CLI installation for surviving servers and tool descendants after normal completion, failure, timeout, output-limit failure, or SIGINT/SIGTERM interruption. The guard rechecks process birth and command before signalling, escalates when needed, and verifies no scoped server remains. Recovered PIDs are recorded as `recoveredProcesses` in `verified.json`; any recovered process or cleanup error fails that version even when its assertions passed. Cleanup never targets the normal OpenCode installation or another run's CLI directory.
 
-To test an existing binary directly:
+To test an existing binary directly, replace both example values. Set the numeric version
+reported by that executable. Without the binary, startup tests skip. Without its version,
+V2 cases such as `marker-reload` and `credential-port-replacement` skip.
 
 ```sh
-VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/opencode npm run test -- src/extension/opencode-v2.integration.test.ts src/extension/opencode-startup.integration.test.ts
+VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/opencode VARRO_OPENCODE_TEST_VERSION=2.7.0 \
+  npm run test -- src/extension/opencode-v2.integration.test.ts src/extension/opencode-startup.integration.test.ts
 ```
 
 ## Real-editor v2 chat check

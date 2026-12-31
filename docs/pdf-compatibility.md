@@ -69,7 +69,7 @@ VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/opencode node --test scripts/ai-ope
 
 This creates its own server, database, workspace and local HTTP receiver, verifies listener/database ownership, and deletes only its disposable sessions. V2 runs five PDF cases and saves the exact server/client versions with the evidence. It never sends a document to an external service.
 
-A real-model receipt check still needs an explicitly selected supported combination in a verified isolated backend, following [AI verification](ai-test-workflow.md) and the OpenAI subscription policy. Use an allowed configured OpenAI model only if its authoritative catalog advertises `pdf`. Ask it to report the text fixture's marker without putting the marker in the prompt, disable tools, and make at most one request per fixture. Test the image-only fixture separately. Record exact versions, capability, admission, conversion and answer independently. Do not substitute a correct fixture HTTP response for that result.
+A real-model receipt check still needs an explicitly selected supported combination in a verified isolated backend. Follow [AI verification](ai-test-workflow.md) and [live model authorization](ai-fuzzy-verification.md#trigger-contract). Use an allowed configured OpenAI model only if its authoritative catalog advertises `pdf`. Ask it to report the text fixture's marker without putting the marker in the prompt, disable tools, and make at most one request per fixture. Test the image-only fixture separately. Record exact versions, capability, admission, conversion and answer independently. Do not substitute a correct fixture HTTP response for that result.
 
 | Scope | Tested behavior | Issues found | All cases complete |
 | --- | --- | --- | --- |
@@ -90,5 +90,5 @@ Commands run after implementation:
 | `npm run typecheck:suggestions` | Passed, zero diagnostics |
 | `npm run build` | Passed |
 | `npm run test:e2e -- e2e/tests/pdf-compatibility.spec.ts` | Passed, 2 cases |
-| `VARRO_OPENCODE_TEST_BINARY=/Users/andrew/.bun/bin/opencode node --test scripts/ai-opencode-client.integration.test.mjs` | Passed, 6 tests including 5 PDF cases; disposable sessions deleted |
+| `VARRO_OPENCODE_TEST_BINARY=/absolute/path/to/opencode node --test scripts/ai-opencode-client.integration.test.mjs` | Passed, 6 tests including 5 PDF cases; disposable sessions deleted |
 | `git diff --check` | Passed |

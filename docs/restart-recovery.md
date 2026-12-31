@@ -5,7 +5,7 @@ Connection recovery and execution recovery are different. Varro reattaches to a 
 ## Who continues work
 
 - OpenCode V2 owns durable execution recovery. Varro does not submit an automatic restart-continuation prompt, even if the active-session snapshot is empty. That snapshot describes process-local execution, not all durable claims waiting for recovery. A pending native input is not evidence that its session needs another prompt.
-- The existing V1 continuation path remains under Varro's elected webview owner. The host rechecks status and pending attention before admitting a continuation.
+- The V1 continuation path remains under Varro's [elected webview owner](session-ownership.md#which-view-acts). The host rechecks status and pending attention before [admitting a continuation](prompt-delivery.md#host-admission).
 - Explicit user sends and native Stop/Resume controls are unchanged. On older V2 versions or unmanaged services without native recovery, inspect the restored conversation and explicitly send the next instruction if needed. Varro does not infer recovery support from the installed client package.
 
 OpenCode's managed service recovers interrupted durable claims. A standalone server need not perform the same recovery sweep. Reconnecting successfully does not prove an execution resumed or that an external operation happened only once.

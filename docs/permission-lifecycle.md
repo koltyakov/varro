@@ -10,6 +10,13 @@ A `running` tool can still be waiting for permission to start. To diagnose a sta
 `GET /permission` with exported session parts. If Full access unblocks it, suspect an orphaned
 request before assuming the tool process hung.
 
+| When changing | Read together |
+| --- | --- |
+| Grants, denials or mode switches | [Rule order](#rule-ordering), [configured denials](#configured-denials-in-auto-v2), [mode changes](#mode-changes) |
+| Parent, child or view routing | [Session trees](#effective-mode-and-session-trees), [view ownership](#multi-webview-ownership), [visibility](#snapshot-and-visibility-invariants) |
+| Replies, judging or recovery | [Authoritative resolution](#authoritative-resolution), [automatic judging](#automatic-judging), [late results](#timeouts-and-late-results) |
+| A stuck request | [Prevention checklist](#stuck-session-prevention-checklist), [regressions](#required-regression-coverage), [implementation map](#implementation-map) |
+
 ## Mode semantics
 
 OpenCode uses the last matching rule. Keep mode rules in `src/shared/permission-rules.ts`;
@@ -142,7 +149,8 @@ mode's rules followed by the user's in Auto and Full when an earlier agent's den
   Undone messages fail at once.
 - A message that waited needs a new ID: V1 before 1.18.15 never answers one that is older than the
   last reply. The host rejects it with `HELD_BEFORE_ADMISSION` instead of changing the ID, so its
-  sender can move the queue entry, shown message and arrival check to the new ID before sending again.
+  [sender can renew the ID](prompt-delivery.md#held-messages-on-v1) for the queue entry, shown
+  message and arrival check before sending again.
 - Leave the ask-by-default fallback in place. Leftover denials in Auto, Full and the fallback affect
   only subagents, so an impossible replacement waits for a later send.
 
@@ -197,6 +205,8 @@ Resolve the owning mode, apply [mode exceptions](#mode-semantics), then show, ju
 host attention and remaining webview state even during a judge or list request.
 
 ### Multi-webview ownership
+
+See [session ownership](session-ownership.md#the-owning-root) for directory grants and view election.
 
 Use one workspace catalog root consistently for event routing, pending snapshots, attention,
 owner lookup and lease validation. Path containment alone misses worktrees and history scope.

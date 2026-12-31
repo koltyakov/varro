@@ -27,8 +27,10 @@ families: the `opencode-ai` dist-tag covers only V1. Versions within a family no
 5. Change `MINIMUM_SUPPORTED_OPENCODE_V2_VERSION` or `MINIMUM_SUPPORTED_OPENCODE_VERSION` only
    when a required API postdates that floor. Dependency versions record tested releases without
    capping runtime support or updates.
-6. Update tested versions in `README.md`, `docs/usage.md` and current `docs/opencode-v2-support.md`
-   notes. Search for the previous version. Preserve historical observations and lower-bound fixtures.
+6. Update tested versions in `README.md`, `docs/usage.md` and the [current adapter guide](opencode-v2-support.md).
+   Search for the previous version. Preserve historical observations and lower-bound fixtures.
+   Put new requirements in the current guide and dated findings, counts, limitations and evidence
+   under [release reviews](opencode-compatibility-history.md#release-reviews), newest first.
 
 ## Verify in order
 

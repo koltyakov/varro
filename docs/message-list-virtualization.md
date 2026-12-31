@@ -22,6 +22,8 @@ the text. A paragraph can also jump inside a stationary row.
 | When changing | Read |
 | --- | --- |
 | Scrolling or layout | [Ownership](#scroll-ownership), [measurements](#height-accounting), [input](#direct-input), [reserves](#reserving-space) |
+| Touch momentum or wheel input | [Touch](#touch), [wheel and keyboard](#wheel-and-keyboard), [native raster checks](#native-wheel-raster-contract) |
+| Expanding content or remounts | [Images](#images-and-attachments), [disclosures](#disclosure-and-diff-interaction), [inline diffs](#inline-diffs), [diff cases](ai-scenarios.md#required-diff-scrolling-coverage) |
 | Session or turn navigation | [History](#structural-reconciliation-and-history), [sticky prompts and editing](#sticky-prompts), [bottom follow](#bottom-follow) |
 | What a message displays | [Streaming and activity](#streaming-presentation-queue), [row content](#row-content), [turn completion](#turn-completion) |
 | A reported regression | [Debugging workflow](#required-debugging-workflow), [required coverage](#required-regression-coverage) |

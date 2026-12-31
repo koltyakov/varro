@@ -49,7 +49,7 @@ below are cropped workbench images out of recorded images, not display refresh r
 | --- | --- | --- | --- | --- | --- |
 | Mac | 1.150.0 | 43.8.13 | 8/100 | 8/34 | 27 ms |
 | Ubuntu | 1.147.0 | 43.8.9 | 8/41 | 8/33 | 58 ms |
-| Beelink, Windows | 1.148.0 | 43.8.10 | 10/58 | 8/49 | 69 ms |
+| Windows | 1.148.0 | 43.8.10 | 10/58 | 8/49 | 69 ms |
 
 To reproduce, open the retained AI-08 history in a disposable editor at 486 px.
 Align prompt 62 at 23 px below the list top. Record workbench paints while moving

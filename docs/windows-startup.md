@@ -8,6 +8,14 @@ Keep three decisions separate: whether Varro may connect, whether it may control
 and whether the webview can show restored history. A healthy endpoint alone establishes none
 of these. Failed fresh admission must send **zero protected requests**.
 
+| When changing | Read together |
+| --- | --- |
+| Native probes | [Listener and account evidence](#listener-process-and-account-evidence), [deadlines](#helper-deadlines) |
+| Attach or reconnect | [Credentials](#registration-and-credentials), [admission](#admission-before-protected-http-or-sse), [reuse](#request-reuse-and-monitoring), [recovery](#recovery-and-security-invariants) |
+| Loader or restored history | [Readiness](#webview-readiness), [catalog retries](#catalog-concurrency-and-retries), [bounded reads](#view-restoration-and-bounded-reads) |
+
+Finish with the [regression checklist](#regression-checklist-for-agents).
+
 ## Why Windows needs an explicit contract
 
 ### Listener, process and account evidence

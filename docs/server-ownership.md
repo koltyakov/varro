@@ -576,66 +576,19 @@ Linux PID reuse across boots, inspection failure, and concurrent writes. These
 tests use isolated filesystem fixtures and mocked OS commands. Native Windows
 and Linux execution remains a separate verification step.
 
-Native Linux reconnect coverage also runs `opencode-startup.integration.test.ts`
-against released OpenCode 2.0.24 in an isolated Linux ARM64 container. The editor-
-reload and missing-lease marker-recovery cases each reconnect three times, both
-with normal inspection tools and with only procfs available. They check zero
-consent prompts, unchanged listener PID and credentials, retained session catalog,
-and a healthy event stream. Evidence is retained under
-`artifacts/ai-test-data/linux-reconnect-native/fixed/`. This verifies host startup
-and transport behavior, not the native VS Code UI or native Windows execution.
+Check connection admission, concurrent consent, dismissal, listener replacement and cancellation
+during ordinary requests. Verify follow recovery for a refused port, replaced listener, exited or
+live PID and closed external endpoint without a new consent prompt. Cover shared locks, concurrent
+writers and legacy state paths in isolation.
 
-The same Linux fixture also exercises `reboot-reconnect`: it stops only its isolated
-server, retains the prior lease, and starts a new process with the same port,
-credentials, and database. Three reconnects verify the changed PID, retained session
-catalog, healthy SSE, zero prompts, and attach-only lifecycle behavior. OpenCode
-2.0.24 passes both procfs-only and normal-tool runs; evidence is under
-`artifacts/ai-test-data/linux-reconnect-native/same-port-v2-probes/`, including
-redacted HTTP probe observations. The fixture disconnects its old editor, disables
-that editor's exit-cleanup callback to model host loss, and kills only its verified
-isolated launch and listener. This simulates the persisted process replacement,
-not an actual machine reboot.
-
-OpenCode 1.18.34 also passes editor reload and same-port process replacement with
-both procfs-only and normal-tool inspection, for twelve reconnects without prompts.
-Evidence is under `artifacts/ai-test-data/linux-reconnect-native/same-port-v1-verified/`.
-V1 uses its original coordination path because it has no v2 shared-service discovery.
-Graceful V1 disposal encountered a separate listener-inspection failure in earlier
-runs; the abrupt-loss fixture does not establish a graceful-shutdown fix. See the
-run ledger at `artifacts/ai-test-data/linux-reconnect-native/same-port-verification.md`.
-
-Additional real-server checks inject failed lifecycle ownership confirmation during
-fresh startup, then reload three times using the independent credential companion.
-V2 also replaces that unowned fixture on another port and reattaches twice without
-consent or restart rights. These scenarios pass with procfs-only and normal Linux
-tools for OpenCode 2.0.24; V1 startup/reload cases pass on 1.18.34. The OS-inspection
-failure is injected, so this is not native PowerShell or Windows UI verification.
-Evidence and the reported Windows failure analysis are in
-`artifacts/ai-test-data/linux-reconnect-native/windows-attachment-verification.md`.
-
-Connection-admission tests cover concurrent consent, dismissal, listener replacement,
-uncertain ownership, reconnect, and cancellation during ordinary requests. Follow
-recovery tests cover a refused port, a replaced registered listener, an exited
-registered PID on stream degradation, a live PID, and a closed external endpoint,
-each without a consent prompt. The
-startup integration test checks authentication enforcement, second-window attachment,
-disconnect/automatic-mode rediscovery, and explicit restart using isolated databases.
-Its latest macOS run passes against released OpenCode 1.16.0 and 1.18.34.
-OpenCode 2.0.22 passes configured startup and shadowed discovery, but replacement
-recovery hits a 30-second health timeout. A focused rerun against 2.0.21 also
-reproduces that timeout, despite the previous matrix passing on that release.
-OpenCode 2.0.5 passes configured startup and shadowed discovery, but replacement
-recovery attaches as unmanaged because that path still probes `/api/info` instead
-of the older `/api/status` endpoint.
-See `artifacts/opencode-adapters/verified.json` for the retained run logs. This is
-not native Windows/Linux, cross-user, rollback-editor, or live-session UI verification.
-
-State-isolation tests cover identical session IDs with a held normal-editor lock,
-four independent annotation writers, per-platform claim paths, and legacy Node
-home/temp resolution. A macOS source-level contention check also ran two writers
-from revision `06a9a611` alongside two current writers and preserved all 100 fields.
-Evidence is in `artifacts/ai-test-data/mixed-version-locks-brIMTg/result.json`.
-These checks do not establish native editor-distribution or Windows/Linux coverage.
+Run `npm run test:compatibility:adapters` or [test a released binary directly](../scripts/opencode-compatibility/README.md#dual-version-adapter-tests).
+`src/extension/opencode-startup.integration.test.ts` needs both the binary and its exact version
+for V2 coverage. Check authenticated startup, second-window attachment, automatic rediscovery
+and explicit restart. Exercise same-port replacement, changed
+ports, missing leases and attach-only recovery. Record the listener identity, credentials check,
+consent count, catalog and event stream. Test Linux with and without inspection utilities.
+An injected lookup failure cannot establish native Windows behavior. See the
+[earlier test results and limitations](opencode-compatibility-history.md#server-ownership).
 
 Multi-window recovery runs against a real OpenCode V2 executable with one process per window:
 
