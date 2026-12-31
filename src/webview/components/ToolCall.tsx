@@ -2385,7 +2385,8 @@ function GenericToolCall(props: {
   const completedDurationLabel = () => formatVisibleToolDuration(completedDurationMs());
   const searchResultCount = () => getSearchResultCount(props.tool.tool, props.state);
   const pendingStartedAt = Date.now();
-  const hasRunningDuration = () => isTask() || isBash() || isApplyPatchTool(props.tool.tool);
+  const hasRunningDuration = () =>
+    isTask() || isBash() || isCodeMode() || isApplyPatchTool(props.tool.tool);
   const durationStartedAt = () => {
     if (!hasRunningDuration()) return null;
     if (props.state.status === 'running' || (props.state.status === 'completed' && isRunning()))

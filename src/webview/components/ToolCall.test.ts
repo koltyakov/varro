@@ -713,6 +713,55 @@ describe('ToolCall', () => {
       expect(value()?.textContent).toBe(code.split('\n').slice(0, 5).join('\n'));
     });
 
+    it('counts elapsed time while a run is active and keeps the total once it completes', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(10_000);
+      flushSolid();
+      const input = { code: 'return await tools.docs.lookup({ id: 1 });' };
+      const [part, setPart] = createSignal<ToolPart>(
+        toolPart('execute', {
+          status: 'running',
+          input,
+          time: { start: 5_000 },
+          metadata: { toolCalls: [{ tool: 'docs.lookup', status: 'running' }] },
+        })
+      );
+      cleanup = render(
+        () =>
+          createComponent(ToolCall, {
+            get part() {
+              return part();
+            },
+          }),
+        container!
+      );
+      flushSolid();
+
+      const durations = () =>
+        [...container!.querySelectorAll('.tool-invocation-duration')].map((el) => el.textContent);
+      expect(durations()).toEqual(['5s']);
+      vi.advanceTimersByTime(2_000);
+      flushSolid();
+      expect(durations()).toEqual(['7s']);
+
+      setPart(
+        toolPart('execute', {
+          ...completedState(input, '', 'done'),
+          time: { start: 5_000, end: 13_000 },
+        })
+      );
+      flushSolid();
+      expect(durations()).toEqual(['8s']);
+      vi.advanceTimersByTime(5_000);
+      flushSolid();
+      expect(durations()).toEqual(['8s']);
+    });
+
+    it('does not count elapsed time for an unrelated execute tool', () => {
+      renderToolCall(toolPart('execute', runningState({ query: 'x' }, 'execute')));
+      expect(container?.querySelector('.tool-invocation-duration')).toBeNull();
+    });
+
     it.each([
       ['plain text', 'plain text'],
       ['{"truncated": ', '{"truncated": '],

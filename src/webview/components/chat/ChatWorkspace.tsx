@@ -115,6 +115,7 @@ function StandaloneSideQuestionRow(props: { isLast?: boolean }) {
 }
 
 function Conversation(props: {
+  atStartup: boolean;
   managedParentId: string | null;
   parentTitle: string | null;
   onReturnToParent(): void;
@@ -123,7 +124,7 @@ function Conversation(props: {
   const snapshots = createMessageSnapshots(() => state.messages);
   return (
     <MessageSnapshotsContext value={snapshots}>
-      <MessageList quotaResetSection={quotaResetSection()} />
+      <MessageList quotaResetSection={quotaResetSection()} atStartup={props.atStartup} />
       <Show
         when={props.managedParentId}
         fallback={<ComposerHost onQuotaResetSection={setQuotaResetSection} />}
@@ -367,6 +368,12 @@ export function ChatWorkspace(props: {
     />
   );
 
+  // A transcript opened after the first render belongs to a chat switch, not to startup.
+  let startingUp = true;
+  onSettled(() => {
+    startingUp = false;
+  });
+
   const sessionSidebar = () => (
     <aside class="chat-session-sidebar" aria-label="Sessions">
       <div class="chat-header chat-session-sidebar-header">
@@ -416,6 +423,7 @@ export function ChatWorkspace(props: {
           when={activeRalphSessionId()}
           fallback={
             <Conversation
+              atStartup={startingUp}
               managedParentId={props.managedSubagentParentId}
               parentTitle={props.managedSubagentParentTitle}
               onReturnToParent={props.onReturnToManagedSubagentParent}

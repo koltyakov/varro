@@ -300,7 +300,13 @@ function composerBlockRowGap(element: HTMLElement) {
   while (parent && getComputedStyle(parent).display === 'contents') parent = parent.parentElement;
   return parent ? Number.parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
 }
-export function MessageList(props: { quotaResetSection?: QuotaResetSection | null } = {}) {
+export function MessageList(
+  props: {
+    quotaResetSection?: QuotaResetSection | null;
+    /** Mounted together with the chat, so its first load continues the startup screens. */
+    atStartup?: boolean;
+  } = {}
+) {
   const isMac = /Macintosh|Mac OS X/.test(navigator.userAgent);
   const virtualScrollRepaint = isMac
     ? 'always'
@@ -10633,6 +10639,12 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
     }
   );
 
+  // Read once when the dots appear, so they never move within one load.
+  let continuesStartup = untrack(() => !!props.atStartup);
+  createEffect(hydratingSession, (hydrating) => {
+    if (!hydrating) continuesStartup = false;
+  });
+
   // These renderer-local marks include the existing geometry/viewport-fill hold.
   // They observe readiness without shortening it or taking scroll ownership.
   let measuredHydration = false;
@@ -10671,7 +10683,11 @@ export function MessageList(props: { quotaResetSection?: QuotaResetSection | nul
         }}
       />
       <Show when={hydratingSession()}>
-        <div class="chat-messages-loading" role="status" aria-label="Loading messages">
+        <div
+          class={['chat-messages-loading', { 'is-startup': continuesStartup }]}
+          role="status"
+          aria-label="Loading messages"
+        >
           <span class="chat-messages-loading-dot" />
           <span class="chat-messages-loading-dot" style={{ 'animation-delay': '0.3s' }} />
           <span class="chat-messages-loading-dot" style={{ 'animation-delay': '0.6s' }} />

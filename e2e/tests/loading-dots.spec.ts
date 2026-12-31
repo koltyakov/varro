@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { ExtensionMessage, ServerStatus } from '../../src/shared/protocol';
-import { postWebviewMessage, waitForHarnessStartup } from './helpers';
+import type { MessageEntry } from '../../src/webview/types';
+import { installPlaybackCapture, postWebviewMessage } from './helpers';
 
 async function dotsCenter(page: Page) {
   const dots = page.getByRole('status').locator('[class$="loading-dot"]');
@@ -19,7 +20,131 @@ async function dotsCenter(page: Page) {
   });
 }
 
-test('keeps the dots in the middle of the view through every loading stage', async ({ page }) => {
+type DotsFrame = { stage: string; x: number; y: number; transcriptBottom: number | null };
+type DotsWindow = typeof window & {
+  __varroE2E: { transcriptReplyGate?: Promise<void> };
+  dotsFrames: DotsFrame[];
+  releaseTranscript: () => void;
+};
+
+function chat(id: string, title: string) {
+  const messages: MessageEntry[] = [
+    {
+      info: {
+        id: `${id}-prompt`,
+        sessionID: id,
+        role: 'user',
+        time: { created: 1 },
+        agent: 'build',
+        model: { providerID: 'openai', modelID: 'gpt-4.1' },
+      },
+      parts: [
+        {
+          id: `${id}-text`,
+          sessionID: id,
+          messageID: `${id}-prompt`,
+          type: 'text',
+          text: `Prompt in ${title}`,
+        },
+      ],
+    },
+  ];
+  return {
+    session: {
+      id,
+      projectID: 'test',
+      directory: '/workspace',
+      title,
+      version: '1',
+      time: { created: 1, updated: 1 },
+    },
+    messages,
+  };
+}
+
+/** Starts Varro in a restored chat, with another to switch to, and records the dots every frame. */
+async function startInChat(page: Page) {
+  const first = chat('dots-first', 'First chat');
+  await installPlaybackCapture(page, {
+    session: first.session,
+    initialMessages: first.messages,
+    childSessions: [{ ...chat('dots-second', 'Second chat'), status: { type: 'idle' } }],
+  });
+  await page.addInitScript(() => {
+    // SAFETY: Only this isolated page carries the recorded frames.
+    const host = window as DotsWindow;
+    host.dotsFrames = [];
+    const record = () => {
+      requestAnimationFrame(record);
+      const dot = document.querySelectorAll('[class$="loading-dot"]')[1];
+      if (!dot) return;
+      const box = dot.getBoundingClientRect();
+      const transcript = document.querySelector('.interactive-list-shell');
+      host.dotsFrames.push({
+        stage: dot.closest('[role="status"]')?.getAttribute('aria-label') ?? '',
+        x: box.x + box.width / 2,
+        y: box.y + box.height / 2,
+        transcriptBottom: transcript?.getBoundingClientRect().bottom ?? null,
+      });
+    };
+    requestAnimationFrame(record);
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  await expect(page.locator('[data-msg-id="dots-first-prompt"]')).toBeVisible();
+  // SAFETY: The init script above installed the recorded frames.
+  const frames = await page.evaluate(() => (window as DotsWindow).dotsFrames);
+  // Positioning the opened chat always takes a frame. Earlier stages can pass between paints.
+  expect(frames.map(({ stage }) => stage)).toContain('Loading messages');
+  return frames;
+}
+
+function holdTranscript(page: Page) {
+  return page.evaluate(() => {
+    // SAFETY: The isolated harness awaits this gate before delivering message pages.
+    const host = window as DotsWindow;
+    host.__varroE2E.transcriptReplyGate = new Promise((resolve) => {
+      host.releaseTranscript = resolve;
+    });
+  });
+}
+
+function releaseTranscript(page: Page) {
+  // SAFETY: holdTranscript installed the release on this isolated page.
+  return page.evaluate(() => (window as DotsWindow).releaseTranscript());
+}
+
+const wholeViewSizes = [
+  { width: 300, height: 620 },
+  { width: 478, height: 1306 },
+  { width: 1000, height: 700 },
+  // Wide enough for the session pane beside the chat.
+  { width: 1500, height: 900 },
+];
+
+async function expectWholeViewCenter(page: Page, name: string) {
+  for (const { width, height } of wholeViewSizes) {
+    await page.setViewportSize({ width, height });
+    const center = await dotsCenter(page);
+    const label = `${name} at ${width}x${height}`;
+    expect(Math.abs(center.x - width / 2), label).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(center.y - height / 2), label).toBeLessThanOrEqual(0.5);
+    expect(center.x - center.left, label).toBeCloseTo(16, 1);
+    expect(center.right - center.x, label).toBeCloseTo(16, 1);
+  }
+}
+
+/** The dots stay inside the transcript, which ends where the composer begins. */
+async function expectClearOfComposer(page: Page) {
+  const { y } = await dotsCenter(page);
+  const transcript = (await page.locator('.interactive-list-shell').boundingBox())!;
+  const composer = (await page
+    .locator('.composer-bottom-slot .interactive-input-part')
+    .boundingBox())!;
+  expect(y - 4).toBeGreaterThanOrEqual(transcript.y - 0.5);
+  expect(y + 4).toBeLessThanOrEqual(composer.y + 0.5);
+}
+
+test('keeps the dots in the middle of the view through the startup screens', async ({ page }) => {
   await page.addInitScript(() => {
     window.addEventListener('message', (event: MessageEvent<ExtensionMessage>) => {
       // Hold the workspace stage until the test releases it.
@@ -28,64 +153,80 @@ test('keeps the dots in the middle of the view through every loading stage', asy
       }
     });
   });
-  const sizes = [
-    { width: 300, height: 620 },
-    { width: 478, height: 1306 },
-    { width: 1000, height: 700 },
-    // Wide enough for the session pane beside the chat.
-    { width: 1500, height: 900 },
-  ];
-  const expectCentered = async (name: string) => {
-    for (const { width, height } of sizes) {
-      await page.setViewportSize({ width, height });
-      const center = await dotsCenter(page);
-      const label = `${name} at ${width}x${height}`;
-      expect(Math.abs(center.x - width / 2), label).toBeLessThanOrEqual(0.5);
-      expect(Math.abs(center.y - height / 2), label).toBeLessThanOrEqual(0.5);
-      expect(center.x - center.left, label).toBeCloseTo(16, 1);
-      expect(center.right - center.x, label).toBeCloseTo(16, 1);
-    }
-  };
   const status = (payload: ServerStatus) =>
     postWebviewMessage(page, { type: 'server/status', payload });
 
   await page.goto('/e2e/harness/index.html?scenario=blank');
   await expect(page.getByRole('status', { name: 'Loading workspace' })).toBeVisible();
-  await expectCentered('Loading workspace');
+  await expectWholeViewCenter(page, 'Loading workspace');
   await status({ state: 'stopped' });
   await expect(page.getByText('Looking for OpenCode')).toBeVisible();
-  await expectCentered('Detecting OpenCode server');
+  await expectWholeViewCenter(page, 'Detecting OpenCode server');
   await status({ state: 'starting' });
   await expect(page.getByText('Connecting to OpenCode...')).toBeVisible();
-  await expectCentered('Connecting to OpenCode');
-
-  await page.evaluate(() => (document.body.dataset.releaseApi = '1'));
-  await page.addInitScript(() => {
-    document.addEventListener('DOMContentLoaded', () => (document.body.dataset.releaseApi = '1'));
-  });
-  await page.goto('/e2e/harness/index.html?scenario=cold-large-history');
-  await waitForHarnessStartup(page);
-  await expect(page.locator('.interactive-list')).toBeVisible();
-  await page.evaluate(async () => {
-    const path = '/src/webview/lib/state.ts';
-    // SAFETY: The isolated Vite harness serves the store this test holds in its loading state.
-    const { setState } = (await import(path)) as {
-      setState: (update: (state: { messagesLoading: boolean }) => void) => void;
-    };
-    setState((state) => {
-      state.messagesLoading = true;
-    });
-  });
-  await expect(page.getByRole('status', { name: 'Loading messages' })).toBeVisible();
-  await expectCentered('Loading messages');
-
-  // A short view has no room at its middle, so the dots stay in the transcript.
-  await page.setViewportSize({ width: 320, height: 190 });
-  const short = await dotsCenter(page);
-  const transcript = (await page.locator('.interactive-list-shell').boundingBox())!;
-  expect(short.y).toBeGreaterThanOrEqual(transcript.y);
-  expect(short.y).toBeLessThanOrEqual(transcript.y + Math.max(transcript.height, 8));
+  await expectWholeViewCenter(page, 'Connecting to OpenCode');
 });
+
+for (const { width, height } of wholeViewSizes) {
+  test(`keeps the dots still while the first chat opens at ${width}x${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    for (const { stage, x, y } of await startInChat(page)) {
+      expect(Math.abs(x - width / 2), stage).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(y - height / 2), stage).toBeLessThanOrEqual(0.5);
+    }
+  });
+}
+
+test('stops the startup dots above the composer when the view is short', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 210 });
+  const opening = (await startInChat(page)).filter(({ stage }) => stage === 'Loading messages');
+  for (const { y, transcriptBottom } of opening) {
+    expect(y).toBeLessThan(105);
+    expect(y + 4).toBeLessThanOrEqual(transcriptBottom! + 0.5);
+  }
+});
+
+for (const { layout, width, height } of [
+  { layout: 'normal', width: 486, height: 800 },
+  { layout: 'wide', width: 1500, height: 900 },
+]) {
+  test(`centers the dots in the transcript when switching chats in the ${layout} view`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await startInChat(page);
+    const pane = page.locator('.chat-session-sidebar');
+
+    for (const [title, id] of [
+      ['Second chat', 'dots-second'],
+      ['First chat', 'dots-first'],
+    ] as const) {
+      await holdTranscript(page);
+      if (layout === 'wide') await expect(pane).toBeVisible();
+      else await page.getByLabel('Back to sessions').click();
+      await page.locator('.session-item').filter({ hasText: title, visible: true }).click();
+      await expect(page.getByRole('status', { name: 'Loading messages' })).toBeVisible();
+
+      const dots = await dotsCenter(page);
+      const transcript = (await page.locator('.interactive-list-shell').boundingBox())!;
+      expect(dots.x).toBeCloseTo(transcript.x + transcript.width / 2, 0);
+      expect(dots.y).toBeCloseTo(transcript.y + transcript.height / 2, 0);
+      expect(dots.x - dots.left).toBeCloseTo(16, 1);
+      expect(dots.right - dots.x).toBeCloseTo(16, 1);
+      // The composer, and the open session list, move the transcript's middle off the view's.
+      expect(dots.y).toBeLessThan(height / 2 - 20);
+      if (layout === 'wide') expect(Math.abs(dots.x - width / 2)).toBeGreaterThan(100);
+
+      await page.setViewportSize({ width, height: 210 });
+      await expectClearOfComposer(page);
+      await page.setViewportSize({ width, height });
+      await releaseTranscript(page);
+      await expect(page.locator(`[data-msg-id="${id}-prompt"]`)).toBeVisible();
+    }
+  });
+}
 
 for (const phase of ['connecting', 'workspace'] as const) {
   test(`keeps ${phase} loading dots square at different font and window sizes`, async ({

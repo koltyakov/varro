@@ -273,27 +273,32 @@ html[data-composer-max-width='wide'] {
 .interactive-list-shell > .chat-messages-loading {
   position: absolute;
   inset: 0;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 0;
+  /* A taller box would center the dots over the composer in short views. */
   min-height: 0;
   pointer-events: none;
 }
 
-/* Hold the startup dots' place in the middle of the whole view, not of the transcript. #root is the
-   scrollport, and sticky keeps the dots off the header and composer when the view is short. */
-.interactive-list-shell > .chat-messages-loading > .chat-messages-loading-dot {
+/* The first load continues the startup screens, so its dots hold their place in the middle of the
+   whole view, not of the transcript. #root is the scrollport, and sticky keeps the dots off the
+   header and composer when the view is short. */
+.interactive-list-shell > .chat-messages-loading.is-startup {
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0;
+}
+
+.chat-messages-loading.is-startup > .chat-messages-loading-dot {
   --loading-dot-shift: -20px;
   position: sticky;
   top: calc(50% - 4px);
   left: calc(50% + var(--loading-dot-shift));
 }
 
-.interactive-list-shell > .chat-messages-loading > .chat-messages-loading-dot:nth-child(2) {
+.chat-messages-loading.is-startup > .chat-messages-loading-dot:nth-child(2) {
   --loading-dot-shift: -4px;
 }
 
-.interactive-list-shell > .chat-messages-loading > .chat-messages-loading-dot:nth-child(3) {
+.chat-messages-loading.is-startup > .chat-messages-loading-dot:nth-child(3) {
   --loading-dot-shift: 12px;
 }
 
