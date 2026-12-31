@@ -133,8 +133,8 @@ export interface SessionStateListener {
   onSessionMetadata?(session: Record<string, unknown>, readOrder?: number): void;
   /** Called when the user picks Open Chat on a notification about this session. */
   onOpenSession?(sessionID: string): void;
-  /** Reads a title this host never received, within a bounded time. */
-  readSessionTitle?(sessionID: string, directory?: string): Promise<string | undefined>;
+  /** Reads a session whose title or parent this host never received, within a bounded time. */
+  readSession?(sessionID: string, directory?: string): Promise<Record<string, unknown> | undefined>;
   /**
    * Whether an open root's session catalog authorizes a session outside its exact folder,
    * such as a nested folder, project worktree, or moved conversation.
@@ -181,10 +181,12 @@ export class SessionStateManager {
   private readonly failedSessionMarkers = new Map<string, number>();
   private readonly sessionAgents = new Map<string, string>();
   private readonly sessionTitles = new Map<string, string>();
-  private readonly titleReads = new Map<string, Promise<void>>();
+  private readonly sessionReads = new Map<string, Promise<void>>();
   private readonly sessionDirectories = new Map<string, string>();
   private readonly sessionWorkspaceScopes = new Map<string, SessionWorkspaceScope>();
   private readonly sessionParentIDs = new Map<string, string>();
+  /** Sessions known to have no parent. One in neither map may be a subagent from before a restart. */
+  private readonly topLevelSessions = new Map<string, true>();
   private readonly sessionModes = new Map<string, string>();
   private readonly busyStartedAt = new Map<string, number>();
   private readonly pendingAttention = new Map<string, PendingAttentionEntry>();
@@ -361,27 +363,61 @@ export class SessionStateManager {
    * Returns undefined when there is nothing to wait for. The promise never rejects.
    */
   loadTitle(sessionID: string): Promise<void> | undefined {
-    if (this.disposed || !this.listener.readSessionTitle || this.titleFor(sessionID))
-      return undefined;
-    const active = this.titleReads.get(sessionID);
+    return this.titleFor(sessionID) ? undefined : this.loadSession(sessionID);
+  }
+
+  /**
+   * Finds out whether a session created before this host connected is a subagent.
+   * Returns undefined when that is already known. The promise never rejects.
+   */
+  loadParent(sessionID: string): Promise<void> | undefined {
+    return this.isIgnoredBackgroundSession(sessionID) ||
+      this.getSessionMetadata(this.topLevelSessions, sessionID)
+      ? undefined
+      : this.loadSession(sessionID);
+  }
+
+  private loadSession(sessionID: string): Promise<void> | undefined {
+    if (this.disposed || !this.listener.readSession) return undefined;
+    const active = this.sessionReads.get(sessionID);
     if (active) return active;
     const read = this.listener
-      .readSessionTitle(sessionID, this.directoryFor(sessionID))
-      .then((value) => {
-        const title = normalizeSessionTitle(value);
-        // A rename or deletion received during the read is newer than its result.
-        if (!title || this.titleReads.get(sessionID) !== read || this.titleFor(sessionID)) return;
-        this.setSessionMetadata(this.sessionTitles, sessionID, title);
-        this.listener.onStatusChange();
+      .readSession(sessionID, this.directoryFor(sessionID))
+      .then((session) => {
+        // A deletion received during the read is newer than its result.
+        if (!session || this.sessionReads.get(sessionID) !== read) return;
+        let changed = this.rememberSessionParent(sessionID, getString(session.parentID));
+        const title = normalizeSessionTitle(getString(session.title));
+        // So is a rename.
+        if (title && !this.titleFor(sessionID)) {
+          this.setSessionMetadata(this.sessionTitles, sessionID, title);
+          changed = true;
+        }
+        if (changed) this.listener.onStatusChange();
       })
       .catch(() => {
-        // The notification still works without a title. The next one retries.
+        // An unnamed notification is better than a missing one. The next one retries.
       })
       .finally(() => {
-        if (this.titleReads.get(sessionID) === read) this.titleReads.delete(sessionID);
+        if (this.sessionReads.get(sessionID) === read) this.sessionReads.delete(sessionID);
       });
-    this.titleReads.set(sessionID, read);
+    this.sessionReads.set(sessionID, read);
     return read;
+  }
+
+  /**
+   * Records a parent, or its absence, from a complete session record.
+   * Returns whether that removed a completion wrongly shown for a subagent.
+   */
+  private rememberSessionParent(sessionID: string, parentID: string | undefined): boolean {
+    if (!parentID) {
+      if (!this.sessionParentIDs.has(sessionID))
+        this.setSessionMetadata(this.topLevelSessions, sessionID, true);
+      return false;
+    }
+    this.topLevelSessions.delete(sessionID);
+    this.setSessionMetadata(this.sessionParentIDs, sessionID, parentID);
+    return this.deleteCompletedSession(sessionID);
   }
 
   isPlanSession(sessionID: string): boolean {
@@ -714,7 +750,9 @@ export class SessionStateManager {
         changed =
           this.rememberSessionMetadata(
             asRecord(props?.info) ?? undefined,
-            getString(props?.sessionID)
+            getString(props?.sessionID),
+            // Live updates can be partial, so a missing parent there proves nothing.
+            type === 'session.created' || readOrder !== undefined
           ) || changed;
         break;
       }
@@ -1408,7 +1446,8 @@ export class SessionStateManager {
 
   private rememberSessionMetadata(
     info: Record<string, unknown> | undefined,
-    fallbackSessionID?: string
+    fallbackSessionID?: string,
+    complete = false
   ): boolean {
     const sessionID = getString(info?.id) || fallbackSessionID;
     if (sessionID) this.touchSessionMetadata(sessionID);
@@ -1425,8 +1464,8 @@ export class SessionStateManager {
     }
 
     const parentID = getString(info?.parentID);
-    if (sessionID && parentID) {
-      this.setSessionMetadata(this.sessionParentIDs, sessionID, parentID);
+    if (sessionID && (parentID || complete)) {
+      alertChanged = this.rememberSessionParent(sessionID, parentID) || alertChanged;
     }
     const workspaceScope = isSessionWorkspaceScope(info?.workspaceScope)
       ? info.workspaceScope
@@ -1478,6 +1517,7 @@ export class SessionStateManager {
     this.getSessionMetadata(this.sessionDirectories, sessionID);
     this.getSessionMetadata(this.sessionWorkspaceScopes, sessionID);
     this.getSessionMetadata(this.sessionParentIDs, sessionID);
+    this.getSessionMetadata(this.topLevelSessions, sessionID);
     this.getSessionMetadata(this.sessionModes, sessionID);
   }
 
@@ -1609,10 +1649,11 @@ export class SessionStateManager {
     changed = this.deleteFailedSession(sessionID) || changed;
     changed = this.sessionAgents.delete(sessionID) || changed;
     changed = this.sessionTitles.delete(sessionID) || changed;
-    this.titleReads.delete(sessionID);
+    this.sessionReads.delete(sessionID);
     changed = this.sessionDirectories.delete(sessionID) || changed;
     changed = this.sessionWorkspaceScopes.delete(sessionID) || changed;
     changed = this.sessionParentIDs.delete(sessionID) || changed;
+    this.topLevelSessions.delete(sessionID);
     changed = this.sessionModes.delete(sessionID) || changed;
     changed = this.unclaimedInterruptedSessions.delete(sessionID) || changed;
     this.busyStartedAt.delete(sessionID);
@@ -1667,7 +1708,7 @@ export class SessionStateManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.titleReads.clear();
+    this.sessionReads.clear();
     for (const timer of this.deferredPermissionAttention.values()) clearTimeout(timer);
     this.deferredPermissionAttention.clear();
     this.resolvedPendingAttention.permission.clear();
@@ -2130,14 +2171,25 @@ export class SessionStateManager {
     return changed;
   }
 
-  /** Shows a toast, waiting for a missing title only when this host can read it. */
+  /** Shows a toast about a top-level chat, unless the server says it is a subagent. */
+  private notifyTopLevel(sessionID: string, show: () => void, isCurrent?: () => boolean): void {
+    this.notifyWithTitle(
+      sessionID,
+      show,
+      () => !this.isIgnoredBackgroundSession(sessionID) && (isCurrent?.() ?? true),
+      () => this.loadParent(sessionID) ?? this.loadTitle(sessionID)
+    );
+  }
+
+  /** Shows a toast, waiting for missing details only when this host can read them. */
   private notifyWithTitle(
     sessionID: string,
     show: () => void,
-    isCurrent: () => boolean = () => true
+    isCurrent: () => boolean,
+    load: () => Promise<void> | undefined = () => this.loadTitle(sessionID)
   ): void {
     if (!this.notificationGate.shouldShow(sessionID)) return;
-    const read = this.loadTitle(sessionID);
+    const read = load();
     if (!read) {
       show();
       return;
@@ -2173,7 +2225,7 @@ export class SessionStateManager {
 
   private showCompletionNotification(sessionID: string): void {
     if (!this.isPlanSession(sessionID)) return;
-    this.notifyWithTitle(
+    this.notifyTopLevel(
       sessionID,
       () => {
         const message = `Varro has a plan ready for review${this.describeSessionSuffix(sessionID)}.`;
@@ -2186,7 +2238,7 @@ export class SessionStateManager {
   }
 
   private showFailureNotification(sessionID: string, detail: string | undefined): void {
-    this.notifyWithTitle(sessionID, () => {
+    this.notifyTopLevel(sessionID, () => {
       const suffix = this.describeSessionSuffix(sessionID);
       const message = detail?.trim()
         ? `Varro hit an error${suffix}: ${detail.trim()}`

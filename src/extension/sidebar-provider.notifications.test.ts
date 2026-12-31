@@ -305,6 +305,58 @@ describe('SidebarProvider desktop notifications', () => {
       }
     });
 
+    it.each([
+      { kind: 'completed', native: true },
+      { kind: 'completed', native: false },
+      { kind: 'plan-ready', native: true },
+      { kind: 'plan-ready', native: false },
+    ] as const)(
+      'stays quiet when the $kind chat turns out to be a subagent, native=$native',
+      async ({ kind, native }) => {
+        const test = await createHarness();
+        try {
+          await test.vscode.workspace
+            .getConfiguration('varro.notifications')
+            .update('native', native);
+          test.server.request.mockImplementation(async (_method: string, path: string) =>
+            path === '/session/early'
+              ? { id: 'early', parentID: 'root', title: 'Review the fix' }
+              : undefined
+          );
+          if (kind === 'plan-ready') test.state.setSessionAgent('early', 'plan');
+          finishTurn(test.state);
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(titleReads(test.server)).toHaveLength(1);
+          expect(test.show).not.toHaveBeenCalled();
+          expect(test.sound).not.toHaveBeenCalled();
+          expect(test.state.completed.has('early')).toBe(false);
+
+          // The subagent can still ask for input.
+          test.state.handleServerEvent({
+            type: 'question.asked',
+            properties: { id: 'question', sessionID: 'early', questions: [] },
+          });
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(test.sound).toHaveBeenCalledOnce();
+          expect(test.show.mock.calls).toEqual(
+            native
+              ? [
+                  [
+                    expect.objectContaining({
+                      chatTitle: 'Review the fix',
+                      message: 'Your answer is needed',
+                      sessionID: 'early',
+                    }),
+                  ],
+                ]
+              : []
+          );
+        } finally {
+          await test.provider.dispose();
+        }
+      }
+    );
+
     it('keeps a rename that arrives while the title is being read', async () => {
       const test = await createHarness();
       try {
@@ -892,6 +944,12 @@ describe('SidebarProvider desktop notifications', () => {
       let click = (_action: string) => {};
       const pending = new Promise<string>((resolve) => (click = resolve));
       await fail('closed-folder', '/repo/closed', pending);
+      await vi.waitFor(() =>
+        expect(test.vscode.window.showErrorMessage).toHaveBeenLastCalledWith(
+          expect.stringContaining('closed-folder'),
+          'Open Chat'
+        )
+      );
       owner.mockReturnValue(undefined);
       click('Open Chat');
       await vi.waitFor(() =>

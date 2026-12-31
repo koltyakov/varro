@@ -110,13 +110,13 @@ describe('SessionStateManager notifications', () => {
 
   it('names a chat in toasts when its title predates this host', async () => {
     const { workspaceState } = memoryWorkspaceState();
-    const readSessionTitle = vi.fn(async (sessionID: string) => {
+    const readSession = vi.fn(async (sessionID: string) => {
       if (sessionID === 'offline') throw new Error('offline');
-      return sessionID === 'early' ? 'Fuzzy tests' : 'Other chat';
+      return { id: sessionID, title: sessionID === 'early' ? 'Fuzzy tests' : 'Other chat' };
     });
     const manager = new SessionStateManager(
       workspaceState as never,
-      { onStatusChange: vi.fn(), readSessionTitle },
+      { onStatusChange: vi.fn(), readSession },
       { shouldShow: () => true }
     );
     const ask = (id: string, sessionID: string) =>
@@ -142,6 +142,119 @@ describe('SessionStateManager notifications', () => {
       'Open Chat'
     );
     manager.dispose();
+  });
+
+  describe('after a restart while a session is running', () => {
+    /** A second host on the same storage: the event that carried the parent is not repeated. */
+    async function restart(session: Record<string, unknown> | Error) {
+      const { workspaceState } = memoryWorkspaceState();
+      const before = new SessionStateManager(
+        workspaceState as never,
+        { onStatusChange: vi.fn() },
+        { shouldShow: () => true }
+      );
+      emit(before, 'session.created', {
+        info: { id: 'running', parentID: 'root', title: 'Review the fix', directory: '/repo' },
+      });
+      markBusy(before, 'running');
+      await before.persist();
+      before.dispose();
+
+      const readSession = vi.fn(async () => {
+        if (session instanceof Error) throw session;
+        return session;
+      });
+      const manager = new SessionStateManager(
+        workspaceState as never,
+        { onStatusChange: vi.fn(), readSession },
+        { shouldShow: () => true }
+      );
+      // A partial update names the session without saying whether it has a parent.
+      emit(manager, 'session.updated', { info: { id: 'running', title: 'Review the fix' } });
+      markBusy(manager, 'running');
+      return { manager, readSession };
+    }
+    const subagent = { id: 'running', parentID: 'root', title: 'Review the fix' };
+    const chat = { id: 'running', title: 'Review the fix' };
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const finishPlan = (manager: SessionStateManager) => {
+      manager.setSessionAgent('running', 'plan');
+      markIdle(manager, 'running');
+    };
+    const fail = (manager: SessionStateManager) =>
+      emit(manager, 'session.error', {
+        sessionID: 'running',
+        error: { name: 'UnknownError', data: { message: 'Command failed' } },
+      });
+
+    it.each([
+      ['plan-ready', finishPlan],
+      ['error', fail],
+    ] as const)('does not show a %s toast for a subagent', async (_kind, end) => {
+      const { manager, readSession } = await restart(subagent);
+      end(manager);
+      await settle();
+      expect(readSession).toHaveBeenCalledOnce();
+      expect(vscodeMock.window.showInformationMessage).not.toHaveBeenCalled();
+      expect(vscodeMock.window.showErrorMessage).not.toHaveBeenCalled();
+      expect(manager.completed.has('running')).toBe(false);
+      expect(manager.rootSessionIdFor('running')).toBe('root');
+      manager.dispose();
+    });
+
+    it.each([
+      ['a top-level chat', chat],
+      ['a chat the server could not look up', new Error('offline')],
+    ] as const)('still shows plan-ready and error toasts for %s', async (_name, session) => {
+      const { manager } = await restart(session);
+      finishPlan(manager);
+      await settle();
+      expect(vscodeMock.window.showInformationMessage).toHaveBeenCalledExactlyOnceWith(
+        'Varro has a plan ready for review for "Review the fix".',
+        'Open Chat'
+      );
+      markBusy(manager, 'running');
+      fail(manager);
+      await settle();
+      expect(vscodeMock.window.showErrorMessage).toHaveBeenCalledExactlyOnceWith(
+        'Varro hit an error for "Review the fix": Command failed',
+        'Open Chat'
+      );
+      manager.dispose();
+    });
+
+    it('asks the server once per session', async () => {
+      const { manager, readSession } = await restart(chat);
+      finishPlan(manager);
+      await settle();
+      markBusy(manager, 'running');
+      fail(manager);
+      await settle();
+      expect(readSession).toHaveBeenCalledOnce();
+      manager.dispose();
+    });
+
+    it('still asks for permissions and input that a subagent needs', async () => {
+      const { manager } = await restart(subagent);
+      await manager.loadParent('running');
+      expect(manager.rootSessionIdFor('running')).toBe('root');
+      emit(manager, 'question.asked', { id: 'question', sessionID: 'running', questions: [] });
+      emit(manager, 'permission.asked', {
+        id: 'permission',
+        sessionID: 'running',
+        permission: 'bash',
+        patterns: ['npm test'],
+        metadata: {},
+        always: [],
+      });
+      manager.revealPermission('permission');
+      await settle();
+      expect(vscodeMock.window.showWarningMessage.mock.calls).toEqual([
+        ['Varro is waiting for your input for "Review the fix".', 'Open Chat'],
+        ['Varro needs permission approval for "Review the fix".', 'Open Chat'],
+      ]);
+      manager.dispose();
+    });
   });
 
   it('tracks error timestamps without advancing on duplicate errors and resets for new work', () => {

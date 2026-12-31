@@ -4053,7 +4053,7 @@ describe('SidebarProvider editor panels', () => {
     ).sessionState;
     const completePlan = (sessionId: string, title: string) => {
       sessionState.handleServerEvent({
-        type: 'session.updated',
+        type: 'session.created',
         properties: { info: { id: sessionId, title } },
       });
       sessionState.handleServerEvent({

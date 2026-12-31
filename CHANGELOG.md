@@ -12,6 +12,7 @@
 - Connection warnings and other notices share one style. You can dismiss them and copy the details of a slow request.
 - On Windows, servers started by Varro keep running when VS Code reloads its extensions.
 - Forcing an OpenCode restart asks for confirmation and shows how many sessions are running.
+- A subagent that was running while VS Code reloaded no longer sends finished, plan or error notifications as if it were your chat. Subagents still notify you when they need a permission or an answer.
 
 ## 1.6.x - December 2026
 

@@ -34,6 +34,7 @@ function createNotifications() {
     loadWindowFilter: vi.fn<NonNullable<AttentionNotificationHost['loadWindowFilter']>>(),
     titleFor: vi.fn<AttentionNotificationHost['titleFor']>(() => 'Fix tests'),
     loadTitle: vi.fn<AttentionNotificationHost['loadTitle']>(() => undefined),
+    loadParent: vi.fn<AttentionNotificationHost['loadParent']>(() => undefined),
     projectNameFor: vi.fn<AttentionNotificationHost['projectNameFor']>(() => 'Project'),
     reportError: vi.fn<AttentionNotificationHost['reportError']>(),
   };
@@ -114,6 +115,26 @@ describe('AttentionNotifications', () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(test.transport.show).toHaveBeenCalledTimes(Number(settings.native));
     expect(test.transport.playSound).toHaveBeenCalledTimes(Number(settings.sound));
+  });
+
+  it('looks up the parent of a completion that joins while another is being checked', async () => {
+    const test = createNotifications();
+    const reads = new Map(['first', 'late'].map((id) => [id, deferred<void>()]));
+    test.host.loadParent.mockImplementation((id) => reads.get(id)?.promise);
+    test.complete('first');
+    await vi.advanceTimersByTimeAsync(300);
+    test.complete('late');
+    reads.get('first')!.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.transport.show).not.toHaveBeenCalled();
+
+    // The server says the late session is a subagent.
+    test.completionRevisions.delete('late');
+    reads.get('late')!.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(test.transport.show).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionID: 'first', message: 'Response ready' })
+    );
   });
 
   it('batches a burst and does not repeat notifications for pending IDs', async () => {

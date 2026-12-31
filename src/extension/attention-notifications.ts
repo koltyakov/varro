@@ -37,6 +37,8 @@ export interface AttentionNotificationHost {
   titleFor(sessionID: string): string | undefined;
   /** Resolves once a missing title was looked up, or returns undefined when no read is needed. */
   loadTitle(sessionID: string): Promise<void> | undefined;
+  /** The same for whether the session is a subagent, whose completion revision is undefined. */
+  loadParent(sessionID: string): Promise<void> | undefined;
   projectNameFor(sessionID: string): string | undefined;
   reportError(channel: 'sound' | 'native' | 'dismiss', error: Error): void;
 }
@@ -153,7 +155,7 @@ export class AttentionNotifications {
       // A fixed batching window avoids starvation during a continuous stream of asks.
       this.timer = setTimeout(
         () => {
-          void this.loadTitlesAndDeliver();
+          void this.loadSessionsAndDeliver();
         },
         Math.max(300, this.nextDeliveryAt - Date.now())
       );
@@ -181,22 +183,38 @@ export class AttentionNotifications {
     ]);
   }
 
-  private async loadTitlesAndDeliver(): Promise<void> {
+  private async loadSessionsAndDeliver(): Promise<void> {
     // The fired timer keeps this batch reserved, so events that arrive meanwhile join it.
     const timer = this.timer;
-    let sessions = this.queuedSessions();
-    // Only system notifications display a title. Sounds alone need no title lookup.
-    if (this.host.getSettings().native && !this.host.isFocused()) {
-      const reads = [...sessions].flatMap((id) => this.host.loadTitle(id) ?? []);
-      if (reads.length) {
-        await Promise.all(reads);
-        if (this.timer !== timer) return;
-        sessions = this.queuedSessions();
-      }
+    const loaded = new Set<string>();
+    while (!this.host.isFocused()) {
+      const reads = this.missingDetails(loaded);
+      if (!reads.length) break;
+      await Promise.all(reads);
+      if (this.timer !== timer) return;
     }
-    const lookup = this.host.loadWindowFilter?.(sessions);
+    const lookup = this.host.loadWindowFilter?.(this.queuedSessions());
     const include = lookup && (await lookup);
     if (this.timer === timer) this.deliver(include);
+  }
+
+  /** Starts each read once per batch, so a failed one cannot hold up delivery again. */
+  private missingDetails(loaded: Set<string>): Promise<void>[] {
+    const read = (key: string, load: () => Promise<void> | undefined) => {
+      if (loaded.has(key)) return [];
+      loaded.add(key);
+      return load() ?? [];
+    };
+    // Requests from subagents are announced too, so only completions depend on the parent.
+    const parents = [...this.completions.keys()].flatMap((id) =>
+      read(`parent:${id}`, () => this.host.loadParent(id))
+    );
+    // Only system notifications display a title. Sounds alone need no title lookup.
+    if (!this.host.getSettings().native) return parents;
+    const titles = [...this.queuedSessions()].flatMap((id) =>
+      read(`title:${id}`, () => this.host.loadTitle(id))
+    );
+    return [...parents, ...titles];
   }
 
   private deliver(include?: (sessionID: string) => boolean): void {

@@ -319,7 +319,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   public static readonly editorViewType = 'varro.editor';
   private static readonly EXPORT_TIMEOUT_MS = 30_000;
   private static readonly RECYCLE_BIN_CLEANUP_INTERVAL_MS = 60_000;
-  private static readonly NOTIFICATION_TITLE_TIMEOUT_MS = 2_000;
+  private static readonly NOTIFICATION_SESSION_TIMEOUT_MS = 2_000;
   private static readonly SESSION_RECONCILE_INTERVAL_MS = 10_000;
   private static readonly QUEUE_RECONCILE_INTERVAL_MS = 1_000;
   private static readonly SESSION_RECONCILE_GRACE_MS = 10_000;
@@ -657,8 +657,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           );
         },
         onOpenSession: (sessionID) => void this.openNotificationSession(sessionID),
-        readSessionTitle: async (sessionID, directory) => {
-          const signal = AbortSignal.timeout(SidebarProvider.NOTIFICATION_TITLE_TIMEOUT_MS);
+        readSession: async (sessionID, directory) => {
+          const signal = AbortSignal.timeout(SidebarProvider.NOTIFICATION_SESSION_TIMEOUT_MS);
           // A request can wait for a server restart before it observes the signal.
           const session = asRecord(
             await raceAgainstAbort(
@@ -669,9 +669,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
               signal
             )
           );
-          return session?.id === sessionID && typeof session.title === 'string'
-            ? session.title
-            : undefined;
+          return session?.id === sessionID ? session : undefined;
         },
         onSessionDirectoryChange: () => this.scheduleSessionDirectoryReconciliation(),
         isCatalogSessionInWorkspace: (sessionID, workspacePath) =>
@@ -734,6 +732,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         },
         titleFor: (sessionID) => this.sessionState.titleFor(sessionID),
         loadTitle: (sessionID) => this.sessionState.loadTitle(sessionID),
+        loadParent: (sessionID) => this.sessionState.loadParent(sessionID),
         projectNameFor: (sessionID) => {
           const directory =
             this.sessionState.directoryFor(sessionID) ?? this.contextProvider.context.workspacePath;
