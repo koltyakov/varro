@@ -334,11 +334,13 @@ and link the detailed ledger.
 
 Cleanup is part of the run, including retries, failed setup, stopped runs and work delegated to
 another agent. Do it on the controller and **each** worker. Closing VS Code leaves its profile and
-the replay workspace on disk.
+the replay workspace on disk. Apply the [deletion rules](#delete-only-verified-paths) on every
+machine and include them in every cleanup helper's instructions.
 
 1. Before launch, record the run ID, machine, initial worktree status, fixture revision, output
    directories and any newly created checkout, staging path or transfer ID. Give each attempt its
-   own directory. Save `launch-intent.json`, `launch.json` and `run.json` as launches complete.
+   own directory. Record each cleanup root's absolute and resolved paths when you create it.
+   Save `launch-intent.json`, `launch.json` and `run.json` as launches complete.
    Collect the same inventory from helpers before they finish.
 2. Save the draft ledger and requested deliverables locally. Retain the minimal evidence needed for review:
    the input or seed, failing and fixed boundaries, measurements, verdicts, and cleanup receipts.
@@ -367,6 +369,33 @@ the replay workspace on disk.
 
 Use recorded ownership, never a wildcard deletion of temp directories or an age-based sweep.
 `artifacts:prune` does not clean the current run's OS temporary files or worker copies.
+
+### Delete only verified paths
+
+Never build a recursive delete as a command string or pass it through another shell. This includes
+`cmd /c`, `powershell -Command`, `bash -c` and remote commands over `ssh`. Quoting rules differ
+between shells and can change the target. Run a script directly on the machine that holds the
+files. Pass one path as a separate argument, including in Control tasks.
+
+Before each recursive delete, the script must:
+
+1. Match the argument to an absolute path in this run's inventory. Reject empty or relative paths,
+   wildcards and targets selected by searching the filesystem.
+2. Require a real directory. Reject symlinks and junctions at the target. Resolve its parent,
+   then append the directory name. The result must equal the resolved path recorded when this
+   run created the cleanup root or fall strictly inside it. Compare whole path components,
+   never string prefixes.
+3. Reject drive and filesystem roots, home and user profile directories, the system temp directory,
+   shared checkouts and any ancestor of these paths.
+4. List the directory contents. Stop if ownership of any entry is uncertain.
+
+Delete only the verified directory with `fs.rm(path, { recursive: true })` in Node or
+`Remove-Item -LiteralPath $path -Recurse` in a PowerShell script. Verify that the target is gone
+and its parent still exists.
+
+If a check or deletion fails, leave any remaining files in place and report the path. Never retry
+with a broader path, another shell or elevated privileges. If anything outside the target is
+missing, stop all work on that machine and tell the user immediately.
 
 ## Pruning old evidence
 
