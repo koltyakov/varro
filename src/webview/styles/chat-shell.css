@@ -856,8 +856,10 @@ html[data-composer-max-width='wide'] {
 
 .interactive-item-container {
   /* Every visible row contributes half of the same 12px gap used between
-     content blocks inside an assistant turn. */
-  padding: 6px 0;
+     content blocks inside an assistant turn. Collapse reserves read this value. */
+  --interactive-item-block-padding: 6px;
+
+  padding: var(--interactive-item-block-padding) 0;
   display: flex;
   flex-direction: column;
   color: var(--color-vscode-fg);

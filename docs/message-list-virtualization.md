@@ -547,10 +547,13 @@ the deficit. Never add the shortfall to the target or reserve space for summary 
   at the current target.
 - Reserve the shortfall before collapse. For Explored, measure the group below its summary.
   For a tool, measure the detail element named by `aria-controls` and retain the header anchor.
+  For a sent follow-up or long prompt, record the closed row height on opening and reserve the
+  difference on closing. Drop it when width or font changes and reserve all but one line instead.
+  Add the extra top padding a follow-up's reply loses.
 - After restoring geometry, resume previously active follow only at physical bottom. Wait for
-  details or error before judging fit, without prolonging the anchor. Closing tools inspected
-  since pausing also resumes at bottom. A tap may close a tool. Outer scroll input cancels the
-  handoff. Never reattach an already detached reader, editor or focused diff.
+  details or error before judging fit, without prolonging the anchor. Closing tools, Explored,
+  follow-ups and long prompts opened since pausing also resumes at bottom, in any order. Release
+  surplus reserve first. A tap may close them. Outer scroll input cancels the handoff. Never reattach an already detached reader, editor or focused diff.
 - Diff focus pauses follow. Expansion or collapse disengages it. Decide on blur after native event
   propagation. Resume only previously active follow without intervening movement or upward wheel
   intent. Opening an overlay from header or preview hides composer panels. Reserve the loss through
@@ -1014,7 +1017,10 @@ reserves or anchoring.
   [new running and completed edits](../src/webview/components/DeferredContent.test.tsx).
 - Exercise [tool opening, progress, return to bottom and pinned collapse](../e2e/tests/running-command-expand.spec.ts),
   [reserve transfer](../e2e/tests/scroll-expansion-reserve.spec.ts) and [reasoning](../e2e/tests/reasoning-follow.spec.ts)
-  through nested scrolling, remount, completion and the next prompt.
+  through nested scrolling, remount, completion and the next prompt. Toggle
+  [follow-ups and long prompts](../e2e/tests/scroll-disclosure-close.spec.ts) while the list rests
+  on reserved space and check every frame. Without a reserve, a short measurement cannot clamp.
+  Then send more output to verify follow, including after a resize or with Explored also opened.
 
 ### Activity and streaming
 

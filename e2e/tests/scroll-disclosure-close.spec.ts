@@ -157,7 +157,8 @@ async function openReservedTurn(
 }
 
 type Frame = {
-  phase: 'before paint' | 'after paint';
+  id: number;
+  phase: 'painting' | 'after paint';
   open: boolean;
   answer: number;
   row: number;
@@ -165,13 +166,14 @@ type Frame = {
   reserve: number;
 };
 
-/** Runs an action and reads positions on both sides of every paint until the layout settles. */
+/** Runs an action and reads positions during and after every paint until the layout settles. */
 async function recordFrames(toggle: Locator, act: () => Promise<void>): Promise<Frame[]> {
   const recording = await toggle.evaluateHandle((control) => {
     const list = control.closest('.interactive-list')!;
     const answer = list.querySelector('[data-msg-id="previous"] .rendered-markdown p')!;
     const row = control.closest('[data-msg-id]')!;
-    const read = (phase: Frame['phase']): Frame => ({
+    const read = (id: number, phase: Frame['phase']): Frame => ({
+      id,
       phase,
       // Prompt toggles are recreated with their state, so look the control up again.
       open: !!row.querySelector('[aria-expanded="true"]'),
@@ -181,14 +183,24 @@ async function recordFrames(toggle: Locator, act: () => Promise<void>): Promise<
       reserve:
         list.querySelector('.append-scroll-bottom-reserve')?.getBoundingClientRect().height ?? 0,
     });
-    const state = { running: true, frames: [read('after paint')], painted: new MessageChannel() };
-    state.painted.port1.addEventListener('message', () => state.frames.push(read('after paint')));
-    state.painted.port1.start();
+    const state = { running: true, frames: [read(0, 'after paint')] };
+    const painted = new MessageChannel();
+    painted.port1.addEventListener('message', (event: MessageEvent<number>) =>
+      state.frames.push(read(event.data, 'after paint'))
+    );
+    painted.port1.start();
+    let last = 0;
     const tick = () => {
-      // Schedule from the frame itself. A delayed paint message must not skip the next frame.
       if (state.running) requestAnimationFrame(tick);
-      state.frames.push(read('before paint'));
-      state.painted.port2.postMessage(null);
+      const id = (last += 1);
+      // A new observer runs in this frame, after layout and the list's own observers. The message
+      // alone could arrive after the next frame has already corrected the position.
+      const painting = new ResizeObserver(() => {
+        painting.disconnect();
+        state.frames.push(read(id, 'painting'));
+      });
+      painting.observe(list);
+      painted.port2.postMessage(id);
     };
     requestAnimationFrame(tick);
     return state;
@@ -205,10 +217,9 @@ function expectStill(frames: Frame[], opened: boolean) {
   const first = frames[0]!;
   expect(first.open).toBe(!opened);
   expect(frames.at(-1)!.open).toBe(opened);
-  // Both sides of the first paint after the change must have been seen.
-  const change = frames.findIndex((frame) => frame.open === opened);
-  const phases = new Set(frames.slice(change, change + 4).map((frame) => frame.phase));
-  expect(phases.size).toBe(2);
+  // No frame may be missing, or the one that moved could go unseen.
+  const painted = frames.filter((frame) => frame.phase === 'painting').map((frame) => frame.id);
+  expect(painted).toEqual(painted.map((_id, index) => index + 1));
   const moved = frames.filter(
     (frame) =>
       Math.abs(frame.answer - first.answer) > 0.5 ||
@@ -335,7 +346,9 @@ for (const disclosure of ['follow-up', 'long prompt'] as const) {
 }
 
 for (const disclosure of ['follow-up', 'long prompt'] as const) {
-  test(`closing a ${disclosure} after a resize keeps the chat still`, async ({ page }) => {
+  test(`closing a ${disclosure} after a resize keeps the chat still and following`, async ({
+    page,
+  }) => {
     const { toggle } = await openReservedTurn(page, disclosure);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -345,8 +358,78 @@ for (const disclosure of ['follow-up', 'long prompt'] as const) {
     await waitForAnimationFrames(page, 30);
     await expect(toggle).toBeInViewport({ ratio: 1 });
     expectStill(await recordFrames(toggle, () => toggle.click()), false);
+    await expectOutputFollowed(page);
   });
+
+  for (const last of [disclosure, 'Explored'] as const) {
+    test(`follow resumes once Explored and a ${disclosure} are both closed, ${last} last`, async ({
+      page,
+    }) => {
+      const { toggle } = await openReservedTurn(page, disclosure);
+      const explored = page.locator('.assistant-activity-summary').last();
+      const press = async (control: Locator, expanded: boolean) => {
+        // Clicks must not scroll, or the reader rather than the disclosure would own the position.
+        await control.evaluate((element: HTMLElement) => element.click());
+        await expect(control).toHaveAttribute('aria-expanded', String(expanded));
+        await waitForAnimationFrames(page, 20);
+      };
+      await press(toggle, true);
+      await press(explored, true);
+      for (const control of last === 'Explored' ? [toggle, explored] : [explored, toggle])
+        await press(control, false);
+      expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await expectOutputFollowed(page);
+    });
+  }
 }
+
+test('closing Explored resumes follow for later output', async ({ page }) => {
+  await openReservedTurn(page, 'follow-up');
+  const explored = page.locator('.assistant-activity-summary').last();
+  await explored.click();
+  await expect(explored).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(1);
+  await expect(explored).toBeInViewport({ ratio: 1 });
+  await explored.click();
+  await expect(explored).toHaveAttribute('aria-expanded', 'false');
+  await waitForAnimationFrames(page, 5);
+  expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await expectOutputFollowed(page);
+});
+
+test('scrolling while Explored is open cancels follow even after closing it', async ({ page }) => {
+  await openReservedTurn(page, 'follow-up');
+  const list = page.locator('.interactive-list');
+  const explored = page.locator('.assistant-activity-summary').last();
+  await explored.click();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(1);
+  const top = await list.evaluate((element) => element.scrollTop);
+  const box = (await list.boundingBox())!;
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  // Closing then ends exactly at the bottom, which alone must not resume follow.
+  await page.mouse.wheel(0, -10);
+  await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeLessThan(top);
+  await explored.click();
+  await expect(explored).toHaveAttribute('aria-expanded', 'false');
+  await waitForAnimationFrames(page, 10);
+  await replayOutput(page);
+  expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+});
+
+test('closing Explored with a tool open inside it resumes follow', async ({ page }) => {
+  await openReservedTurn(page, 'follow-up');
+  const explored = page.locator('.assistant-activity-summary').last();
+  await explored.click();
+  const tool = page.locator('.assistant-activity-details .tool-invocation-header').first();
+  await tool.click();
+  await expect(tool).toHaveAttribute('aria-expanded', 'true');
+  await waitForAnimationFrames(page, 20);
+  await explored.evaluate((element: HTMLElement) => element.click());
+  await expect(explored).toHaveAttribute('aria-expanded', 'false');
+  await waitForAnimationFrames(page, 5);
+  expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await expectOutputFollowed(page);
+});
 
 for (const first of ['follow-up', 'tool'] as const) {
   test(`follow resumes once a follow-up and a tool are both closed, ${first} first`, async ({
