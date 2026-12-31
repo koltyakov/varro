@@ -1433,6 +1433,9 @@ function SessionListScroll(props: {
   const [contentHeight, setContentHeight] = createSignal(0);
   const [top, setTop] = createSignal(0);
   const range = () => contentHeight() - height();
+  // Scroll offsets can be fractional even though the measured heights are rounded.
+  const hasAbove = createMemo(() => top() > 0);
+  const hasBelow = createMemo(() => range() - top() > 0.5);
   const thumbHeight = () => Math.max(Math.min(24, height() / 2), height() ** 2 / contentHeight());
   const travel = () => height() - thumbHeight();
   const thumbTop = () => (top() / range()) * travel();
@@ -1469,9 +1472,16 @@ function SessionListScroll(props: {
       onScroll={() => setTop(scroll.scrollTop)}
     >
       <Show when={height() > 0 && range() > 0}>
-        <div class="session-list-scrollbar" aria-hidden="true">
+        <div
+          class={[
+            'session-list-scroll-overlay',
+            { 'has-above': hasAbove(), 'has-below': hasBelow() },
+          ]}
+          style={{ '--session-list-height': `${height()}px` }}
+          aria-hidden="true"
+        >
           <div
-            style={{ height: `${height()}px` }}
+            class="session-list-scrollbar"
             onPointerDown={(event) => {
               if (event.button !== 0 || event.pointerType === 'touch') return;
               event.preventDefault();

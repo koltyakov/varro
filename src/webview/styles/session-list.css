@@ -381,12 +381,53 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
 }
 
 /* Keep wheel events on the list without adding the track to its content height. */
-.session-list-scrollbar {
+.session-list-scroll-overlay {
+  --session-scroll-shadow: rgb(0 0 0 / 24%);
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
-  width: 10px;
   height: 0;
+}
+
+body:is(.vscode-light, .vscode-high-contrast-light) .session-list-scroll-overlay {
+  --session-scroll-shadow: rgb(0 0 0 / 8%);
+}
+
+.session-list-scroll-overlay::before,
+.session-list-scroll-overlay::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: min(var(--chat-content-fade-height), var(--session-list-height) / 2);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+  background:
+    linear-gradient(
+      var(--session-scroll-shadow),
+      color-mix(in srgb, var(--session-scroll-shadow) 25%, transparent) 50%,
+      transparent
+    ),
+    linear-gradient(color-mix(in srgb, var(--color-vscode-list-bg) 48%, transparent), transparent);
+}
+
+.session-list-scroll-overlay::after {
+  top: auto;
+  bottom: calc(-1 * var(--session-list-height));
+  transform: scaleY(-1);
+}
+
+.session-list-scroll[data-auto-hide-scrollbar] > .session-list-scroll-overlay.has-above::before,
+.session-list-scroll[data-auto-hide-scrollbar] > .session-list-scroll-overlay.has-below::after {
+  opacity: 1;
+}
+
+.session-list-scrollbar {
+  position: relative;
+  z-index: var(--z-raised);
+  width: 10px;
+  height: var(--session-list-height);
   margin-left: auto;
 }
 
@@ -396,7 +437,7 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   background: var(--scrollbar-thumb-color) padding-box;
 }
 
-.session-list-scroll[data-hide-scrollbar] > .session-list-scrollbar:not(:active) {
+.session-list-scroll[data-hide-scrollbar] .session-list-scrollbar:not(:active) {
   visibility: hidden;
 }
 

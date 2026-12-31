@@ -3,6 +3,47 @@ import { setAutoHideScrollbar, waitForAnimationFrames } from './helpers';
 
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
 
+test('session edge shades persist when hover reveals the scrollbar', async ({ page }) => {
+  await page.setViewportSize({ width: 405, height: 961 });
+  await page.goto('/e2e/harness/index.html?scenario=session-list-load');
+  const list = page.locator('.session-list-scroll:visible').first();
+  const overlay = list.locator('.session-list-scroll-overlay');
+  const thumb = list.locator('.session-list-scrollbar-thumb');
+  const shades = () =>
+    overlay.evaluate((el) =>
+      ['::before', '::after'].map((pseudo) => getComputedStyle(el, pseudo).opacity)
+    );
+  await list.hover();
+  await expect(thumb).toBeVisible();
+  await expect.poll(shades).toEqual(['0', '0']);
+  await setAutoHideScrollbar(page, true);
+  await expect.poll(shades).toEqual(['0', '1']);
+  await page.mouse.wheel(0, 200);
+  await expect.poll(shades).toEqual(['1', '1']);
+  await expect(thumb).toBeHidden();
+  for (const pseudo of ['::before', '::after']) {
+    const style = await overlay.evaluate((el, part) => {
+      const css = getComputedStyle(el, part);
+      return [css.height, css.pointerEvents];
+    }, pseudo);
+    expect(style).toEqual(['16px', 'none']);
+  }
+  const box = (await list.boundingBox())!;
+  await page.mouse.move(box.x + box.width - 40, box.y + box.height / 2);
+  await expect(thumb).toBeVisible();
+  await expect.poll(shades).toEqual(['1', '1']);
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect.poll(shades).toEqual(['1', '0']);
+  await list.hover();
+  await expect(thumb).toBeHidden();
+  await expect.poll(shades).toEqual(['1', '0']);
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect.poll(shades).toEqual(['0', '1']);
+  await page.getByRole('textbox', { name: 'Search sessions' }).fill('Load session 0019');
+  await expect(list.locator('.session-item')).toHaveCount(1);
+  await expect(overlay).toHaveCount(0);
+});
+
 test('Recent keeps its scroll range when returning through unseen rows', async ({ page }) => {
   await page.setViewportSize({ width: 475, height: 1050 });
   await page.goto('/e2e/harness/index.html?scenario=session-list-load');

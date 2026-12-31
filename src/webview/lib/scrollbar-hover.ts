@@ -27,6 +27,8 @@ export function createScrollbarHover(
         kind === 'chat' ? (scroll.closest<HTMLElement>('.interactive-session') ?? scroll) : scroll;
       const reset = () => {
         invalidate();
+        // Session edge shades stay visible when the pointer reveals the thumb.
+        if (kind === 'sessions') scroll.toggleAttribute('data-auto-hide-scrollbar', media.matches);
         scroll.toggleAttribute('data-hide-scrollbar', media.matches);
       };
       const move = (event: PointerEvent) => {
@@ -51,6 +53,7 @@ export function createScrollbarHover(
       media.addEventListener('change', reset, { signal });
       return () => {
         listeners.abort();
+        if (kind === 'sessions') scroll.removeAttribute('data-auto-hide-scrollbar');
         scroll.removeAttribute('data-hide-scrollbar');
       };
     }

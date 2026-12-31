@@ -1,7 +1,7 @@
 {
   "name": "varro",
   "displayName": "Varro: OpenCode Workbench",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "OpenCode agent workbench with project-aware chat, parallel sessions, plan and change review, model and permission controls, commit messages, and usage insights.",
   "categories": [
     "AI",
@@ -106,7 +106,7 @@
     "@solidjs/signals": "2.0.6",
     "@solidjs/web": "2.0.6",
     "cross-spawn": "8.0.0",
-    "dompurify": "3.5.2",
+    "dompurify": "3.5.3",
     "highlight.js": "11.13.0",
     "jsonc-parser": "3.3.1",
     "katex": "0.19.6",
