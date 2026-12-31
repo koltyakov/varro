@@ -717,6 +717,65 @@ test('removing an open tool leaves a reader with unseen output in place', async 
   expect(Math.abs((await answer.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
 });
 
+for (const { lines, follows, turns } of [
+  { lines: 2, follows: true, turns: 8 },
+  { lines: 3, follows: false, turns: 8 },
+  // Long enough to virtualize, which adds spacers and unmounts distant rows.
+  { lines: 2, follows: true, turns: 60 },
+  { lines: 3, follows: false, turns: 60 },
+]) {
+  test(`removing an open tool above ${lines} new lines ${follows ? 'resumes follow once the last is in view' : 'keeps follow paused with the last cut off'}, ${turns} turns`, async ({
+    page,
+  }) => {
+    await openReservedTurn(page, 'follow-up', { turns, query: '&deferParts=60000' });
+    await expect(page.locator('.interactive-list-track.virtualized')).toHaveCount(
+      turns === 60 ? 1 : 0
+    );
+    const { remove } = await openLoadingTool(page);
+    await replay(page, {
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'note',
+          sessionID,
+          messageID: 'answer',
+          type: 'text',
+          // Hard breaks give the same number of lines in every font.
+          text: Array.from({ length: lines }, (_, line) => `Note line ${line + 1}.`).join('  \n'),
+        },
+      },
+    });
+    const note = page.locator('.rendered-markdown p', { hasText: 'Note line 1.' });
+    await expect(note.locator('br')).toHaveCount(lines - 1);
+    await waitForAnimationFrames(page, 60);
+    const read = () =>
+      note.evaluate((element) => {
+        const list = element.closest('.interactive-list')!;
+        const bottom = element.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+        return { bottom, scrollTop: list.scrollTop };
+      });
+    const before = await read();
+    expect(before.bottom).toBeGreaterThan(0);
+    await remove();
+    const after = await read();
+    // Where the removal alone put the last line. Within 20px of the edge, the space below it is
+    // taller than the status row.
+    const end = after.bottom + after.scrollTop - before.scrollTop;
+    if (follows) {
+      expect(end).toBeGreaterThan(-20);
+      expect(end).toBeLessThanOrEqual(0);
+      await expectOutputFollowed(page);
+      return;
+    }
+    expect(end).toBeGreaterThan(1);
+    expect(end).toBeLessThan(20);
+    expect(after.scrollTop).toBe(before.scrollTop);
+    await replayOutput(page);
+    expect((await read()).scrollTop).toBe(before.scrollTop);
+    expect(await getListDistanceFromBottom(page)).toBeGreaterThan(150);
+  });
+}
+
 test('a tool arriving while Explored is open leaves the reader in place', async ({ page }) => {
   await openReservedTurn(page, 'follow-up', { split: 60 });
   const explored = page.locator('.assistant-activity-summary').last();

@@ -560,9 +560,10 @@ the deficit. Never add the shortfall to the target or reserve space for summary 
   details or error before judging fit, without prolonging the anchor. Until outer scroll input
   cancels the pause, closing a tool, Explored, follow-up or long prompt also resumes at bottom.
   Closing does not depend on which were opened, since tools remount when they join Explored. Ignore
-  tools already loading before the pause. Removing an open tool resumes like closing it, unless more
-  than the trailing status row is below the viewport. Release surplus reserve first. A tap may close
-  them. Never reattach an already detached reader, editor or focused diff.
+  tools already loading before the pause. Removing an open tool resumes like closing it when the last
+  output ends in view. Only the status row and spacing may be below the viewport, so measure the
+  output, not the scroll distance. Release surplus reserve first. A tap may close them. Never
+  reattach an already detached reader, editor or focused diff.
 - Diff focus pauses follow. Expansion or collapse disengages it. Decide on blur after native event
   propagation. Resume only previously active follow without intervening movement or upward wheel
   intent. Opening an overlay from header or preview hides composer panels. Reserve the loss through

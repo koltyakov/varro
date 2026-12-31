@@ -3653,7 +3653,7 @@ export function MessageList(
     return true;
   }
 
-  function resumeDisclosureFollow(allowance = 0) {
+  function resumeDisclosureFollow(toolRemoved = false) {
     if (stickyNavigationOwnsScroll() || editingMessage() || diffFocusPauseActive) return;
 
     const pause = pausedDisclosureFollow;
@@ -3679,7 +3679,8 @@ export function MessageList(
       reconcileAppendBottomReserve();
       flush();
     }
-    if (distanceFromBottom() > allowance + 1) return;
+    // The status row returns below a reader who has seen everything else.
+    if (distanceFromBottom() > 1 && !(toolRemoved && isLastOutputVisible())) return;
     clearPausedDisclosureFollow();
     pinnedToBottom = true;
     setAutoScroll(true);
@@ -3701,12 +3702,27 @@ export function MessageList(
     if (remaining.length === pause.openedTools.length) return;
     pause.openedTools = remaining;
     requestAnimationFrame(() => {
-      if (pausedDisclosureFollow !== pause) return;
-      // The status row returns below a reader who has seen everything else.
-      const statusRow = trackRef?.querySelector(':scope > .interactive-loading-row');
-      resumeDisclosureFollow(statusRow?.getBoundingClientRect().height);
+      if (pausedDisclosureFollow === pause) resumeDisclosureFollow(true);
     });
   });
+
+  /** Whether all output ends in view. Only the status row, reserves and spacing may be below. */
+  function isLastOutputVisible() {
+    if (!containerRef || !trackRef) return false;
+    const ends = [...trackRef.children]
+      .filter(
+        (row) =>
+          !row.matches(
+            '.interactive-loading-row, .append-scroll-bottom-reserve, .activity-exit-bottom-reserve'
+          )
+      )
+      .map(
+        (row) =>
+          row.getBoundingClientRect().bottom -
+          (Number.parseFloat(getComputedStyle(row).paddingBottom) || 0)
+      );
+    return Math.max(...ends) <= containerRef.getBoundingClientRect().bottom;
+  }
 
   function distanceFromBottom() {
     if (activityExitBottomTarget !== null && containerRef) {
