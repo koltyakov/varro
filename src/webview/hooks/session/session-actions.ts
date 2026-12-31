@@ -2,7 +2,7 @@ import type { Message, MessageEntry, Part } from '../../types';
 import type { QueuedAttachmentSnapshot } from './session-send';
 import type { ChatModelSelection, SessionWorkspaceTarget } from '../../../shared/protocol';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
-import { beginPrompt, pendingStop, promptStopped } from '../../lib/prompt-admission';
+import { beginPrompt, pendingStop, promptStopped, sendRenewing } from '../../lib/prompt-admission';
 
 type PlanImplementationSendOptions = {
   agent: string;
@@ -174,12 +174,15 @@ export async function runSlashCommandWithDependencies(
     if (promptStopped(messageID)) return false;
     try {
       if (deps.shouldApplyToActiveSession(sessionId)) deps.startLoading();
-      const result = await deps.runSessionCommand(sessionId, {
-        command: name,
-        arguments: args,
-        messageID,
-        ...routing,
-      });
+      const commandSessionId = sessionId;
+      const result = await sendRenewing(messageID, (sentID) =>
+        deps.runSessionCommand(commandSessionId, {
+          command: name,
+          arguments: args,
+          messageID: sentID,
+          ...routing,
+        })
+      );
       if (promptStopped(messageID)) return true;
       if (deps.shouldApplyToActiveSession(sessionId)) {
         options?.onAccepted?.();

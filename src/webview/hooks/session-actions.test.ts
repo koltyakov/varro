@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Message, MessageEntry } from '../types';
+import { HELD_BEFORE_ADMISSION } from '../../shared/opencode-endpoints';
 import {
   implementPlanWithDependencies,
   INIT_PROMPT,
@@ -175,6 +176,40 @@ describe('session-actions helpers', () => {
     });
 
     expect(setError).toHaveBeenCalledWith('Init is only available for blank sessions');
+  });
+
+  it('sends a held slash command again under a newer ID', async () => {
+    const sent: string[] = [];
+    const setError = vi.fn();
+    const result = await runSlashCommandWithDependencies(
+      {
+        getCommandRouting: () => ({ agent: 'ask' }),
+        hasCommand: () => true,
+        getActiveSessionId: () => 'session-1',
+        createSession: vi.fn(async () => null),
+        startLoading: vi.fn(),
+        runSessionCommand: async (_sessionId, input) => {
+          sent.push(String(input.messageID));
+          if (sent.length === 1) throw new Error(HELD_BEFORE_ADMISSION);
+        },
+        shouldApplyToActiveSession: () => true,
+        upsertMessageInfo: vi.fn(),
+        upsertPart: vi.fn(),
+        syncTodosFromMessages: vi.fn(),
+        requestMessageListScrollToBottom: vi.fn(),
+        syncSession: vi.fn(async () => {}),
+        recheckSessionStatus: vi.fn(async () => {}),
+        isSessionRunning: vi.fn(async () => false),
+        stopLoading: vi.fn(),
+        setError,
+      },
+      'test',
+      ''
+    );
+    expect(result).toBe(true);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]! > sent[0]!).toBe(true);
+    expect(setError).not.toHaveBeenCalled();
   });
 
   it('runs slash commands and updates the active session state', async () => {

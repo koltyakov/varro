@@ -2,6 +2,7 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionRule } from '../../shared/opencode-types';
+import { HELD_BEFORE_ADMISSION } from '../../shared/opencode-endpoints';
 import type { DroppedFile } from '../../shared/protocol';
 import {
   assistantMessage,
@@ -1904,7 +1905,10 @@ describe('sendMessage', () => {
       );
       flushSolid();
 
-      clientMocks.sessionSendAsync.mockResolvedValue(undefined);
+      // The host held the first request until another turn ended.
+      clientMocks.sessionSendAsync
+        .mockRejectedValueOnce(new Error(HELD_BEFORE_ADMISSION))
+        .mockResolvedValue(undefined);
       clientMocks.sessionGet.mockResolvedValue(session());
       clientMocks.sessionMessages.mockResolvedValue([]);
       clientMocks.sessionStatus.mockResolvedValue({ 'session-1': { type: 'busy' } });
@@ -1912,7 +1916,10 @@ describe('sendMessage', () => {
       await hookModule.retryMessage('assistant-1');
       flushSolid();
 
-      expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith('session-1', {
+      const sentIds = clientMocks.sessionSendAsync.mock.calls.map(([, body]) => body.messageID);
+      expect(sentIds).toHaveLength(2);
+      expect(sentIds[1] > sentIds[0]).toBe(true);
+      expect(clientMocks.sessionSendAsync).toHaveBeenLastCalledWith('session-1', {
         messageID: expect.stringMatching(/^msg_/),
         parts: [
           {

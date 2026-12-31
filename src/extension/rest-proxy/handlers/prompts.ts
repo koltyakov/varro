@@ -4,7 +4,11 @@ import {
   CURRENT_OPENCODE_ENDPOINTS,
   STOPPED_BEFORE_ADMISSION,
 } from '../../../shared/opencode-endpoints';
-import { createOpenCodeMessageID, toAutomaticMessageID } from '../../../shared/opencode-id';
+import {
+  createOpenCodeMessageID,
+  renewMessageID,
+  toAutomaticMessageID,
+} from '../../../shared/opencode-id';
 import { isExhaustedQuotaMessage } from '../../../shared/quota-continuation';
 import {
   readSessionAgentMetadata,
@@ -120,9 +124,10 @@ export class PromptRequests {
       )
     )
       return null;
+    const messageID = toAutomaticMessageID(createOpenCodeMessageID());
     const body = this.withSessionSystemPrompt(
       {
-        messageID: toAutomaticMessageID(createOpenCodeMessageID()),
+        messageID,
         agent,
         model: { providerID: model.providerID, modelID: model.modelID },
         variant: model.variant,
@@ -134,7 +139,10 @@ export class PromptRequests {
     );
     return async () => {
       signal.throwIfAborted();
-      await this.callbacks.settleSessionRules?.(sessionId, directory, { body, signal });
+      const wasHeld = await this.callbacks.settleSessionRules?.(sessionId, directory, {
+        body,
+        signal,
+      });
       signal.throwIfAborted();
       this.catalog.requireAuthorizedSessionDirectory(sessionId, directory);
       if (this.catalog.isHiddenSession(sessionId)) return;
@@ -146,7 +154,7 @@ export class PromptRequests {
         await this.scope.request(
           'POST',
           CURRENT_OPENCODE_ENDPOINTS.sessionPromptAsync(sessionId),
-          body,
+          wasHeld ? { ...asRecord(body), messageID: renewMessageID(messageID) } : body,
           options
         );
         // Another app may have interrupted the chat just before the prompt got there.

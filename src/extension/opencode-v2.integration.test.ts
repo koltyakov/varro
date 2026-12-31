@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { asRecord, isNumber, isString, type UnknownRecord } from '../shared/type-utils';
 import { parseServerEvent } from '../shared/protocol';
 import { parseHealthResponse } from '../shared/health';
+import { createOpenCodeMessageID, renewMessageID } from '../shared/opencode-id';
 import {
   getSessionPermissionRulesForMode,
   readPermissionRules,
@@ -3680,10 +3681,11 @@ describe.skipIf(!binary)('agent rules saved in a V1 session', () => {
   }
 
   /** Sends a message and returns the tools that the model gets, and the state of the one it calls. */
-  async function send(id: string, agent: string, text: string) {
+  async function send(id: string, agent: string, text: string, messageID?: string) {
     const previous = (await request('GET', `/session/${id}/message`)) as MessageEntry[];
     const start = adapter.modelRequests.length;
     await request('POST', `/session/${id}/prompt_async`, {
+      messageID,
       agent,
       model,
       parts: [{ type: 'text', text }],
@@ -3745,6 +3747,35 @@ describe.skipIf(!binary)('agent rules saved in a V1 session', () => {
       expect(await settle(id, 'ask')).toBe('unchanged');
     }
   );
+
+  // The ID of a held message is older than the reply of the turn it waited for.
+  it('answers a held message only under a new ID before 1.18.15', async (context) => {
+    if (adapter.transport.version !== 1) return context.skip();
+    const id = await createSession('build');
+    const messageID = createOpenCodeMessageID();
+    await send(id, 'build', 'Another turn');
+    expect(await settle(id, 'ask')).toBe('replaced');
+
+    const { version } = await adapter.transport.readHealthInfo();
+    if (compareVersions(version ?? '0', '1.18.15') < 0) {
+      const start = adapter.modelRequests.length;
+      await request('POST', `/session/${id}/prompt_async`, {
+        messageID,
+        agent: 'ask',
+        model,
+        parts: [{ type: 'text', text: shell }],
+      });
+      await delay(2000);
+      expect(asRecord(await request('GET', '/session/status'))?.[id]).toBeUndefined();
+      expect(adapter.modelRequests).toHaveLength(start);
+    }
+
+    const { tools, call } = await send(id, 'ask', shell, renewMessageID(messageID));
+    expect(call).toBeUndefined();
+    expect(tools).toContain('read');
+    expect(restricted.filter((name) => tools.has(name))).toEqual([]);
+    expect(splitSessionPermissionRules(await readSession(id)).own).toEqual([denial]);
+  }, 90000);
 
   it('gives Build and its subagents their tools back when Ask rules were saved', async (context) => {
     if (adapter.transport.version !== 1) return context.skip();

@@ -169,6 +169,13 @@ export function createQueueDispatch(deps: QueueOptions) {
           targetSessionId: item.sessionId,
           workspaceDirectory,
           queuedMessageDispatch: { itemId: item.id, lease: dispatchLease! },
+          renewQueuedDispatch: async (renewedId) => {
+            replaceQueuedMessage(item.id, { ...item, messageId: renewedId });
+            dispatchLease = await claimQueuedMessageDispatch(item);
+            if (dispatchLease === null)
+              throw new Error('Could not claim queued message dispatch. Try again.');
+            return { itemId: item.id, lease: dispatchLease };
+          },
         };
         if (item.followupTitle) {
           options.followupTitle = item.followupTitle;

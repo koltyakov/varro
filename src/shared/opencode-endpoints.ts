@@ -14,3 +14,6 @@ export function parseSessionPromptEndpoint(path: string): string | null {
 }
 
 export const STOPPED_BEFORE_ADMISSION = 'Stopped before sending.';
+
+/** Never reached OpenCode. Another turn ran since its message ID was made, so it needs a new one. */
+export const HELD_BEFORE_ADMISSION = 'Another response finished first. Send the message again.';

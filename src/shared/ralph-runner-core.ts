@@ -97,12 +97,13 @@ export type RalphRunnerPorts = {
     signal: AbortSignal,
     workspaceDirectory: string
   ): Promise<string>;
+  /** Resolves to the message ID if the prompt had to wait and was sent under a new one. */
   sendPrompt(
     sessionId: string,
     body: RalphSendBody,
     signal: AbortSignal,
     workspaceDirectory: string
-  ): Promise<void>;
+  ): Promise<string | void>;
   abortSession(sessionId: string, signal: AbortSignal, workspaceDirectory: string): Promise<void>;
   listSessions(signal: AbortSignal, workspaceDirectory: string): Promise<RalphSessionSummary[]>;
   listMessages(
@@ -655,7 +656,7 @@ export function createRalphRunner(ports: RalphRunnerPorts): RalphRunner {
     prompt: string,
     config: RalphConfig,
     messageID: string
-  ): Promise<void> {
+  ): Promise<string | void> {
     const body: RalphSendBody = {
       messageID,
       parts: [{ type: 'text', text: prompt }],
@@ -668,7 +669,7 @@ export function createRalphRunner(ports: RalphRunnerPorts): RalphRunner {
       }
     }
     if (config.agent) body.agent = config.agent;
-    await awaitPort(
+    return await awaitPort(
       state,
       (signal) => ports.sendPrompt(childId, body, signal, state.workspaceDirectory),
       () => abortChildSession(state, childId, true),
@@ -686,12 +687,11 @@ export function createRalphRunner(ports: RalphRunnerPorts): RalphRunner {
     // between the send resolving and the wait subscription being attached.
     const messageID = createOpenCodeMessageID();
     const pollingReady = createDeferred<void>();
-    const idlePromise = waitForIdle(state, childId, {
-      pollingReady: pollingReady.promise,
-      promptMessageID: messageID,
-    });
+    const awaited = { pollingReady: pollingReady.promise, promptMessageID: messageID };
+    const idlePromise = waitForIdle(state, childId, awaited);
     try {
-      await sendPrompt(state, childId, prompt, config, messageID);
+      const renewedID = await sendPrompt(state, childId, prompt, config, messageID);
+      if (renewedID) awaited.promptMessageID = renewedID;
       pollingReady.resolve();
       throwIfRunCancelled(state);
       const idleResult = await idlePromise;

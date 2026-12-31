@@ -33,6 +33,12 @@ export function isAutomaticMessageID(messageID: string): boolean {
   return messageID.endsWith(AUTOMATIC_SUFFIX);
 }
 
+/** A newer ID for the same prompt. */
+export function renewMessageID(messageID: string): string {
+  const renewed = createOpenCodeMessageID();
+  return isAutomaticMessageID(messageID) ? toAutomaticMessageID(renewed) : renewed;
+}
+
 function randomBase62(length: number): string {
   const bytes = new Uint8Array(length);
   if (globalThis.crypto?.getRandomValues) {

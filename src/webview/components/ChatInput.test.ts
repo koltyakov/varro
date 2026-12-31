@@ -1139,6 +1139,7 @@ function queuedDispatchOptions(itemId: string, targetSessionId: string) {
     preserveComposer: true,
     targetSessionId,
     queuedMessageDispatch: { itemId, lease: expect.any(Number) },
+    renewQueuedDispatch: expect.any(Function),
   };
 }
 
@@ -1163,6 +1164,7 @@ function queuedSteerOptions(itemId: string) {
     preserveComposer: true,
     targetSessionId: 'session-1',
     queuedMessageDispatch: { itemId, lease: expect.any(Number) },
+    renewQueuedDispatch: expect.any(Function),
   };
 }
 
@@ -7488,6 +7490,7 @@ describe('ChatInput', () => {
         preserveComposer: true,
         targetSessionId: 'session-1',
         queuedMessageDispatch: { itemId: 'q1', lease: expect.any(Number) },
+        renewQueuedDispatch: expect.any(Function),
       };
       if (followupTitle) Object.assign(expectedOptions, { followupTitle, omitContext: true });
       expect(sendMessageMock).toHaveBeenCalledWith('Implement the plan', expectedOptions);
@@ -8203,6 +8206,38 @@ describe('ChatInput', () => {
       else expect(sentId).toBe('msg_attempted');
       // The next check has to look for the ID that was sent.
       expect(state.queuedMessages[0]?.messageId).toBe(sentId);
+      sending.resolve(true);
+      await settle();
+      expect(state.queuedMessages).toEqual([]);
+    }
+  );
+
+  it.each(['queue', 'steer'] as const)(
+    'saves the new ID of a held %s before it is sent again',
+    async (mode) => {
+      if (mode === 'steer') setupLoadingActiveTurn();
+      else {
+        vi.useFakeTimers();
+        setStateAndFlush('activeSessionId', 'session-1');
+        setState(storePath('sessionStatus', 'session-1', { type: 'idle' }));
+        flushSolid();
+      }
+      setStateAndFlush('queuedMessages', [{ id: 'q1', sessionId: 'session-1', text: 'Send me' }]);
+      const sending = createDeferred<boolean>();
+      sendMessageMock.mockReturnValue(sending.promise);
+
+      renderChatInput();
+      if (mode === 'steer') clickSelectorAndFlush('[aria-label="Send as Steer"]');
+      else await vi.advanceTimersByTimeAsync(300);
+      await settle();
+      const options = sendMessageMock.mock.calls[0]?.[1];
+      const renewed = await options?.renewQueuedDispatch?.('msg_renewed');
+      flushSolid();
+
+      // If this send is not confirmed either, the next check looks for the ID that was sent.
+      expect(state.queuedMessages[0]?.messageId).toBe('msg_renewed');
+      expect(renewed).toEqual({ itemId: 'q1', lease: expect.any(Number) });
+      expect(renewed?.lease).not.toBe(options?.queuedMessageDispatch?.lease);
       sending.resolve(true);
       await settle();
       expect(state.queuedMessages).toEqual([]);
@@ -9245,6 +9280,7 @@ describe('ChatInput', () => {
       preserveComposer: true,
       targetSessionId: 'session-1',
       queuedMessageDispatch: { itemId: 'q1', lease: expect.any(Number) },
+      renewQueuedDispatch: expect.any(Function),
     });
     expect(state.queuedMessages.map((item) => item.id)).toEqual(['q1', 'q2']);
 
@@ -9269,6 +9305,7 @@ describe('ChatInput', () => {
       {
         ...sendMessageMock.mock.calls[0]?.[1],
         queuedMessageDispatch: { itemId: 'q1', lease: expect.any(Number) },
+        renewQueuedDispatch: expect.any(Function),
       },
     ]);
     expect(retryDispatch?.lease).not.toBe(firstDispatch?.lease);
@@ -9568,6 +9605,7 @@ describe('ChatInput', () => {
         preserveComposer: true,
         targetSessionId: 'session-1',
         queuedMessageDispatch: { itemId: 'q1', lease: expect.any(Number) },
+        renewQueuedDispatch: expect.any(Function),
       };
       if (followupTitle) Object.assign(expectedOptions, { followupTitle, omitContext: true });
       expect(sendMessageMock).toHaveBeenCalledWith('test 2', expectedOptions);
@@ -10605,6 +10643,7 @@ describe('ChatInput', () => {
       preserveComposer: true,
       targetSessionId: 'session-1',
       queuedMessageDispatch: { itemId: expect.any(String), lease: expect.any(Number) },
+      renewQueuedDispatch: expect.any(Function),
     });
     expect(state.queuedMessages).toEqual([]);
   });

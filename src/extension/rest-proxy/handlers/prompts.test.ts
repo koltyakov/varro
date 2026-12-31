@@ -24,6 +24,7 @@ import { QueuedMessageStore } from '../../queued-message-store';
 
 import type { Persistence } from '../../../shared/persistence';
 import { asRecord, isString } from '../../../shared/type-utils';
+import { createOpenCodeMessageID, isAutomaticMessageID } from '../../../shared/opencode-id';
 describe('RestProxy prompts', () => {
   it('persists workspace scope in OpenCode session metadata', async () => {
     const { proxy, callbacks } = createProxy();
@@ -380,6 +381,7 @@ describe('RestProxy prompts', () => {
 
   it.each([
     'ready',
+    'held',
     'busy',
     'retry',
     'new message',
@@ -428,6 +430,7 @@ describe('RestProxy prompts', () => {
     });
     const settleSessionRules = vi.fn(async () => {
       if (condition === 'unconfirmed rules') throw new Error('Rules are not confirmed');
+      return condition === 'held';
     });
     const { proxy } = createProxy({ server: serverWith(request), settleSessionRules });
     const send = await proxy.prepareQuotaContinuation(entry, new AbortController().signal);
@@ -438,9 +441,14 @@ describe('RestProxy prompts', () => {
         signal: expect.any(AbortSignal),
       });
       expect(request.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
-    } else if (condition === 'ready') {
+    } else if (condition === 'ready' || condition === 'held') {
       expect(send).toBeTypeOf('function');
+      const preparedBefore = createOpenCodeMessageID();
       await send?.();
+      const body = asRecord(request.mock.calls.map((call: unknown[]) => call[2]).find(Boolean));
+      const messageID = String(body?.messageID);
+      expect(isAutomaticMessageID(messageID)).toBe(true);
+      expect(messageID > preparedBefore).toBe(condition === 'held');
       expect(request).toHaveBeenCalledWith(
         'POST',
         '/session/session-1/prompt_async',

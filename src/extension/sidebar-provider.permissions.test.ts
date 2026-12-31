@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-chained-type-assertions, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These tests deliberately model malformed permission events and inspect controlled provider internals. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PermissionRule, Session } from '../shared/opencode-types';
+import { HELD_BEFORE_ADMISSION } from '../shared/opencode-endpoints';
 import { getSessionPermissionRulesForMode } from '../shared/permission-rules';
 import { asRecord } from '../shared/type-utils';
 import type { PermissionMode } from '../shared/protocol';
@@ -1680,7 +1681,7 @@ describe('SidebarProvider permission replay', () => {
           | { mode: PermissionMode; defaultPermission?: PermissionRule[] }
           | { sessionId: string; rules: PermissionRule[]; defaultPermission: PermissionRule[] }
           | { reply: string }
-          | { agent: string; parts: { type: string; text: string }[] }
+          | { messageID?: string; agent: string; parts: { type: string; text: string }[] }
           | { command: string; arguments: string; agent: string },
         fails = false
       ) => {
@@ -1736,10 +1737,10 @@ describe('SidebarProvider permission replay', () => {
         undoMessages: () => {
           revert = { messageID: 'message-1' };
         },
-        send: (fails = false, sender = 'build') =>
+        send: (fails = false, sender = 'build', messageID?: string) =>
           post(
             '/session/session-1/prompt_async',
-            { agent: sender, parts: [{ type: 'text', text: 'Continue' }] },
+            { messageID, agent: sender, parts: [{ type: 'text', text: 'Continue' }] },
             fails
           ),
         runCommand: (fails = false) =>
@@ -2102,6 +2103,25 @@ describe('SidebarProvider permission replay', () => {
 
           session.finishTurn();
           await sending;
+          expect(session.sent()).toHaveLength(2);
+          expect(inForce(session.rules())).toEqual([approval]);
+        });
+
+        it('return a held message to its sender for a new ID', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.send();
+          await session.selectMode('default', build);
+          await session.approve();
+
+          const sending = session.send(true, 'ask', 'msg_before');
+          await waitForRetry(session.requests);
+          session.finishTurn();
+          expect(await sending).toMatchObject({ payload: { error: HELD_BEFORE_ADMISSION } });
+          // The rules are settled, but V1 would not answer the old ID.
+          expect(session.sent()).toHaveLength(1);
+          expect(inForce(session.rules())).toEqual([approval]);
+
+          await session.send(false, 'ask', 'msg_after');
           expect(session.sent()).toHaveLength(2);
           expect(inForce(session.rules())).toEqual([approval]);
         });

@@ -10,6 +10,13 @@ import type {
   PermissionMode,
 } from '../../shared/protocol';
 import { getSessionPermissionRulesForMode } from '../../shared/permission-rules';
+import { HELD_BEFORE_ADMISSION } from '../../shared/opencode-endpoints';
+import {
+  createOpenCodeMessageID,
+  isAutomaticMessageID,
+  toAutomaticMessageID,
+} from '../../shared/opencode-id';
+import { beginPrompt, markPromptStopped } from '../lib/prompt-admission';
 import { v1Action, v2Rules } from '../../extension/opencode/v2/projection';
 import { parseInlineProblem, problemReferenceMarker } from '../lib/editor-problems';
 import type { ClipboardImage, NativePdfAttachment } from '../lib/app-state-types';
@@ -1590,6 +1597,90 @@ describe('session-send helpers', () => {
     expect(syncSessionMcps.mock.invocationCallOrder[0]).toBeLessThan(
       sendAsync.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER
     );
+  });
+
+  describe('a prompt that the host held until another turn ended', () => {
+    const held = () => Promise.reject(new Error(HELD_BEFORE_ADMISSION));
+    const payload = () => ({
+      body: {
+        parts: [{ type: 'text' as const, text: 'hello' }],
+        model: { providerID: 'openai', modelID: 'gpt-4o' },
+      },
+      effectiveModel: { providerID: 'openai', modelID: 'gpt-4o' },
+    });
+
+    it('is sent again under a newer ID, which replaces the old one everywhere', async () => {
+      const sent: SessionSendBody[] = [];
+      const sendAsync = vi.fn((_id: string, body: SessionSendBody) => {
+        sent.push(body);
+        return sent.length === 1 ? held() : Promise.resolve();
+      });
+      const shown = new Set<string>();
+      const confirmed: string[] = [];
+      const setError = vi.fn();
+      const messageId = toAutomaticMessageID(createOpenCodeMessageID());
+
+      const result = await sendMessageWithDependencies(
+        sendDeps({
+          buildSendPayload: payload,
+          sendAsync,
+          setError,
+          appendOptimisticMessage: (entry) => shown.add(entry.info.id),
+          removeOptimisticMessage: (id) => shown.delete(id),
+        }),
+        'hello',
+        {
+          messageId,
+          queuedMessageDispatch: { itemId: 'q1', lease: 1 },
+          renewQueuedDispatch: async () => ({ itemId: 'q1', lease: 2 }),
+          onUnconfirmed: (prompt) => () => confirmed.push(prompt.messageId),
+        }
+      );
+
+      expect(result).toBe(true);
+      expect(sent).toHaveLength(2);
+      const renewed = String(sent[1]?.messageID);
+      expect(sent[0]?.messageID).toBe(messageId);
+      expect(renewed > messageId).toBe(true);
+      expect(isAutomaticMessageID(renewed)).toBe(true);
+      expect(sent.map((body) => body.queuedMessageDispatch?.lease)).toEqual([1, 2]);
+      expect([...shown]).toEqual([renewed]);
+      expect(confirmed).toEqual([renewed]);
+      expect(setError).not.toHaveBeenCalledWith(expect.any(String));
+    });
+
+    it('is not sent again after a Stop', async () => {
+      const messageId = createOpenCodeMessageID();
+      const finish = beginPrompt(messageId, 'session-1');
+      const sendAsync = vi.fn(() => {
+        markPromptStopped(messageId);
+        return held();
+      });
+      const result = await sendMessageWithDependencies(
+        sendDeps({ buildSendPayload: payload, sendAsync }),
+        'hello',
+        { messageId }
+      );
+      finish();
+      expect(result).toBe(false);
+      expect(sendAsync).toHaveBeenCalledOnce();
+    });
+
+    it('stays unsent when its queue entry cannot be claimed again', async () => {
+      const sendAsync = vi.fn(held);
+      const setError = vi.fn();
+      const result = await sendMessageWithDependencies(
+        sendDeps({ buildSendPayload: payload, sendAsync, setError }),
+        'hello',
+        {
+          queuedMessageDispatch: { itemId: 'q1', lease: 1 },
+          renewQueuedDispatch: () => Promise.reject(new Error('Could not claim')),
+        }
+      );
+      expect(result).toBe(false);
+      expect(sendAsync).toHaveBeenCalledOnce();
+      expect(setError).toHaveBeenLastCalledWith(expect.stringContaining('Could not claim'));
+    });
   });
 
   it.each([undefined, 'Inspect parser failures'])(

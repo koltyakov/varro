@@ -222,7 +222,7 @@ function createHost(options?: {
   readFile?: (path: string, options?: unknown) => Promise<string | null>;
   getOpenWorkspaceRoot?: (path: string) => string | null;
   ensureServerStarted?: () => Promise<unknown>;
-  settleSessionRules?: (sessionID: string) => Promise<void>;
+  settleSessionRules?: (sessionID: string) => Promise<boolean>;
 }) {
   const server = new FakeServer();
   const { persistence } = options?.persistence
@@ -239,7 +239,7 @@ function createHost(options?: {
     persistence,
     ensureServerStarted,
     broadcastState: (payload) => broadcasts.push(payload),
-    settleSessionRules: options?.settleSessionRules ?? (async () => {}),
+    settleSessionRules: options?.settleSessionRules ?? (async () => false),
   });
   return { host, server, persistence, broadcasts, ensureServerStarted };
 }
@@ -1270,9 +1270,12 @@ describe('RalphHost', () => {
     expect(promptCount).toBe(2);
   });
 
-  it('treats an omitted status as idle when the child still exists and SSE is lost', async () => {
+  it.each([
+    { name: '', wasHeld: false },
+    { name: ' after a held prompt got a new ID', wasHeld: true },
+  ])('treats an omitted status as idle when SSE is lost$name', async ({ wasHeld }) => {
     useLateWorkClock();
-    const { host, server } = createHost();
+    const { host, server } = createHost({ settleSessionRules: async () => wasHeld });
     const config = createConfig();
     let promptMessageID = '';
     server.request.mockImplementation(async (method: string, path: string, body?: unknown) => {

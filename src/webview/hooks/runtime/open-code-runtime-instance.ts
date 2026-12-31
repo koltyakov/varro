@@ -222,6 +222,7 @@ export type SendMessageOptions = {
   workspaceDirectory?: string;
   newSessionWorkspace?: SessionWorkspaceTarget;
   queuedMessageDispatch?: { itemId: string; lease: number };
+  renewQueuedDispatch?: (messageId: string) => Promise<{ itemId: string; lease: number }>;
   detachComposer?: boolean;
   onBlockedByEarlierSend?: (unsent: readonly string[]) => void;
   onStopped?: () => void;

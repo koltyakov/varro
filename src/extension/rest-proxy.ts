@@ -20,7 +20,7 @@ import {
   type OpenCodeResponseMetadata,
 } from './open-code-transport';
 import { nextReadOrder } from './read-order';
-import { STOPPED_BEFORE_ADMISSION } from '../shared/opencode-endpoints';
+import { HELD_BEFORE_ADMISSION, STOPPED_BEFORE_ADMISSION } from '../shared/opencode-endpoints';
 import { PromptAdmissions } from './prompt-admissions';
 import { asRecord } from './sidebar-provider-utils';
 import { OpenCodeConfigService } from './opencode-config-service';
@@ -957,15 +957,16 @@ export class RestProxy {
           }
         }
       }
-      if (sendSession)
-        await this.callbacks.settleSessionRules?.(
+      const wasHeld =
+        sendSession &&
+        (await this.callbacks.settleSessionRules?.(
           sendSession,
           explicitWorkspaceDirectory ??
             this.catalog.getCurrentWorkspaceResolutionRoot() ??
             this.catalog.getCurrentWorkspacePath() ??
             undefined,
           { body: payload.body, isCommand: !promptSessionID, signal: requestSignal }
-        );
+        ));
       if (promptSessionID && promptWorkspaceDirectory) {
         forwardedBody = this.prompts.withSessionSystemPrompt(
           forwardedBody,
@@ -975,6 +976,8 @@ export class RestProxy {
         );
       }
       if (sendSession) await this.promptAdmissions.admit(sendSession, started);
+      // The view, the queue and later checks all find a message by its ID, so its sender renews it.
+      if (wasHeld && typeof messageID === 'string') throw new Error(HELD_BEFORE_ADMISSION);
       const promptAttempt = promptSessionID
         ? this.callbacks.sessionState.markSessionBusy(promptSessionID)
         : undefined;

@@ -4369,12 +4369,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
    * Agent rules from a change to Default are removed too, or they would apply to any other agent.
    *
    * On V2, saving the Auto rules again makes the adapter add the denials that are configured now.
+   *
+   * Returns true if the message waited for another turn. It then needs a new ID: V1 before 1.18.15
+   * does not answer a message whose ID is older than the last reply.
    */
   private async settleSessionRules(
     sessionID: string,
     directory?: string,
     send?: SessionSend
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (this.server.apiVersion === 2) {
       await this.enqueuePermissionModeOperation(sessionID, async () => {
         const { rules, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
@@ -4386,11 +4389,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           { directory }
         );
       });
-      return;
+      return false;
     }
-    if (this.server.apiVersion !== 1) return;
+    if (this.server.apiVersion !== 1) return false;
     const deadline = Date.now() + V1_RULES_WAIT_MS;
-    while (true) {
+    for (let wasHeld = false; ; wasHeld = true) {
       const result = await this.enqueuePermissionModeOperation(sessionID, async () => {
         const { session } = await this.loadSessionPermissionLayers(sessionID, directory);
         const settled = await settleV1SessionRules(this.v1RuleServer(session, directory), session, {
@@ -4402,7 +4405,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         if (settled === 'replaced') this.sessionsWithRemovedRules.delete(sessionID);
         return settled;
       });
-      if (result !== 'blocked') return;
+      if (result !== 'blocked') return wasHeld;
       if (Date.now() >= deadline)
         throw new Error(
           'This chat still has permission rules of another agent, and Varro cannot remove them now. If a response is running, wait for it to finish or stop it. Then send again.'

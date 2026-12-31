@@ -17,6 +17,7 @@ import type { Persistence } from '../shared/persistence';
 import type { PermissionRule } from '../shared/opencode-types';
 import { isSameWorkspacePath } from '../shared/workspace-path';
 import { normalizeModelVariant } from '../shared/model-variant';
+import { renewMessageID } from '../shared/opencode-id';
 import {
   createRalphRunner,
   type RalphMessageEntry,
@@ -314,7 +315,11 @@ export class RalphHost {
       persistence: Persistence;
       ensureServerStarted(): Promise<unknown>;
       broadcastState(payload: RalphStatePayload): void;
-      settleSessionRules(sessionID: string, directory?: string, send?: SessionSend): Promise<void>;
+      settleSessionRules(
+        sessionID: string,
+        directory?: string,
+        send?: SessionSend
+      ): Promise<boolean>;
     }
   ) {
     this.store = new HostRalphStore(deps.persistence, () => this.broadcast());
@@ -331,20 +336,22 @@ export class RalphHost {
         return sessionID;
       },
       sendPrompt: async (sessionId, body, signal, workspaceDirectory) => {
-        await this.deps.settleSessionRules(
+        const wasHeld = await this.deps.settleSessionRules(
           sessionId,
           this.requireWorkspaceDirectory(workspaceDirectory),
           { body, signal }
         );
         signal.throwIfAborted();
+        const renewedID = wasHeld ? renewMessageID(body.messageID) : undefined;
         // Core observes this promise after cancellation so a prompt admitted
         // late can trigger a second abort.
         await this.request(
           'POST',
           `/session/${encodeURIComponent(sessionId)}/prompt_async`,
-          body,
+          renewedID ? { ...body, messageID: renewedID } : body,
           workspaceDirectory
         );
+        return renewedID;
       },
       abortSession: async (sessionId, signal, workspaceDirectory) => {
         await this.request(

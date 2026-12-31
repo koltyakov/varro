@@ -262,7 +262,8 @@ export interface RestProxyCallbacks {
     directory?: string
   ): Promise<boolean>;
   /** Waits until the V1 rules of a session are complete. Rejects when no message may be sent. */
-  settleSessionRules?(sessionID: string, directory?: string, send?: SessionSend): Promise<void>;
+  /** Resolves to true if the message had to wait and needs a new ID. */
+  settleSessionRules?(sessionID: string, directory?: string, send?: SessionSend): Promise<boolean>;
   updatePermissionRulesForSession?(
     sessionID: string,
     rules: PermissionRule[],

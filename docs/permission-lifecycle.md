@@ -135,6 +135,9 @@ mode's rules followed by the user's in Auto and Full when an earlier agent's den
   message's agent, no other agent's denial remains, and a running turn uses that agent. Otherwise
   wait up to 10 seconds outside the rule queue, so the turn can still get approvals, then fail.
   Undone messages fail at once.
+- A message that waited needs a new ID: V1 before 1.18.15 never answers one that is older than the
+  last reply. The host rejects it with `HELD_BEFORE_ADMISSION` instead of changing the ID, so its
+  sender can move the queue entry, shown message and arrival check to the new ID before sending again.
 - Leave the ask-by-default fallback in place. Leftover denials in Auto, Full and the fallback affect
   only subagents, so an impossible replacement waits for a later send.
 
