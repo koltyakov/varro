@@ -71,6 +71,14 @@ export function parseSelectedModel(value: unknown): ChatModelSelection | null {
   return model;
 }
 
+/** The model of the chat a request came from. Null when that chat has none yet. */
+export function parseRequestChatModel(value: unknown): ChatModelSelection | null {
+  if (value === undefined || value === null) return null;
+  const model = parseSelectedModel(value);
+  if (!model) throw new Error('Invalid chat model');
+  return model;
+}
+
 function parseStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const result: string[] = [];

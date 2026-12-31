@@ -74,6 +74,31 @@ describe('createActiveCommandTitle', () => {
     expect(row.text()).toBe('command');
   });
 
+  it("sends the open chat's model, not the one last picked elsewhere", async () => {
+    const opus = { providerID: 'claude-agent', modelID: 'opus' };
+    setState(storePath('selectedModel', { providerID: 'openai', modelID: 'gpt-6-sol' }));
+    setState(storePath('sessionSelectedModels', { ses_one: { ...opus, variant: 'high' } }));
+    flush();
+    mount(() => running());
+    await advance(3_100);
+    expect(client.varro.shellTitle).toHaveBeenLastCalledWith(
+      { command: 'npm test', sessionID: 'ses_one', chatModel: opus },
+      expect.anything()
+    );
+  });
+
+  it("falls back to the composer's model, or to none", async () => {
+    mount(() => running('npm test'));
+    await advance(3_100);
+    expect(vi.mocked(client.varro.shellTitle).mock.lastCall?.[0].chatModel).toBeNull();
+    const sol = { providerID: 'openai', modelID: 'gpt-6-sol' };
+    setState(storePath('selectedModel', sol));
+    flush();
+    mount(() => running('npm run dev'));
+    await advance(3_100);
+    expect(vi.mocked(client.varro.shellTitle).mock.lastCall?.[0].chatModel).toEqual(sol);
+  });
+
   it('asks nothing for a command that finishes sooner', async () => {
     const [active, setActive] = createSignal<ReturnType<Source>>(running());
     mount(active);

@@ -699,6 +699,7 @@ describe('CommitMessageService', () => {
 
     const directory = 'directory=%2Frepo%20with%20spaces';
     expect(request.mock.calls.map(([method, path]) => [method, path])).toEqual([
+      ['GET', `/config/providers?${directory}`],
       ['POST', `/session?${directory}`],
       ['POST', `/session/helper-1/message?${directory}`],
       ['DELETE', `/session/helper-1?${directory}`],
@@ -753,7 +754,7 @@ describe('CommitMessageService', () => {
     );
     expect(hiddenSessions.registerPendingTitle).toHaveBeenCalledOnce();
     expect(hiddenSessions.registerPendingTitle.mock.invocationCallOrder[0]).toBeLessThan(
-      request.mock.invocationCallOrder[0] || Infinity
+      request.mock.invocationCallOrder[1] || Infinity
     );
     expect(hiddenSessions.hide).toHaveBeenCalledWith('helper-1');
     expect(hiddenSessions.forgetPendingTitle).toHaveBeenCalledOnce();
@@ -838,9 +839,9 @@ describe('CommitMessageService', () => {
 
     expect(requestBody(request, '/message?')).toMatchObject({
       model: { providerID: 'openai', modelID: 'gpt-5.6-luna' },
+      variant: 'low',
     });
     expect(isOpenAIPro).not.toHaveBeenCalled();
-    expect(requestBody(request, '/message?')).not.toHaveProperty('variant');
   });
 
   it('prefers OpenAI GPT Luna Fast for a Pro plan', async () => {

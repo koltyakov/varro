@@ -6,7 +6,7 @@ import {
   SHELL_TITLE_DELAY_MS,
 } from '../../shared/shell-title';
 import { client } from './client';
-import { state } from './state';
+import { getSelectedModelForSession, state } from './state';
 
 type ActiveCommand = {
   command: string;
@@ -44,10 +44,13 @@ async function requestTitle(command: string, sessionID: string) {
   attempts.set(key, Date.now());
   if (attempts.size > MAX_SHELL_TITLES) attempts.delete(attempts.keys().next().value!);
   const directory = state.sessions.find((session) => session.id === sessionID)?.directory;
+  // Each view asks for its own chat, so an editor tab does not follow the sidebar's model.
+  const model = getSelectedModelForSession(sessionID) ?? state.selectedModel;
+  const chatModel = model && { providerID: model.providerID, modelID: model.modelID };
   // The host logs failures. Without a title the row keeps showing the command.
   const title = await client.varro
     .shellTitle(
-      { command: command.slice(0, MAX_SHELL_TITLE_COMMAND_LENGTH), sessionID },
+      { command: command.slice(0, MAX_SHELL_TITLE_COMMAND_LENGTH), sessionID, chatModel },
       { directory }
     )
     .then(

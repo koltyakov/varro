@@ -2,7 +2,7 @@ import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
 import {
   MAX_POLISH_CONTEXT_LENGTH,
   MAX_POLISH_TEXT_LENGTH,
-  type DictationPolishRequest,
+  type DictationPolishInput,
 } from '../../../shared/dictation-polish';
 import { showComposerNotice } from './ComposerNotice';
 
@@ -26,7 +26,7 @@ type DictationPolishOptions = {
   blocked: () => boolean;
   /** Text that stands for a chip, so losing it would remove an attachment. */
   markers: () => readonly string[];
-  request: (input: DictationPolishRequest, signal: AbortSignal) => Promise<{ text: string }>;
+  request: (input: DictationPolishInput, signal: AbortSignal) => Promise<{ text: string }>;
   replace: (text: string, caret: number) => void;
   onEnd: () => void;
 };

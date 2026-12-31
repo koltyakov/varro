@@ -727,7 +727,7 @@ for (const provider of ['hex', 'handy'] as const) {
     await expect(row.getByRole('status')).toHaveText('Polishing dictation...');
     await expect(composer).toHaveText('Before um fix the the bug after');
     await expect(composer).toBeFocused();
-    expect(await requests()).toEqual([
+    expect(await requests()).toMatchObject([
       { text: 'um fix the the bug', before: 'Before ', after: ' after' },
     ]);
     await answer({ data: { text: 'fix the bug' } });
@@ -790,7 +790,7 @@ test('a long pasted recording is polished as text and joins what was already in 
   const spoken = 'um so this is the the thing '.repeat(120).trim();
   await pasteTranscript(page, spoken);
   await expect.poll(async () => (await requests())?.length).toBe(2);
-  expect((await requests())?.[1]).toEqual({
+  expect((await requests())?.[1]).toMatchObject({
     text: `Typed.${spoken}`,
     before: 'Earlier dictation. ',
     after: '',

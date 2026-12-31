@@ -6,7 +6,7 @@ import {
 } from '../shared/dictation-polish';
 import type { ChatModelSelection } from '../shared/protocol';
 import { asRecord, getString, isString, type UnknownRecord } from '../shared/type-utils';
-import { resolveHelperModel } from './helper-model-selection';
+import { resolveTextModel } from './helper-model-selection';
 import {
   DENY_ALL_PERMISSION_RULES,
   DICTATION_POLISH_SESSION_METADATA,
@@ -46,7 +46,6 @@ export class DictationPolishService {
       'registerPendingTitle' | 'forgetPendingTitle' | 'hide' | 'retainUntilDeleted'
     >,
     private readonly ensureServerStarted: () => Promise<unknown>,
-    private readonly getActiveChatModel: () => ChatModelSelection | null = () => null,
     private readonly isOpenAIPro: () => Promise<boolean> = async () => false
   ) {}
 
@@ -79,19 +78,19 @@ export class DictationPolishService {
   }
 
   private async generate(
-    input: DictationPolishRequest,
+    { chatModel, ...input }: DictationPolishRequest,
     directory: string | undefined,
     signal: AbortSignal
   ): Promise<unknown> {
-    const model = await resolveHelperModel({
-      configuredModel: undefined,
+    const model = await resolveTextModel({
       loadSmallModel: async () =>
         asRecord(await this.server.request('GET', '/config', undefined, { directory, signal }))
           ?.small_model,
       loadProviderConfig: () =>
         this.server.request('GET', '/config/providers', undefined, { directory, signal }),
-      fallbackModel: this.getActiveChatModel(),
+      chatModel,
       isOpenAIPro: this.isOpenAIPro,
+      reasoning: 'low',
     });
     signal.throwIfAborted();
     const prompt = JSON.stringify(input);

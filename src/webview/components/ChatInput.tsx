@@ -581,11 +581,16 @@ export function ChatInput(
     version: inputTextMutationVersion,
     blocked: () => composerDisposed || promptComposing() || sendAnimationActive(),
     markers: () => inlineChips().flatMap((chip) => chip.textMarker ?? []),
-    request: (input, signal) =>
-      client.varro.polishDictation(input, {
-        signal,
-        directory: selectedWorkspacePath() ?? state.editorContext?.workspacePath ?? undefined,
-      }),
+    request: (input, signal) => {
+      const { providerID, modelID } = currentModel();
+      return client.varro.polishDictation(
+        { ...input, chatModel: providerID && modelID ? { providerID, modelID } : null },
+        {
+          signal,
+          directory: selectedWorkspacePath() ?? state.editorContext?.workspacePath ?? undefined,
+        }
+      );
+    },
     replace: (text, caret) => {
       // One undo must bring back the dictated words.
       composerHistory.breakCoalescing();

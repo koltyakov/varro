@@ -358,7 +358,7 @@ To clean up what you said, click the icon to the left of **Cancel** in the recor
 
 Handy, Wispr Flow and some Hex setups insert the whole recording only after you stop. The button then waits for that text, however much of the draft was there before, and polishes it when it arrives. While it waits, a long recording stays in the prompt as text instead of becoming an attachment. Text you typed or dictated earlier is kept, and Varro adds a missing space where the two meet.
 
-Polishing sends the dictated text and up to 2,000 characters of the draft on each side to the model. Varro picks the model like [commit messages](#generate-commit-messages) do, but without a setting of its own: OpenCode's `small_model`, then GPT Luna, then the active chat model at low reasoning. It does not add anything to your chats.
+Polishing sends the dictated text and up to 2,000 characters of the draft on each side to the model. Varro picks the model like [commit messages](#generate-commit-messages) do, but without a setting of its own, so an explicit choice comes from OpenCode's `small_model`. It does not add anything to your chats.
 
 Press `Ctrl+Alt+M` (`Ctrl+Option+M` on macOS) while a Varro chat has focus to start dictating, and again to finish. It does the same as clicking the mic and then **Done**, also when a narrow composer hides the mic. To change the key, open **Preferences: Open Keyboard Shortcuts**, search for `Varro: Toggle Dictation` and edit its keybinding. You can also add it to `keybindings.json`:
 
@@ -1050,7 +1050,7 @@ To retrieve quota metadata, the extension host can:
 - Contact provider quota or metadata endpoints with those credentials, or inspect supported local metadata and proxy endpoints such as Antigravity and Anthropic status data.
 - Refresh an expired Anthropic OAuth token sourced from `~/.claude/.credentials.json` after an authentication failure and atomically write the refreshed credentials back to that file. OpenCode-sourced Anthropic credentials are not rewritten.
 
-When neither the corresponding VS Code model setting nor a valid `small_model` is configured and an OpenAI GPT Luna Fast model is available, commit-message generation and the auto-approve judge can also make a one-off OpenAI quota lookup to determine whether that model is eligible.
+When neither the corresponding VS Code model setting nor a valid `small_model` is configured and an OpenAI GPT Luna Fast model is available, commit-message generation, dictation cleanup, command descriptions, chat title fallback and the auto-approve judge can also make a one-off OpenAI quota lookup to determine whether that model is eligible.
 
 ### Recommended OpenCode Configuration
 
@@ -1233,9 +1233,13 @@ The model is selected in this order:
 
 1. The `varro.commitMessage.model` VS Code user setting
 2. OpenCode's repository-scoped `small_model`, when configured
-3. OpenAI GPT Luna, preferring Luna Fast when the connected account is confirmed as a Pro plan
-4. GitHub Copilot GPT Luna
-5. The active Varro chat model, using an available low-reasoning variant instead of the selected high or max variant
+3. The newest small model of the active chat's provider: Claude Haiku for a Claude subscription (`claude-agent`) or GitHub Copilot, GPT Luna for OpenAI
+4. The newest GPT Luna when OpenAI is connected, then the newest Claude Haiku when a Claude subscription is connected
+5. The active Varro chat model
+
+Steps 3 and 4 skip specialised variants, such as GPT Luna Healthcare. To use one, set it explicitly. Varro uses Luna Fast instead of the same Luna version when the connected account is confirmed as a Pro plan. It keeps the reasoning set as `#variant` in steps 1 and 2, and otherwise picks low reasoning where the model offers it. A model set explicitly is never replaced, even when it is unavailable, because another model could send your changes to a different provider.
+
+Dictation cleanup, command descriptions and the text fallback for chat titles use the same order, starting at step 2. Descriptions and titles prefer no reasoning. All three follow the model of the chat they belong to, also in editor tabs. Commit messages follow the sidebar chat. A command keeps its first description, so chats that run the same command share it.
 
 When no explicit route is available, the helper request omits its model and OpenCode uses its default. Right-click a model in the Models view to update the VS Code user setting.
 
@@ -1359,7 +1363,7 @@ Recorded steps have limits:
 - `Varro: Open GitHub`
 - `Varro: Show Output`
 - `Varro: Open Source Control`
-- `Varro: Generate Commit Message` generates from staged changes, or from the unstaged working tree when the index is empty, using the configured VS Code commit-message model, OpenCode `small_model`, OpenAI GPT Luna, GitHub Copilot GPT Luna, or the active chat model at low reasoning, in that order. It fills the selected Git repository's commit input without committing
+- `Varro: Generate Commit Message` generates from staged changes, or from the unstaged working tree when the index is empty, using the first available model in the [commit-message order](#generate-commit-messages). It fills the selected Git repository's commit input without committing
 - `Varro: Cancel Commit Message Generation` stops a running commit-message generation
 - `Varro: Walk Through Changes` explains staged, unstaged, or all uncommitted changes of the selected Git repository in reading order and opens the result as a Markdown report
 - `Varro: Open Global AGENTS.md`
@@ -1477,7 +1481,7 @@ OpenCode CLI and Server:
 These settings are tagged as advanced, so the Settings editor hides them unless you search for the exact setting ID or turn on **Advanced** in the Settings filter:
 
 - `varro.promptCompletion.model` (Utilities) - optional provider/model for inline prompt suggestions; empty turns them off. Choose an eligible model with **Use for prompt completion** in Varro's Models view
-- `varro.chat.fallbackTitle` (Utilities) - enabled by default. If a chat goes idle and still has a placeholder title, Varro asks the model to name it. If the opening prompt includes images, the chat model uses the images and caption together. For new chats created without a title, Varro also checks generic titles like `Empty message` and `Check this` once. Renaming the chat in Varro cancels that check. Set this to `false` to rely on OpenCode alone.
+- `varro.chat.fallbackTitle` (Utilities) - enabled by default. If a chat goes idle and still has a placeholder title, Varro asks a [small model](#generate-commit-messages) to name it. If the opening prompt includes images, the chat model uses the images and caption together. For new chats created without a title, Varro also checks generic titles like `Empty message` and `Check this` once. Renaming the chat in Varro cancels that check. Set this to `false` to rely on OpenCode alone.
 - `varro.debug.simulateMissingCli`, `varro.debug.simulateNoProviders`, `varro.debug.simulateUpgradeFailure`, `varro.debug.showQuotaWarning`, `varro.debug.resetWarningDays`, and `varro.debug.showDecisionModels` (Debug) - development and recovery testing only
 
 ### Renamed settings

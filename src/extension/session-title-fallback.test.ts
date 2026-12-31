@@ -569,6 +569,45 @@ describe('SessionTitleFallback', () => {
     });
   });
 
+  it("names a Claude chat with its subscription's Haiku", async () => {
+    const generate = '/api/experimental/generate/text';
+    const request = serveTitleFlow('Fix the parser', {
+      'GET /session/session-1/message?limit=20': () => [
+        {
+          info: { role: 'user', model: { providerID: 'claude-agent', modelID: 'opus' } },
+          parts: [{ type: 'text', text: 'Fix the parser' }],
+        },
+      ],
+      'GET /config': () => ({}),
+      'GET /config/providers': () => ({
+        providers: [
+          { id: 'openai', models: { 'gpt-6-luna': { name: 'GPT-6 Luna' } } },
+          { id: 'claude-agent', models: { opus: {}, haiku: { name: 'Claude Haiku 5.5' } } },
+        ],
+      }),
+      'GET /openapi.json': () => ({ paths: { [generate]: { post: {} } } }),
+      [`POST ${generate}`]: () => ({ data: { text: '{"title":"Fix the Parser"}' } }),
+      'PATCH /session/session-1': () => ({ id: 'session-1', title: 'Fix the Parser' }),
+    });
+    const fallback = new SessionTitleFallback(
+      { request, apiVersion: 2 },
+      createHiddenSessions(),
+      () => true
+    );
+
+    await expect(fallback.renameIfUntitled('session-1')).resolves.toMatchObject({
+      title: 'Fix the Parser',
+    });
+    expect(request).toHaveBeenCalledWith(
+      'POST',
+      generate,
+      expect.objectContaining({
+        model: { providerID: 'claude-agent', id: 'haiku', variant: undefined },
+      }),
+      expect.anything()
+    );
+  });
+
   it('does nothing when fallback renaming is disabled', async () => {
     const request = vi.fn();
     const hiddenSessions = createHiddenSessions();
@@ -633,7 +672,7 @@ describe('SessionTitleFallback', () => {
       const fallback = new SessionTitleFallback({ request }, createHiddenSessions(), () => true);
 
       const timedOut = fallback.renameIfUntitled('session-1');
-      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
       expect(request).toHaveBeenCalledWith('POST', '/session/hidden-1/message', expect.anything());
       await vi.advanceTimersByTimeAsync(30_000);
       await expect(timedOut).resolves.toBeNull();

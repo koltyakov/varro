@@ -56,7 +56,8 @@ describe('RestProxy configuration', () => {
 
   it('polishes only valid dictation, in the workspace of the view', async () => {
     const { proxy, callbacks } = createProxy();
-    const body = { text: 'um fix the parser', before: '', after: '' };
+    const chatModel = { providerID: 'claude-agent', modelID: 'opus' };
+    const body = { text: 'um fix the parser', before: '', after: '', chatModel };
     await proxy.handleRequest(makePayload(520, 'POST', '/varro/dictation-polish', body));
     expect(callbacks.dictationPolish.polish).toHaveBeenCalledWith(
       body,
@@ -68,12 +69,17 @@ describe('RestProxy configuration', () => {
       makePayload(521, 'POST', '/varro/dictation-polish', { ...body, text: ' ' })
     );
     expectLastApiResponse(callbacks, { id: 521, error: 'Invalid dictation polish request' });
+    await proxy.handleRequest(
+      makePayload(524, 'POST', '/varro/dictation-polish', { ...body, chatModel: 'opus' })
+    );
+    expectLastApiResponse(callbacks, { id: 524, error: 'Invalid chat model' });
     expect(callbacks.dictationPolish.polish).toHaveBeenCalledOnce();
   });
 
   it('describes only valid shell commands, in the workspace of the view', async () => {
     const { proxy, callbacks } = createProxy();
-    const body = { command: 'npm test', sessionID: 'ses_one' };
+    const chatModel = { providerID: 'claude-agent', modelID: 'opus' };
+    const body = { command: 'npm test', sessionID: 'ses_one', chatModel };
     await proxy.handleRequest(makePayload(522, 'POST', '/varro/shell-title', body));
     expect(callbacks.shellTitles.generate).toHaveBeenCalledWith(body, '/repo');
     expectLastApiResponse(callbacks, { id: 522, data: { title: 'Running tests' } });
@@ -81,6 +87,10 @@ describe('RestProxy configuration', () => {
       makePayload(523, 'POST', '/varro/shell-title', { ...body, command: 'x'.repeat(4_001) })
     );
     expectLastApiResponse(callbacks, { id: 523, error: 'Invalid shell title request' });
+    await proxy.handleRequest(
+      makePayload(525, 'POST', '/varro/shell-title', { ...body, chatModel: { modelID: 'opus' } })
+    );
+    expectLastApiResponse(callbacks, { id: 525, error: 'Invalid chat model' });
     expect(callbacks.shellTitles.generate).toHaveBeenCalledOnce();
   });
 

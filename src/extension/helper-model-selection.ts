@@ -12,6 +12,155 @@ type HelperModelSelectionOptions = {
   isOpenAIPro: () => Promise<boolean>;
 };
 
+type TextModelSelectionOptions = {
+  /** The task's own setting, when it has one. */
+  configuredModel?: unknown;
+  loadSmallModel: () => Promise<unknown>;
+  loadProviderConfig: () => Promise<unknown>;
+  /** Its provider decides which small model is preferred. */
+  chatModel: ChatModelSelection | null;
+  isOpenAIPro: () => Promise<boolean>;
+  /** Titles need no reasoning. Longer text gets a little. */
+  reasoning: 'none' | 'low';
+};
+
+/** The small model used with each subscription. */
+const SMALL_MODEL_FAMILIES = new Map<string, 'luna' | 'haiku'>([
+  ['claude-agent', 'haiku'],
+  ['openai', 'luna'],
+  ['github-copilot', 'haiku'],
+]);
+const SMALL_MODEL_FALLBACK_PROVIDERS = ['openai', 'claude-agent'];
+
+/**
+ * Picks the model for short text tasks: explicit configuration, the newest small model of the
+ * chat's own provider, then of a connected OpenAI or Claude subscription, then the chat model.
+ * An explicit model is never replaced, because that could send the text to another provider.
+ */
+export async function resolveTextModel({
+  configuredModel,
+  loadSmallModel,
+  loadProviderConfig,
+  chatModel,
+  isOpenAIPro,
+  reasoning,
+}: TextModelSelectionOptions): Promise<ChatModelSelection | null> {
+  const configured =
+    parseConfiguredModel(configuredModel) ??
+    parseConfiguredModel(await loadSmallModel().catch(() => null));
+  if (configured?.variant) return configured;
+
+  const catalog = await loadProviderConfig().catch(() => null);
+  if (configured) return withReducedReasoning(configured, catalog, reasoning);
+
+  const chatProviders = chatModel ? [chatModel.providerID] : [];
+  // Providers without a known small model are skipped.
+  for (const providerID of new Set([...chatProviders, ...SMALL_MODEL_FALLBACK_PROVIDERS])) {
+    const model = await findNewestSmallModel(catalog, providerID, isOpenAIPro);
+    if (model) return withReducedReasoning(model, catalog, reasoning);
+  }
+
+  if (!chatModel) return null;
+  // A loaded catalog without the chat model means that the provider was disconnected.
+  if (
+    Array.isArray(asRecord(catalog)?.providers) &&
+    !findProviderModel(catalog, chatModel.providerID, chatModel.modelID)
+  )
+    return null;
+  return withReducedReasoning(chatModel, catalog, reasoning);
+}
+
+function parseConfiguredModel(value: unknown): ChatModelSelection | null {
+  const route = parseModelRoute(value);
+  if (!route) return null;
+  const variant = typeof value === 'string' ? getString(value.split('#')[1]) : null;
+  return variant ? { ...route, variant } : route;
+}
+
+function withReducedReasoning(
+  { providerID, modelID }: ChatModelSelection,
+  catalog: unknown,
+  reasoning: 'none' | 'low'
+): ChatModelSelection {
+  const model = findProviderModel(catalog, providerID, modelID);
+  const variant = model && findReducedReasoningVariant(model, reasoning);
+  return variant ? { providerID, modelID, variant } : { providerID, modelID };
+}
+
+type SmallModel = { modelID: string; version: number[]; released: number; fast: boolean };
+
+async function findNewestSmallModel(
+  catalog: unknown,
+  providerID: string,
+  isOpenAIPro: () => Promise<boolean>
+): Promise<ChatModelSelection | null> {
+  const family = SMALL_MODEL_FAMILIES.get(providerID);
+  const providers = asRecord(catalog)?.providers;
+  if (!family || !Array.isArray(providers)) return null;
+  const provider = providers
+    .map((item) => asRecord(item))
+    .find((item) => getString(item?.id) === providerID);
+
+  const candidates: SmallModel[] = [];
+  for (const [modelKey, rawModel] of Object.entries(asRecord(provider?.models) ?? {})) {
+    const model = asRecord(rawModel);
+    if (!model || model.enabled === false) continue;
+    if (getString(model.status)?.toLowerCase() === 'deprecated') continue;
+    const modelID = getString(model.id) || modelKey;
+    const name = getString(model.name) || '';
+    const identity = `${modelID} ${name}`.toLowerCase().replace(/[-_.]+/g, ' ');
+    if (!new RegExp(`\\b${family}\\b`).test(identity) || /\bpro\b/.test(identity)) continue;
+    // The name can be customised, so it only counts when the ID does not name the family.
+    const label = modelID.toLowerCase().includes(family) ? modelID : name;
+    if (isSpecialisedModel(label, family)) continue;
+    candidates.push({
+      modelID,
+      version: readModelVersion(modelID) ?? readModelVersion(name) ?? [Infinity],
+      released: Date.parse(getString(model.release_date) || '') || 0,
+      fast: /\bfast\b/.test(identity) || asRecord(model.options)?.serviceTier === 'priority',
+    });
+  }
+  candidates.sort(compareNewestFirst);
+
+  const standard = candidates.find((model) => !model.fast);
+  const fast = candidates.find((model) => model.fast);
+  // Fast costs more of the plan's allowance, and speed is no reason to use an older model.
+  const canUseFast = fast && (!standard || compareVersions(fast, standard) <= 0);
+  const selected = canUseFast && (await isOpenAIPro().catch(() => false)) ? fast : standard;
+  return selected ? { providerID, modelID: selected.modelID } : null;
+}
+
+/** True for a qualifier other than a version, date or speed, such as `gpt-6-luna-healthcare`. */
+function isSpecialisedModel(label: string, family: string): boolean {
+  const general = new Set([family, 'gpt', 'claude', 'fast', 'latest', 'preview']);
+  return label
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .some((word) => word && !general.has(word) && !/^v?\d+[km]?$/.test(word));
+}
+
+/** Null for an alias like `haiku`, which follows the newest version. */
+function readModelVersion(value: string): number[] | null {
+  const version = /\b(?:gpt|haiku|claude)[-\s]v?(\d{1,2}(?:[.-]\d{1,2}\b)*)(?!\d)/i.exec(
+    value
+  )?.[1];
+  return version ? version.split(/[.-]/).map(Number) : null;
+}
+
+function compareNewestFirst(left: SmallModel, right: SmallModel): number {
+  return compareVersions(left, right) || right.released - left.released;
+}
+
+function compareVersions(left: SmallModel, right: SmallModel): number {
+  for (let index = 0; index < Math.max(left.version.length, right.version.length); index++) {
+    const a = left.version[index] ?? 0;
+    const b = right.version[index] ?? 0;
+    if (a !== b) return b > a ? 1 : -1;
+  }
+  return 0;
+}
+
+/** Selects the permission judge's model. Text tasks use `resolveTextModel`. */
 export async function resolveHelperModel({
   configuredModel,
   loadSmallModel,
@@ -82,7 +231,7 @@ function resolveFallbackModel(
   if (!fallbackModel) return null;
   const model = findProviderModel(value, fallbackModel.providerID, fallbackModel.modelID);
   if (!model) return null;
-  const variant = findLowReasoningVariant(model);
+  const variant = findReducedReasoningVariant(model, 'low');
   const selection: ChatModelSelection = {
     providerID: fallbackModel.providerID,
     modelID: fallbackModel.modelID,
@@ -112,13 +261,18 @@ function findProviderModel(
   return null;
 }
 
-function findLowReasoningVariant(model: Record<string, unknown>): string | null {
+function findReducedReasoningVariant(
+  model: Record<string, unknown>,
+  preferred: 'low' | 'none'
+): string | null {
   const variants = asRecord(model.variants);
   if (!variants) return null;
   const entries = Object.entries(variants);
-  const low = entries.find(([name, config]) => isReasoningVariant(name, config, 'low'));
-  if (low) return low[0];
-  return entries.find(([name, config]) => isReasoningVariant(name, config, 'none'))?.[0] || null;
+  const other = preferred === 'low' ? 'none' : 'low';
+  const match =
+    entries.find(([name, config]) => isReasoningVariant(name, config, preferred)) ??
+    entries.find(([name, config]) => isReasoningVariant(name, config, other));
+  return match?.[0] || null;
 }
 
 function isReasoningVariant(name: string, value: unknown, target: 'low' | 'none'): boolean {

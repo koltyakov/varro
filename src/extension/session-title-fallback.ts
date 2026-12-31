@@ -6,9 +6,9 @@ import {
 } from '../shared/session-title';
 import { asRecord } from '../shared/type-utils';
 import type { OpenCodeServer } from './server';
+import { resolveTextModel } from './helper-model-selection';
 import { DENY_ALL_PERMISSION_RULES, type HiddenSessionManager } from './hidden-session-manager';
 import { logger } from './logger';
-import { parseModelRoute } from './sidebar-provider-utils';
 import { parseJsonObject, tryGenerateOneShot } from './one-shot-generation';
 import { tracePrompt } from './prompt-trace';
 
@@ -70,7 +70,8 @@ export class SessionTitleFallback {
   constructor(
     private readonly server: OpenCodeRequest,
     private readonly hiddenSessions: HiddenSessionManager,
-    private readonly isEnabled: () => boolean
+    private readonly isEnabled: () => boolean,
+    private readonly isOpenAIPro: () => Promise<boolean> = async () => false
   ) {}
 
   trackUntitledCreation(sessionID: string) {
@@ -304,23 +305,16 @@ export class SessionTitleFallback {
     currentModel: ModelRoute | null,
     workspaceDirectory?: string
   ): Promise<ModelRoute | null> {
-    const config = asRecord(
-      await this.request('GET', '/config', undefined, workspaceDirectory).catch(() => null)
-    );
-    const smallModel = parseModelRoute(config?.small_model);
-    if (smallModel) return smallModel;
-
-    if (!currentModel) return null;
-    const providers = await this.request(
-      'GET',
-      '/config/providers',
-      undefined,
-      workspaceDirectory
-    ).catch(() => null);
-    const variant = findNoReasoningVariant(providers, currentModel);
-    const route: ModelRoute = { ...currentModel };
-    if (variant) route.variant = variant;
-    return route;
+    const model = await resolveTextModel({
+      loadSmallModel: async () =>
+        asRecord(await this.request('GET', '/config', undefined, workspaceDirectory))?.small_model,
+      loadProviderConfig: () =>
+        this.request('GET', '/config/providers', undefined, workspaceDirectory),
+      chatModel: currentModel,
+      isOpenAIPro: this.isOpenAIPro,
+      reasoning: 'none',
+    });
+    return model ?? currentModel;
   }
 
   private request(method: string, path: string, body: unknown, workspaceDirectory?: string) {
@@ -437,38 +431,6 @@ function normalizeModelRoute(info: Record<string, unknown> | null): ModelRoute |
   const route: ModelRoute = { providerID, modelID };
   if (variant) route.variant = variant;
   return route;
-}
-
-function findNoReasoningVariant(value: unknown, model: ModelRoute): string | null {
-  const providers = asRecord(value)?.providers;
-  if (!Array.isArray(providers)) return null;
-  const provider = providers
-    .map((item) => asRecord(item))
-    .find((item) => getString(item?.id) === model.providerID);
-  const models = asRecord(provider?.models);
-  const modelConfig = asRecord(models?.[model.modelID]);
-  const variants = asRecord(modelConfig?.variants);
-  if (!variants) return null;
-
-  for (const [name, rawConfig] of Object.entries(variants)) {
-    if (isNoReasoningVariant(name, rawConfig)) return name;
-  }
-  return null;
-}
-
-function isNoReasoningVariant(name: string, value: unknown) {
-  const normalizedName = name.toLowerCase().replace(/[-_]+/g, ' ').trim();
-  if (['none', 'off', 'disabled', 'no reasoning', 'no thinking'].includes(normalizedName)) {
-    return true;
-  }
-  const config = asRecord(value);
-  const options = asRecord(config?.options);
-  const effort =
-    getString(config?.reasoningEffort) ||
-    getString(config?.reasoning_effort) ||
-    getString(options?.reasoningEffort) ||
-    getString(options?.reasoning_effort);
-  return effort?.toLowerCase() === 'none';
 }
 
 function buildTitleSystemPrompt() {

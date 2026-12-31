@@ -7,7 +7,7 @@ import { beginPrompt, stopPrompts } from '../lib/prompt-admission';
 import { deferred as createDeferred, fixture } from '../test-fixtures';
 import packageJson from '../../../package.json';
 import type * as UseOpenCodeModule from '../hooks/useOpenCode';
-import type { ProviderLimitStatus, WebviewMessage } from '../../shared/protocol';
+import type { ExtensionMessage, ProviderLimitStatus, WebviewMessage } from '../../shared/protocol';
 import {
   VARRO_VISION_AGENT_DESCRIPTION,
   VARRO_VISION_AGENT_PROMPT,
@@ -187,6 +187,56 @@ describe('composer dictation integration', () => {
       expect(mic()?.getAttribute('aria-pressed')).toBe('false');
     }
   );
+
+  it("polishes dictation with this chat's model", async () => {
+    let recordingId: string | undefined;
+    const post = (data: ExtensionMessage) =>
+      window.dispatchEvent(new MessageEvent('message', { data }));
+    defaultBridgeSend = (message) => {
+      if (message.type !== 'dictation/request') return;
+      const { action, requestId } = message.payload;
+      const active = recordingId;
+      if (action === 'start') recordingId = requestId;
+      else if (action !== 'status') recordingId = undefined;
+      queueMicrotask(() => {
+        if (action === 'stop' && active)
+          post({ type: 'dictation/phrase', payload: { recordingId: active, text: 'um fix it' } });
+        post({
+          type: 'dictation/result',
+          payload: {
+            requestId,
+            recordingId,
+            provider: 'hex',
+            available: true,
+            running: true,
+            state: recordingId ? 'recording' : 'idle',
+          },
+        });
+      });
+    };
+    fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
+      defaultBridgeSend;
+    vi.mocked(client.varro.polishDictation).mockClear();
+    setStateAndFlush('activeSessionId', 'editor-chat');
+    setStateAndFlush('selectedModel', {
+      providerID: 'claude-agent',
+      modelID: 'opus',
+      variant: 'high',
+    });
+    renderChatInput();
+    await flushOneTick();
+    container!.querySelector<HTMLButtonElement>('.toolbar-dictation-button')!.click();
+    await flushOneTick();
+    container!.querySelector<HTMLButtonElement>('.composer-dictation-polish')!.click();
+    await vi.waitFor(() => expect(client.varro.polishDictation).toHaveBeenCalledOnce());
+    expect(vi.mocked(client.varro.polishDictation).mock.lastCall?.[0]).toEqual({
+      text: 'um fix it',
+      before: '',
+      after: '',
+      chatModel: { providerID: 'claude-agent', modelID: 'opus' },
+    });
+    await vi.waitFor(() => expect(inputText()).toBe('Fix it.'));
+  });
 
   it('places the mic immediately before Attach and focuses the composer on activation', async () => {
     const sent: WebviewMessage[] = [];
@@ -385,6 +435,9 @@ vi.mock('../lib/client', () => ({
     varro: {
       completePrompt: vi.fn<typeof client.varro.completePrompt>(async () => ({
         suffix: ' with tests',
+      })),
+      polishDictation: vi.fn<typeof client.varro.polishDictation>(async () => ({
+        text: 'Fix it.',
       })),
       workspaceProblems: vi.fn(async () => ({ total: 0, diagnostics: [] })),
       session: {

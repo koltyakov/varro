@@ -6,10 +6,9 @@ import {
   type ShellTitleRequest,
   type ShellTitleResult,
 } from '../shared/shell-title';
-import type { ChatModelSelection } from '../shared/protocol';
 import { asRecord } from '../shared/type-utils';
 import { redactDiagnosticText } from './diagnostics';
-import { resolveHelperModel } from './helper-model-selection';
+import { resolveTextModel } from './helper-model-selection';
 import { logger } from './logger';
 import { parseJsonObject, tryGenerateOneShot } from './one-shot-generation';
 import type { OpenCodeServer } from './server';
@@ -37,7 +36,6 @@ export class ShellTitleService {
   constructor(
     private readonly server: TitleServer,
     private readonly isEnabled: () => boolean,
-    private readonly getActiveChatModel: () => ChatModelSelection | null = () => null,
     private readonly isOpenAIPro: () => Promise<boolean> = async () => false
   ) {}
 
@@ -64,15 +62,15 @@ export class ShellTitleService {
   ): Promise<string | null> {
     const signal = AbortSignal.timeout(SHELL_TITLE_GENERATION_TIMEOUT_MS);
     try {
-      const model = await resolveHelperModel({
-        configuredModel: undefined,
+      const model = await resolveTextModel({
         loadSmallModel: async () =>
           asRecord(await this.server.request('GET', '/config', undefined, { directory, signal }))
             ?.small_model,
         loadProviderConfig: () =>
           this.server.request('GET', '/config/providers', undefined, { directory, signal }),
-        fallbackModel: this.getActiveChatModel(),
+        chatModel: input.chatModel,
         isOpenAIPro: this.isOpenAIPro,
+        reasoning: 'none',
       });
       signal.throwIfAborted();
       // The setting can change while the model is being resolved.

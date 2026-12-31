@@ -627,8 +627,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       nativeDecisions,
       this.editorMcp
     );
-    this.sessionTitleFallback = new SessionTitleFallback(server, this.hiddenSessions, () =>
-      vscode.workspace.getConfiguration('varro').get<boolean>('chat.fallbackTitle', true)
+    this.sessionTitleFallback = new SessionTitleFallback(
+      server,
+      this.hiddenSessions,
+      () => vscode.workspace.getConfiguration('varro').get<boolean>('chat.fallbackTitle', true),
+      isOpenAIPro
     );
     this.generatedDependencyTreeGuard = new GeneratedDependencyTreeGuard();
     this.sessionState = new SessionStateManager(
@@ -837,15 +840,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       server,
       this.hiddenSessions,
       () => this.runtime.ensureServerStarted(),
-      () => this.activeChatModel,
       isOpenAIPro
     );
-    this.shellTitles = new ShellTitleService(
-      server,
-      () => readShellTitlesEnabled(),
-      () => this.activeChatModel,
-      isOpenAIPro
-    );
+    this.shellTitles = new ShellTitleService(server, () => readShellTitlesEnabled(), isOpenAIPro);
     this.walkthroughService = new WalkthroughService(
       server,
       () => this.runtime.ensureServerStarted({ askAgain: true }),

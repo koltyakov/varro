@@ -15,7 +15,7 @@ import {
   COMMIT_MESSAGE_SESSION_TITLE_PREFIX,
   type HiddenSessionManager,
 } from './hidden-session-manager';
-import { resolveHelperModel } from './helper-model-selection';
+import { resolveTextModel } from './helper-model-selection';
 import { logger } from './logger';
 import type { OpenCodeServer } from './server';
 
@@ -417,7 +417,7 @@ export class CommitMessageService {
   }
 
   private async resolveCommitModel(directory: string): Promise<ChatModelSelection | null> {
-    return resolveHelperModel({
+    return resolveTextModel({
       configuredModel: this.getConfiguredModel(),
       loadSmallModel: async () => {
         const config = asRecord(await this.server.request('GET', scopedPath('/config', directory)));
@@ -425,8 +425,9 @@ export class CommitMessageService {
       },
       loadProviderConfig: () =>
         this.server.request('GET', scopedPath('/config/providers', directory)),
-      fallbackModel: this.getActiveChatModel(),
+      chatModel: this.getActiveChatModel(),
       isOpenAIPro: this.isOpenAIPro,
+      reasoning: 'low',
     });
   }
 

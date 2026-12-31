@@ -8,7 +8,8 @@ vi.mock('./logger', () => ({ logger: mocks.logger }));
 import { DictationPolishService } from './dictation-polish-service';
 import { HiddenSessionManager } from './hidden-session-manager';
 
-const INPUT = { text: 'um fix the the parser', before: 'Hi. ', after: '' };
+const WORDS = { text: 'um fix the the parser', before: 'Hi. ', after: '' };
+const INPUT = { ...WORDS, chatModel: { providerID: 'test', modelID: 'chat' } };
 type HelperMessage = { info: { error: { data: { message: string } } } };
 type Answers = Record<string, () => object | boolean>;
 
@@ -19,11 +20,8 @@ function createService(apiVersion: 1 | 2, answers: Answers) {
     return answer();
   });
   const hidden = new HiddenSessionManager();
-  const service = new DictationPolishService(
-    { request, apiVersion },
-    hidden,
-    () => Promise.resolve(),
-    () => ({ providerID: 'test', modelID: 'chat', variant: 'max' })
+  const service = new DictationPolishService({ request, apiVersion }, hidden, () =>
+    Promise.resolve()
   );
   const calls = () => request.mock.calls.map(([method, path]) => `${method} ${path}`);
   return { service, hidden, request, calls };
@@ -52,10 +50,45 @@ describe('DictationPolishService', () => {
       'POST',
       '/api/experimental/generate/text',
       {
-        prompt: expect.stringContaining(JSON.stringify(INPUT)),
+        // The prompt holds the words only, not the chat's model.
+        prompt: expect.toSatisfy((prompt: string) => prompt.endsWith(`\n${JSON.stringify(WORDS)}`)),
         model: { providerID: 'test', id: 'small', variant: undefined },
       },
       expect.objectContaining({ directory: '/repo' })
+    );
+  });
+
+  it.each([
+    ['claude-agent/opus', {}, 'claude-agent/haiku'],
+    ['openai/gpt-6-sol', {}, 'openai/gpt-6-luna'],
+    ['claude-agent/opus', { small_model: 'test/small' }, 'test/small'],
+    [null, {}, 'openai/gpt-6-luna'],
+  ])('polishes for a chat on %s with config %o using %s', async (chat, settings, expected) => {
+    const { service, request } = createService(2, {
+      ...v2('{"text":"Fix the parser."}'),
+      'GET /config': () => settings,
+      'GET /config/providers': () => ({
+        providers: [
+          {
+            id: 'openai',
+            models: {
+              'gpt-6-luna-healthcare': { release_date: '2026-12-11' },
+              'gpt-6-luna': {},
+              'gpt-6-sol': {},
+            },
+          },
+          { id: 'claude-agent', models: { haiku: {}, opus: {} } },
+        ],
+      }),
+    });
+    const [providerID = '', modelID = ''] = chat?.split('/') ?? [];
+    await service.polish({ ...WORDS, chatModel: chat ? { providerID, modelID } : null });
+    const [expectedProvider, id] = expected.split('/');
+    expect(request).toHaveBeenLastCalledWith(
+      'POST',
+      '/api/experimental/generate/text',
+      expect.objectContaining({ model: { providerID: expectedProvider, id } }),
+      expect.anything()
     );
   });
 

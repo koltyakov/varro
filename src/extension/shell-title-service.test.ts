@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-module-mocking -- Keep the expected failures out of the test output. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { summarizeBackgroundCommand } from '../shared/background-process';
+import { asRecord } from '../shared/type-utils';
 import type { OpenCodeServer } from './server';
 
 const mocks = vi.hoisted(() => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -30,7 +31,7 @@ describe('ShellTitleService', () => {
   it('asks the small model once and cleans up the title', async () => {
     const { service, request } = createService();
     await expect(
-      service.generate({ command: 'npm test', sessionID: 'ses_one' }, '/repo')
+      service.generate({ command: 'npm test', sessionID: 'ses_one', chatModel: null }, '/repo')
     ).resolves.toEqual({ title: 'Running tests' });
     const calls = request.mock.calls.filter(([, path]) => path === GENERATE);
     expect(calls).toHaveLength(1);
@@ -39,6 +40,64 @@ describe('ShellTitleService', () => {
       prompt: expect.stringContaining('{"command":"npm test"}'),
     });
     expect(calls[0]![3]).toMatchObject({ directory: '/repo' });
+  });
+
+  describe('with models from more than one chat', () => {
+    const claude = { providerID: 'claude-agent', modelID: 'opus' };
+    const openai = { providerID: 'openai', modelID: 'gpt-6-sol' };
+
+    function createForChats(config: { small_model?: string } = {}) {
+      const { service, request } = createService();
+      const answer = request.getMockImplementation()!;
+      request.mockImplementation(async (method, path, ...rest) => {
+        if (path === '/config') return config;
+        if (path === '/config/providers')
+          return {
+            providers: [
+              {
+                id: 'openai',
+                models: {
+                  'gpt-6-luna-healthcare': { release_date: '2026-12-11' },
+                  'gpt-6-luna': {},
+                  'gpt-6-sol': {},
+                },
+              },
+              { id: 'claude-agent', models: { haiku: {}, opus: {} } },
+            ],
+          };
+        return answer(method, path, ...rest);
+      });
+      const models = () =>
+        request.mock.calls
+          .filter(([, path]) => path === GENERATE)
+          .map(([, , body]) => asRecord(body)?.model);
+      return { service, models };
+    }
+
+    it("uses the small model of each request's own chat", async () => {
+      const { service, models } = createForChats();
+      await service.generate({ command: 'npm test', sessionID: 'ses_tab', chatModel: claude });
+      await service.generate({ command: 'npm run dev', sessionID: 'ses_side', chatModel: openai });
+      await service.generate({ command: 'npm ci', sessionID: 'ses_new', chatModel: null });
+      expect(models()).toEqual([
+        { providerID: 'claude-agent', id: 'haiku' },
+        { providerID: 'openai', id: 'gpt-6-luna' },
+        { providerID: 'openai', id: 'gpt-6-luna' },
+      ]);
+    });
+
+    it('keeps the configured small model for every chat', async () => {
+      const { service, models } = createForChats({ small_model: 'test/small' });
+      await service.generate({ command: 'npm test', sessionID: 'ses_tab', chatModel: claude });
+      expect(models()).toEqual([{ providerID: 'test', id: 'small' }]);
+    });
+
+    it('keeps the first title when another chat runs the same command', async () => {
+      const { service, models } = createForChats();
+      await service.generate({ command: 'npm test', sessionID: 'ses_tab', chatModel: claude });
+      await service.generate({ command: 'npm test', sessionID: 'ses_side', chatModel: openai });
+      expect(models()).toEqual([{ providerID: 'claude-agent', id: 'haiku' }]);
+    });
   });
 
   describe('one title per command', () => {
@@ -54,7 +113,7 @@ describe('ShellTitleService', () => {
       );
       return {
         ask: async (command: string) =>
-          (await service.generate({ command, sessionID: 'ses_one' })).title,
+          (await service.generate({ command, sessionID: 'ses_one', chatModel: null })).title,
         generated: () => count,
       };
     }
@@ -84,7 +143,7 @@ describe('ShellTitleService', () => {
 
   it('asks again after a failure', async () => {
     const { service, request } = createService();
-    const input = { command: 'npm test', sessionID: 'ses_one' };
+    const input = { command: 'npm test', sessionID: 'ses_one', chatModel: null };
     const answer = request.getMockImplementation()!;
     request.mockRejectedValue(new Error('500 provider failed'));
     await expect(service.generate(input)).resolves.toEqual({ title: null });
@@ -97,7 +156,7 @@ describe('ShellTitleService', () => {
     async (options) => {
       const { service, request } = createService(options);
       await expect(
-        service.generate({ command: 'npm test', sessionID: 'ses_one' })
+        service.generate({ command: 'npm test', sessionID: 'ses_one', chatModel: null })
       ).resolves.toEqual({ title: null });
       expect(request).not.toHaveBeenCalled();
     }
@@ -108,7 +167,7 @@ describe('ShellTitleService', () => {
     async (text) => {
       const { service } = createService({ text });
       await expect(
-        service.generate({ command: 'npm test', sessionID: 'ses_one' })
+        service.generate({ command: 'npm test', sessionID: 'ses_one', chatModel: null })
       ).resolves.toEqual({ title: null });
     }
   );
@@ -117,7 +176,7 @@ describe('ShellTitleService', () => {
     const { service, request } = createService();
     request.mockRejectedValue(new Error('500 provider failed'));
     await expect(
-      service.generate({ command: 'deploy private-host', sessionID: 'ses_one' })
+      service.generate({ command: 'deploy private-host', sessionID: 'ses_one', chatModel: null })
     ).resolves.toEqual({ title: null });
     expect(mocks.logger.warn).toHaveBeenCalledOnce();
     expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('private-host');
