@@ -390,7 +390,9 @@ the unchanged boundary.
 - Answer jumps follow the same rules. Align final or streaming text below the opaque prompt,
   skipping earlier progress in that row. Downward jumps keep the answer footer visible even with
   later turns.
-- On edit, leave a fully visible composer in place. If its bottom extends below the fold, scroll
+- On edit, anchor the detached position to the edited row. A wheel anchor captured before the scroll
+  can be lower and would treat the editor's growth as content above the reader.
+- Leave a fully visible composer in place. If its bottom extends below the fold, scroll
   only enough to reveal it. Keep the **composer slot** at or below the sticky jump inset, even when
   the editor exceeds the viewport height. Exclude the row's leading space and clamp native and wheel movement
   at that boundary. Keep the editor a collision boundary so Cancel remains usable. Hide the history
@@ -550,13 +552,17 @@ the deficit. Never add the shortfall to the target or reserve space for summary 
   For a tool, measure the detail element named by `aria-controls` and retain the header anchor.
   For a sent follow-up or long prompt, record the closed row height on opening and reserve the
   difference on closing. Drop it when width or font changes and reserve all but one line instead.
-  Add the extra top padding a follow-up's reply loses.
+  Add the extra top padding a follow-up's reply loses. When a prompt's top is above the jump inset,
+  closing brings it there and reserves for that position, or only reserved space would stay visible.
+- Release a detached Explored group's surplus reserve in the frame that first paints it closed. The
+  track observer alone is one frame late, which moves the scrollbar thumb.
 - After restoring geometry, resume previously active follow only at physical bottom. Wait for
   details or error before judging fit, without prolonging the anchor. Until outer scroll input
   cancels the pause, closing a tool, Explored, follow-up or long prompt also resumes at bottom.
-  Do not track which were opened, since tools remount when they join Explored. Release surplus
-  reserve first. A tap may close them. Never reattach an already detached reader, editor or
-  focused diff.
+  Closing does not depend on which were opened, since tools remount when they join Explored. Ignore
+  tools already loading before the pause. Removing an open tool resumes like closing it, unless more
+  than the trailing status row is below the viewport. Release surplus reserve first. A tap may close
+  them. Never reattach an already detached reader, editor or focused diff.
 - Diff focus pauses follow. Expansion or collapse disengages it. Decide on blur after native event
   propagation. Resume only previously active follow without intervening movement or upward wheel
   intent. Opening an overlay from header or preview hides composer panels. Reserve the loss through
@@ -1023,6 +1029,8 @@ reserves or anchoring.
   through nested scrolling, remount, completion and the next prompt. Toggle
   [follow-ups and long prompts](../e2e/tests/scroll-disclosure-close.spec.ts) while the list rests
   on reserved space and check every frame. Without a reserve, a short measurement cannot clamp.
+  Close prompts taller than the viewport, and close Explored while scrolled up. Remove a tool while
+  its details load, alone and after a follow-up.
   Then send more output to verify follow, including after a resize, with Explored
   also opened and with its group spanning mounted and unmounted messages.
 

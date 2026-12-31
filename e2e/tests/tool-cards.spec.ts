@@ -331,7 +331,14 @@ for (const theme of ['dark', 'light']) {
           'aria-label',
           `Explored: ${files}, 5 thoughts, 11 searches, 1 edit, 42 commands, 1 skill, 5 actions, 9 tool calls`
         );
-        await expect(summary.locator('.assistant-activity-kind-icon')).toHaveCount(8);
+        // Narrow fonts leave room to write out the first count, which then has no icon.
+        const counts = summary.locator('.assistant-activity-summary-item');
+        await expect(counts).toHaveCount(8);
+        await expect(
+          counts.filter({
+            has: page.locator('.assistant-activity-kind-icon, .assistant-activity-summary-noun'),
+          })
+        ).toHaveCount(8);
         const bounds = await summary.evaluate((button) => {
           const label = button.querySelector('.assistant-activity-summary-main')!;
           const last = label.querySelector('[data-kind="tools"]')!;

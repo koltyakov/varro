@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { WebviewMessage } from '../../src/shared/protocol';
+import type { ServerEvent, WebviewMessage } from '../../src/shared/protocol';
 import type { MessageEntry, Session } from '../../src/webview/types';
 import { installPlaybackCapture, postWebviewMessage, waitForAnimationFrames } from './helpers';
 
@@ -126,6 +126,59 @@ for (const width of [480, 1280]) {
     await expect(
       page.locator('.user-message-card').filter({ hasText: 'An edited prompt' })
     ).toBeVisible();
+  });
+}
+
+for (const card of [0, 1]) {
+  test(`editing visible prompt ${card + 1} after scrolling up during a reply keeps its row fixed`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 800 });
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript&windowed=1&deferHistory=1');
+    await expect(page.locator('[data-msg-id="message-large-user-239"]')).toBeInViewport();
+    const setStatus = (type: 'busy' | 'idle') =>
+      page.evaluate((status) => {
+        // SAFETY: Only the test page provides this event transport.
+        const harness = (
+          window as typeof window & { __varroE2E: { replayServerEvent(event: ServerEvent): void } }
+        ).__varroE2E;
+        harness.replayServerEvent({
+          type: 'session.status',
+          properties: { sessionID: 'session-large-transcript', status: { type: status } },
+        });
+      }, type);
+    // While a followed chat works, the wheel handler runs before the browser scrolls.
+    await setStatus('busy');
+    await waitForAnimationFrames(page, 30);
+    const list = page.locator('.interactive-list');
+    const top = await list.evaluate((element) => element.scrollTop);
+    await list.hover();
+    await page.mouse.wheel(0, -400);
+    await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBeLessThan(top - 300);
+    await waitForAnimationFrames(page, 30);
+    await setStatus('idle');
+    await waitForAnimationFrames(page, 30);
+    const id = await list.evaluate((element, index) => {
+      const bounds = element.getBoundingClientRect();
+      const visible = [...element.querySelectorAll('[data-msg-id] .user-message-card')].filter(
+        (prompt) => {
+          const { top: start, bottom } = prompt.getBoundingClientRect();
+          return start >= bounds.top && bottom <= bounds.bottom;
+        }
+      );
+      return visible[index]?.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId;
+    }, card);
+    expect(id).toBeTruthy();
+    const row = page.locator(`[data-msg-id="${id}"]`);
+    const before = (await row.boundingBox())!.y;
+    await row.locator('.user-message-card').click();
+    await expect(row.locator('.inline-edit-composer-slot')).toBeVisible();
+    await waitForAnimationFrames(page, 10);
+    expect(Math.abs((await row.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(row.locator('.inline-edit-composer-slot')).toHaveCount(0);
+    await waitForAnimationFrames(page, 10);
+    expect(Math.abs((await row.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
   });
 }
 

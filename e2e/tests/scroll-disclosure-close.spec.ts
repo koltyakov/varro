@@ -49,7 +49,7 @@ function splitAnswer(entries: MessageEntry[], commands: number): MessageEntry[] 
   return [...entries.slice(0, -1), ...finished, { info: last, parts: [] }];
 }
 
-function history(turns: number, disclosure: Disclosure): MessageEntry[] {
+function history(turns: number, disclosure: Disclosure, promptLines = 10): MessageEntry[] {
   return Array.from({ length: turns }, (_, turn): MessageEntry[] => {
     const last = turn === turns - 1;
     const promptId = last ? 'prompt' : `user-${turn}`;
@@ -76,9 +76,10 @@ function history(turns: number, disclosure: Disclosure): MessageEntry[] {
     const prompt = !last
       ? 'Fix the parser and report any unresolved issues.'
       : disclosure === 'long prompt'
-        ? Array.from({ length: 10 }, (_line, line) => `Step ${line + 1}. Check the build.`).join(
-            '\n'
-          )
+        ? Array.from(
+            { length: promptLines },
+            (_line, line) => `Step ${line + 1}. Check the build.`
+          ).join('\n')
         : `${detail} `.repeat(5);
     const promptInfo: UserMessage = {
       id: promptId,
@@ -122,7 +123,12 @@ function replay(page: Page, ...events: ServerEvent[]) {
 async function openReservedTurn(
   page: Page,
   disclosure: Disclosure,
-  { turns = 8, width = 472, split = 0 }: { turns?: number; width?: number; split?: number } = {}
+  {
+    turns = 8,
+    width = 472,
+    split = 0,
+    query = '',
+  }: { turns?: number; width?: number; split?: number; query?: string } = {}
 ) {
   await page.setViewportSize({ width, height: 1000 });
   await installPlaybackCapture(page, {
@@ -138,7 +144,7 @@ async function openReservedTurn(
       ? splitAnswer(history(turns, disclosure), split)
       : history(turns, disclosure),
   });
-  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  await page.goto(`/e2e/harness/index.html?scenario=session-playback${query}`);
   const toggle = page
     .locator('[data-msg-id="prompt"]')
     .locator(disclosure === 'long prompt' ? '.prompt-toggle' : '.followup-action-label');
@@ -627,5 +633,193 @@ for (const closed of ['Explored', 'the tool, then Explored'] as const) {
     await press(explored, false);
     expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
     await expectOutputFollowed(page);
+  });
+}
+
+/** Starts a tool whose details never arrive, as with a slow server, and opens it. */
+async function openLoadingTool(page: Page) {
+  const start = Date.now();
+  await replay(page, {
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'check',
+        callID: 'check',
+        sessionID,
+        messageID: 'answer',
+        type: 'tool',
+        tool: 'bash',
+        deferred: `/session/${sessionID}/message/answer/part/check`,
+        state: {
+          status: 'running',
+          input: { command: 'npm run check' },
+          title: 'Check',
+          metadata: {},
+          time: { start },
+        },
+      },
+    },
+  });
+  const tool = page.locator('[data-activity-part-id="check"] .tool-invocation-header');
+  await expect(tool).toBeVisible();
+  await waitForAnimationFrames(page, 20);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await tool.click();
+  await expect(page.locator('.tool-invocation-detail[aria-busy="true"]')).toHaveCount(1);
+  await waitForAnimationFrames(page, 20);
+  const remove = async () => {
+    await replay(page, {
+      type: 'message.part.removed',
+      properties: { sessionID, messageID: 'answer', partID: 'check' },
+    });
+    await expect(tool).toHaveCount(0);
+    await waitForAnimationFrames(page, 30);
+  };
+  return { tool, remove };
+}
+
+for (const { between, name } of [
+  { between: true, name: 'a tool opened before a follow-up' },
+  { between: false, name: 'the only open tool' },
+]) {
+  test(`removing ${name} while its details load leaves the chat following`, async ({ page }) => {
+    const { toggle } = await openReservedTurn(page, 'follow-up', { query: '&deferParts=60000' });
+    const { remove } = await openLoadingTool(page);
+    if (between) {
+      // Reaching the bottom again resumes follow, with the tool still loading.
+      const box = (await page.locator('.interactive-list').boundingBox())!;
+      await page.mouse.move(box.x + 5, box.y + box.height / 2);
+      for (let step = 0; step < 2; step += 1) {
+        await page.mouse.wheel(0, 155);
+        await waitForAnimationFrames(page, 20);
+      }
+      expect(await getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      for (const expanded of ['true', 'false']) {
+        await toggle.click();
+        await expect(toggle).toHaveAttribute('aria-expanded', expanded);
+        await waitForAnimationFrames(page, 20);
+      }
+    }
+    await remove();
+    await expectOutputFollowed(page);
+  });
+}
+
+test('removing an open tool leaves a reader with unseen output in place', async ({ page }) => {
+  await openReservedTurn(page, 'follow-up', { query: '&deferParts=60000' });
+  const { remove } = await openLoadingTool(page);
+  await replayOutput(page);
+  const unseen = await getListDistanceFromBottom(page);
+  expect(unseen).toBeGreaterThan(150);
+  const answer = page.locator('[data-msg-id="previous"] .rendered-markdown p').first();
+  const before = (await answer.boundingBox())!.y;
+  await remove();
+  expect(Math.abs((await answer.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+});
+
+test('a tool arriving while Explored is open leaves the reader in place', async ({ page }) => {
+  await openReservedTurn(page, 'follow-up', { split: 60 });
+  const explored = page.locator('.assistant-activity-summary').last();
+  await explored.click();
+  await expect(explored).toHaveAttribute('aria-expanded', 'true');
+  await waitForAnimationFrames(page, 20);
+  const before = (await explored.boundingBox())!.y;
+  const start = Date.now();
+  await replay(page, {
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'next',
+        callID: 'next',
+        sessionID,
+        messageID: 'answer-2',
+        type: 'tool',
+        tool: 'bash',
+        state: {
+          status: 'running',
+          input: { command: 'npm run next' },
+          title: 'Next',
+          metadata: {},
+          time: { start },
+        },
+      },
+    },
+  });
+  await waitForAnimationFrames(page, 60);
+  expect(Math.abs((await explored.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
+  expect(await getListDistanceFromBottom(page)).toBeGreaterThan(100);
+});
+
+for (const turns of [1, 3, 12]) {
+  test(`closing a prompt taller than the chat brings it back into view, ${turns} turns`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 800 });
+    await installPlaybackCapture(page, {
+      session: {
+        id: sessionID,
+        projectID: 'test',
+        directory: '/workspace',
+        title: 'Disclosure close',
+        version: '1',
+        time: { created, updated: created },
+      },
+      initialMessages: history(turns, 'long prompt', 40),
+    });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+    const row = page.locator('[data-msg-id="prompt"]');
+    const toggle = row.locator('.prompt-toggle');
+    const list = page.locator('.interactive-list');
+    await expect(toggle).toBeVisible();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await waitForAnimationFrames(page, 20);
+    // The button is at the end of the prompt, whose start is then far above the chat.
+    await list.hover({ position: { x: 5, y: 300 } });
+    await expect(async () => {
+      await page.mouse.wheel(0, 120);
+      await waitForAnimationFrames(page, 4);
+      await expect(toggle).toBeInViewport({ ratio: 1, timeout: 1 });
+    }).toPass();
+    await waitForAnimationFrames(page, 20);
+    const offset = () =>
+      row.evaluate((element) => {
+        const card = element.querySelector('.user-message-card, .user-message-image-text-bubble')!;
+        const bounds = card.closest('.interactive-list')!.getBoundingClientRect();
+        return card.getBoundingClientRect().top - bounds.top;
+      });
+    expect(await offset()).toBeLessThan(-100);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await waitForAnimationFrames(page, 20);
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    expect(Math.abs((await offset()) - 8)).toBeLessThanOrEqual(1);
+  });
+}
+
+for (const input of ['click', 'Enter'] as const) {
+  test(`closing a long Explored group with ${input} while scrolled up never paints extra height`, async ({
+    page,
+  }) => {
+    await openReservedTurn(page, 'follow-up', { split: 60 });
+    const explored = page.locator('.assistant-activity-summary').last();
+    await page.locator('.interactive-list').hover({ position: { x: 5, y: 300 } });
+    await page.mouse.wheel(0, -200);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(100);
+    await waitForAnimationFrames(page, 20);
+    await explored.click();
+    await expect(explored).toHaveAttribute('aria-expanded', 'true');
+    await waitForAnimationFrames(page, 20);
+    await explored.evaluate((element: HTMLElement) => element.focus({ preventScroll: true }));
+    const closing = await recordFrames(explored, async () => {
+      // A key can arrive before the first recorded frame, which must still show the open group.
+      await waitForAnimationFrames(page, 2);
+      await (input === 'click' ? explored.click() : page.keyboard.press(input));
+    });
+    expectStill(closing, false);
+    // Space released a frame late makes the scrollbar thumb jump.
+    const painted = closing.filter((frame) => !frame.open && frame.phase === 'after paint');
+    const settled = painted.at(-1)!.reserve;
+    expect(Math.max(...painted.map((frame) => frame.reserve)) - settled).toBeLessThanOrEqual(2);
   });
 }
