@@ -153,6 +153,9 @@ export class ServerConnectionAdmission {
           this.trust(url, account);
       }
       assertCurrent();
+      // This approval starts a new connection, so it covers that connection's first event stream.
+      // An earlier connection, such as one whose reconnect was refused, already used up its own.
+      if (!previous) this.streamOpened = false;
       this.admitted = { url, account, managed };
       this.declinedUrl = undefined;
       // Missing SID evidence remains unknown. A verified Varro registration

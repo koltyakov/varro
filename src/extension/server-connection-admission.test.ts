@@ -444,6 +444,23 @@ describe('server connection admission', () => {
     expect(admission.isDeclined).toBe(false);
   });
 
+  it('covers the first event stream of an approval that follows a refused reconnect', async () => {
+    const { admission, confirm } = setup({ kind: 'unknown' });
+    await admission.admit();
+    await admission.verify(true);
+    confirm.mockResolvedValue('cancel');
+    await expect(admission.verify(true)).rejects.toThrow('left untouched');
+    expect(confirm).toHaveBeenCalledTimes(2);
+
+    confirm.mockResolvedValue('connect');
+    await admission.admit();
+    await admission.verify(true, true);
+    expect(confirm).toHaveBeenCalledTimes(3);
+    // The approval still ends with the connection.
+    await admission.verify(true);
+    expect(confirm).toHaveBeenCalledTimes(4);
+  });
+
   it('does not record a refusal when nobody could be asked', async () => {
     const { admission, confirm } = setup({ kind: 'unknown' });
     confirm.mockResolvedValue('unavailable');

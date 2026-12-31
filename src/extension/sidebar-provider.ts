@@ -2263,6 +2263,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         return;
       }
       if (forwarded) await vscode.commands.executeCommand('workbench.action.focusWindow');
+      await this.retryDeclinedConnection();
       const owner = origin ? await this.findCatalogOwningRoot(sessionID, directory) : undefined;
       await this.revealSession(sessionID, rootID, directory, owner);
     } catch (error: unknown) {
@@ -2275,6 +2276,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     if (this.disposing) return;
     const directory = this.sessionState.directoryFor(sessionID);
     try {
+      await this.retryDeclinedConnection();
       const owner = await this.findCatalogOwningRoot(sessionID, directory);
       await this.revealSession(
         sessionID,
@@ -2285,6 +2287,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     } catch (error: unknown) {
       this.reportNotificationOpenFailure(error instanceof Error ? error : new Error(String(error)));
     }
+  }
+
+  /**
+   * Opening a notification is an explicit action, so it can ask about a refused connection again.
+   * In any other state the chat opens at once and shows the server's progress itself.
+   */
+  private async retryDeclinedConnection(): Promise<void> {
+    if (this.server.isConnectionDeclined)
+      await this.runtime.ensureServerStarted({ askAgain: true });
   }
 
   /** Worktrees and nested session directories can belong to an open root through its catalog. */

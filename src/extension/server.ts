@@ -2380,6 +2380,11 @@ export class OpenCodeServer extends EventEmitter {
     return this.processManager.serverOwnership;
   }
 
+  /** Whether the user refused this connection, so only an explicit action may ask again. */
+  get isConnectionDeclined(): boolean {
+    return this.admission.isDeclined;
+  }
+
   /** Attach-only endpoints may be Docker ports or tunnels, even on loopback. */
   get isAttachOnly(): boolean {
     return (

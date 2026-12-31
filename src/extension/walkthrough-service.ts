@@ -12,6 +12,7 @@ import {
 import { logger } from './logger';
 import { parseJsonObject, tryGenerateOneShot } from './one-shot-generation';
 import type { OpenCodeServer } from './server';
+import { ConnectionDeclinedError } from './server-crash';
 import {
   buildWalkthroughDigest,
   buildWalkthroughPrompt,
@@ -68,6 +69,25 @@ export class WalkthroughService {
       );
       return;
     }
+    try {
+      await this.createReport(sourceControl);
+    } catch (error) {
+      // The walkthrough has ended. An error message stays open until the user closes it, so
+      // waiting for it must not block another attempt.
+      if (error instanceof WalkthroughCancelledError) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof WalkthroughTooLargeError) {
+        await vscode.window.showErrorMessage(
+          `${message} Stage a subset and walk through the staged changes, or pick a model with a larger context window.`
+        );
+        return;
+      }
+      logger.error(`Changes walkthrough failed: ${message}`);
+      await vscode.window.showErrorMessage(`Could not generate the walkthrough: ${message}`);
+    }
+  }
+
+  private async createReport(sourceControl?: vscode.SourceControl): Promise<void> {
     this.active = true;
     try {
       const source = await this.readGitSource(sourceControl);
@@ -107,17 +127,6 @@ export class WalkthroughService {
       );
       const uri = await this.openReport(report.content, `Walkthrough: ${report.title}`);
       await vscode.commands.executeCommand('markdown.showPreview', uri);
-    } catch (error) {
-      if (error instanceof WalkthroughCancelledError) return;
-      const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof WalkthroughTooLargeError) {
-        await vscode.window.showErrorMessage(
-          `${message} Stage a subset and walk through the staged changes, or pick a model with a larger context window.`
-        );
-        return;
-      }
-      logger.error(`Changes walkthrough failed: ${message}`);
-      await vscode.window.showErrorMessage(`Could not generate the walkthrough: ${message}`);
     } finally {
       this.active = false;
     }
@@ -146,7 +155,9 @@ export class WalkthroughService {
           .find((value) => value?.id === model.modelID);
       const context = asRecord(entry?.limit)?.context;
       return typeof context === 'number' ? context : null;
-    } catch {
+    } catch (error) {
+      // Generating would ask the user about the same connection again.
+      if (error instanceof ConnectionDeclinedError) throw error;
       return null;
     }
   }

@@ -261,6 +261,7 @@ export function createContextProvider() {
 export function createServer(
   overrides: Partial<{
     isAttachOnly: boolean;
+    isConnectionDeclined: boolean;
     url: string;
     apiVersion: 1 | 2;
     status: { state: string; url?: string; message?: string };
@@ -280,6 +281,7 @@ export function createServer(
   return {
     apiVersion: 1 as const,
     isAttachOnly: false,
+    isConnectionDeclined: false,
     url: 'http://127.0.0.1:4096',
     status: { state: 'running', url: 'http://127.0.0.1:4096' },
     on: vi.fn(),

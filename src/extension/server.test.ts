@@ -1855,9 +1855,17 @@ describe('automatic-port migration and admission', () => {
     await transport.options.authorizeConnection(true);
     await expect(transport.options.authorizeConnection(true)).rejects.toThrow('left untouched');
     expect(server.status.state).toBe('error');
+    expect(server.isConnectionDeclined).toBe(true);
     expect(prompt).toHaveBeenCalledTimes(2);
     await expect(server.start()).rejects.toThrow('left untouched');
     expect(prompt).toHaveBeenCalledTimes(2);
+
+    prompt.mockResolvedValue('Connect anyway');
+    await server.start({ askAgain: true });
+    await transport.options.authorizeConnection(true);
+    expect(prompt).toHaveBeenCalledTimes(3);
+    expect(server.isConnectionDeclined).toBe(false);
+    expect(server.status.state).toBe('running');
     await server.disconnect();
   });
 

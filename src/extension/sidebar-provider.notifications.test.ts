@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MacOSNotificationHelper } from './macos-notification-helper';
+import { ConnectionDeclinedError } from './server-crash';
 import type { SessionStateManager } from './session-state-manager';
 import type { RestProxy } from './rest-proxy';
 import type { TrayProject, TraySession } from './macos-tray';
@@ -1083,6 +1084,58 @@ describe('SidebarProvider desktop notifications', () => {
       };
       await expect(provider.notificationWindowUrl('root')).rejects.toThrow(
         'Window routing unavailable'
+      );
+    } finally {
+      await test.provider.dispose();
+    }
+  });
+
+  it('asks about a refused connection again before opening a notification chat', async () => {
+    const test = await createHarness();
+    try {
+      const open = vi.spyOn(test.provider, 'openSessionInSidebar').mockResolvedValue();
+      const handler = test.vscode.window.registerUriHandler.mock.calls.at(-1)![0];
+      const openLink = () =>
+        handler.handleUri({
+          authority: 'koltyakov.varro',
+          path: '/notification',
+          query: 'session=child&root=root&directory=%2Frepo',
+        } as never);
+      const openToast = async () => {
+        test.vscode.window.showErrorMessage.mockResolvedValueOnce('Open Chat' as never);
+        test.state.handleServerEvent({
+          type: 'session.error',
+          properties: { sessionID: 'root', error: { name: 'UnknownError' } },
+        });
+      };
+      vi.spyOn(
+        test.provider as unknown as { isAnyChatVisible(): boolean },
+        'isAnyChatVisible'
+      ).mockReturnValue(false);
+
+      // A server that is only stopped keeps the chat opening at once.
+      test.server.status = { state: 'stopped', url: '' };
+      test.server.start.mockClear();
+      await openLink();
+      expect(open).toHaveBeenCalledOnce();
+      expect(test.server.start).not.toHaveBeenCalled();
+
+      test.server.isConnectionDeclined = true;
+      test.server.start.mockRejectedValue(new ConnectionDeclinedError());
+      await openLink();
+      expect(test.server.start).toHaveBeenCalledExactlyOnceWith({ askAgain: true });
+      expect(open).toHaveBeenCalledOnce();
+      expect(test.vscode.window.showWarningMessage).toHaveBeenCalledWith(
+        expect.stringContaining('left untouched')
+      );
+
+      test.server.start.mockResolvedValue('http://127.0.0.1:4096');
+      await openLink();
+      expect(open).toHaveBeenCalledTimes(2);
+      await openToast();
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(3));
+      expect(test.server.start.mock.calls).toEqual(
+        Array.from({ length: 3 }, () => [{ askAgain: true }])
       );
     } finally {
       await test.provider.dispose();

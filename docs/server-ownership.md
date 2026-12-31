@@ -365,7 +365,10 @@ A refusal is remembered for its endpoint until the user retries, the connection 
 the window reloads. Webview requests and showing the view start the server implicitly, so they
 fail without a prompt. Closing the prompt alone focuses the view, which refreshes providers.
 Restart and commands such as usage reports, commit messages and walkthroughs pass `askAgain`.
-New callers of `ensureServerStarted()` stay quiet unless they do the same.
+Opening a chat from a notification does so only while a refusal is remembered.
+New callers of `ensureServerStarted()` stay quiet unless they do the same. One action must ask
+once: do not swallow `ConnectionDeclinedError` and start again. An approval after a refused
+reconnect starts a new connection, so it covers that connection's first event stream.
 
 With an explicit integer port, both consent warnings also offer `Always connect in this
 workspace`. After the listener is verified again, `TrustedServers` stores the exact URL with
