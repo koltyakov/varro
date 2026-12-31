@@ -777,10 +777,13 @@ for (const { lines, follows, turns } of [
 }
 
 for (const { arrives, follows } of [
-  { arrives: false, follows: true },
-  { arrives: true, follows: false },
-]) {
-  test(`closing a tool opened while the chat still scrolled to it ${follows ? 'resumes follow' : 'leaves later output unseen'}`, async ({
+  { arrives: 'nothing', follows: true },
+  { arrives: 'only a step record', follows: true },
+  { arrives: 'the end of the tool', follows: true },
+  { arrives: 'new text', follows: false },
+  { arrives: 'more of the same text', follows: false },
+] as const) {
+  test(`closing a tool opened while the chat still scrolled to it ${follows ? 'resumes follow' : 'leaves later output unseen'} after ${arrives} arrived`, async ({
     page,
   }) => {
     await openReservedTurn(page, 'follow-up');
@@ -844,11 +847,69 @@ for (const { arrives, follows } of [
     expect(await opened).toBeGreaterThan(2);
     await expect(tool).toHaveAttribute('aria-expanded', 'true');
     await waitForAnimationFrames(page, 30);
-    if (arrives) await replayOutput(page);
+    if (arrives === 'new text') await replayOutput(page);
+    if (arrives === 'more of the same text') {
+      await replay(page, {
+        type: 'message.part.delta',
+        properties: {
+          sessionID,
+          messageID: 'answer',
+          partID: 'plan',
+          field: 'text',
+          delta: Array.from({ length: 12 }, (_, line) => `\n\nLater line ${line + 1}.`).join(''),
+        },
+      });
+      await expect(page.getByText('Later line 12.')).toBeAttached();
+      await waitForAnimationFrames(page, 60);
+    }
+    if (arrives === 'only a step record') {
+      await replay(page, {
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'step',
+            sessionID,
+            messageID: 'answer',
+            type: 'step-finish',
+            reason: 'tool-calls',
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          },
+        },
+      });
+    }
+    if (arrives === 'the end of the tool') {
+      await replay(page, {
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'check',
+            callID: 'check',
+            sessionID,
+            messageID: 'answer',
+            type: 'tool',
+            tool: 'bash',
+            state: {
+              status: 'completed',
+              input: { command: 'npm run check' },
+              title: 'Check',
+              output: 'Checked',
+              metadata: {},
+              time: { start, end: start + 900 },
+            },
+          },
+        },
+      });
+      // Past the time that a finished tool stays before it joins Explored.
+      await page.waitForTimeout(3_000);
+      await expect(tool).toHaveAttribute('aria-expanded', 'true');
+    }
     const before = await list.evaluate((element) => element.scrollTop);
     // Playwright would first scroll the header fully into view.
     await tool.evaluate((element: HTMLElement) => element.click());
-    await expect(tool).toHaveAttribute('aria-expanded', 'false');
+    // A finished tool joins Explored as soon as it is closed.
+    if (arrives === 'the end of the tool') await expect(tool).toHaveCount(0);
+    else await expect(tool).toHaveAttribute('aria-expanded', 'false');
     await waitForAnimationFrames(page, 30);
     if (follows) {
       await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
@@ -859,6 +920,59 @@ for (const { arrives, follows } of [
     expect(await list.evaluate((element) => element.scrollTop)).toBe(before);
   });
 }
+
+test('closing a follow-up opened while text streams leaves later text unseen', async ({ page }) => {
+  const { toggle } = await openReservedTurn(page, 'follow-up');
+  const list = page.locator('.interactive-list');
+  const stream = (from: number, count: number) =>
+    replay(page, {
+      type: 'message.part.delta',
+      properties: {
+        sessionID,
+        messageID: 'answer',
+        partID: 'plan',
+        field: 'text',
+        delta: Array.from({ length: count }, (_, line) => `\n\nLine ${from + line}.`).join(''),
+      },
+    });
+  await replay(page, {
+    type: 'message.part.updated',
+    properties: {
+      part: { id: 'plan', sessionID, messageID: 'answer', type: 'text', text: 'Checking.' },
+    },
+  });
+  await stream(1, 1);
+  await waitForAnimationFrames(page, 60);
+  // Opens the follow-up in the frame that first shows the next line below the chat.
+  const opened = toggle.evaluate(
+    (control: HTMLElement) =>
+      new Promise<number>((resolve) => {
+        const element = control.closest('.interactive-list')!;
+        const tick = () => {
+          const trailing = element.scrollHeight - element.clientHeight - element.scrollTop;
+          if (trailing <= 2) {
+            requestAnimationFrame(tick);
+            return;
+          }
+          control.click();
+          resolve(trailing);
+        };
+        requestAnimationFrame(tick);
+      })
+  );
+  await stream(2, 3);
+  expect(await opened).toBeGreaterThan(2);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await stream(5, 12);
+  await expect(page.getByText('Line 16.')).toBeAttached();
+  await waitForAnimationFrames(page, 60);
+  const before = await list.evaluate((element) => element.scrollTop);
+  await toggle.evaluate((element: HTMLElement) => element.click());
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await waitForAnimationFrames(page, 30);
+  expect(await getListDistanceFromBottom(page)).toBeGreaterThan(150);
+  expect(await list.evaluate((element) => element.scrollTop)).toBe(before);
+});
 
 test('a tool arriving while Explored is open leaves the reader in place', async ({ page }) => {
   await openReservedTurn(page, 'follow-up', { split: 60 });

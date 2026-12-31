@@ -3643,7 +3643,11 @@ export function MessageList(
       programmaticScrollWindowMs: PROGRAMMATIC_SCROLL_WINDOW_MS,
     });
     suppressSyncScrollTop = false;
-    if (!restored) return false;
+    if (!restored) {
+      // A finished tool joins Explored as soon as it is closed, which removes its header.
+      if (anchor?.resumeBottomFollow && !anchor.element.isConnected) resumeDisclosureFollow();
+      return false;
+    }
 
     const nextScrollTop = restored.nextScrollTop;
     expectedScrollTop = nextScrollTop;
@@ -3730,16 +3734,25 @@ export function MessageList(
     return [...(trackRef?.querySelectorAll('[aria-expanded="true"]') ?? [])];
   }
 
-  /** Changes with every new part and with streamed text, but not with the output of a running tool. */
+  /** Changes with new visible parts and streamed text, but not with the output of a running tool. */
   function outputMark() {
-    const entries = untrack(messages);
-    const last = entries.at(-1);
-    const text = last?.parts.reduce(
-      (length, part) =>
-        part.type === 'text' || part.type === 'reasoning' ? length + part.text.length : length,
-      0
-    );
-    return [entries.length, last?.info.id, last?.parts.length, text].join(':');
+    return untrack(() => {
+      const entries = messages();
+      const last = entries.at(-1);
+      let parts = 0;
+      let text = 0;
+      for (const part of last?.parts ?? []) {
+        const live = part.id === state.streamingPartId ? state.streamingText : '';
+        const painted =
+          live && (part.type === 'text' || part.type === 'reasoning')
+            ? { ...part, text: live }
+            : part;
+        if (!shouldShowAssistantPartInline(painted)) continue;
+        parts += 1;
+        if (painted.type === 'text' || painted.type === 'reasoning') text += painted.text.length;
+      }
+      return [entries.length, last?.info.id, parts, text].join(':');
+    });
   }
 
   /** Whether all output ends in view. Only the status row, reserves and spacing may be below. */
