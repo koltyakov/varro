@@ -470,6 +470,117 @@ test.describe('Android virtual history', () => {
     await cdp.detach();
   });
 
+  // What renders late, such as a diagram, gets another height after its row was measured. An image
+  // that turns out to be missing gives up the space that was reserved for it.
+  const large = 'large-transcript';
+  const short = 'mixed-small-transcript';
+  const waiting = 'large-transcript&windowed=1&messagePageSize=12&deferHistory=1';
+  for (const { chat, what, change, moving } of [
+    ...(['an earlier message', 'the message being read'] as const).flatMap((where) =>
+      [64, -40].flatMap((by) =>
+        [true, false].map((pans) => ({ chat: large, what: where, change: by, moving: pans }))
+      )
+    ),
+    { chat: large, what: 'an image at the top', change: -100, moving: true },
+    { chat: large, what: 'an image at the top', change: -100, moving: false },
+    { chat: short, what: 'the message being read', change: -40, moving: true },
+    { chat: short, what: 'the message being read', change: -40, moving: false },
+    { chat: waiting, what: 'the message being read', change: -40, moving: true },
+    { chat: waiting, what: 'the message being read', change: -40, moving: false },
+  ]) {
+    test(`keeps the text under a ${moving ? 'slow' : 'resting'} finger when ${what} changes by ${change}px in ${chat}`, async ({
+      page,
+    }) => {
+      await page.goto(`/e2e/harness/index.html?scenario=${chat}`);
+      const list = page.locator('.interactive-list');
+      await expect(list.locator('.rendered-markdown p').first()).toBeAttached();
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await waitForAnimationFrames(page, 8);
+      const bounds = await list.boundingBox();
+      if (!bounds) throw new Error('Missing transcript viewport');
+      const cdp = await page.context().newCDPSession(page);
+      const x = bounds.x + bounds.width / 2;
+      let offset = 0;
+      const touch = async (type: 'touchStart' | 'touchMove', by = 0) => {
+        offset += by;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: [{ x, y: bounds.y + 100 + offset }],
+        });
+        await waitForAnimationFrames(page, 1);
+      };
+      await touch('touchStart');
+      for (let step = 0; step < 12; step++) await touch('touchMove', 10);
+      await expect(list).toHaveAttribute('data-pointer-scroll-owned', '');
+      if (chat === waiting)
+        await expect(list.locator('.message-history-banner')).toHaveClass(/is-loading/);
+      await list.evaluate((element, target) => {
+        const view = element.getBoundingClientRect();
+        const rows = [...element.querySelectorAll<HTMLElement>('[data-msg-id]')].filter(
+          (row) => row.offsetHeight > 0
+        );
+        const index = rows.findIndex((row) => row.getBoundingClientRect().bottom > view.top + 60);
+        const late = document.createElement('p');
+        late.id = 'late-content';
+        late.style.height = '100px';
+        if (target === 'an image at the top') {
+          late.append(document.createElement('span'));
+          late.firstElementChild!.setAttribute('data-local-image', '');
+          [...element.querySelectorAll('.rendered-markdown h2 + p')]
+            .find((text) => text.getBoundingClientRect().top > view.top + 8)!
+            .before(late);
+        } else rows[target === 'an earlier message' ? index - 1 : index]!.prepend(late);
+      }, what);
+      await waitForAnimationFrames(page, 20);
+      // With the lower half of the image at the edge, nothing above it shows.
+      const pull =
+        what === 'an image at the top'
+          ? await list.evaluate(
+              (element) =>
+                element.getBoundingClientRect().top -
+                50 -
+                element.querySelector('#late-content')!.getBoundingClientRect().top
+            )
+          : 10;
+      for (let step = 0; step < 10; step++) await touch('touchMove', pull / 10);
+      await waitForAnimationFrames(page, 20);
+      const text = await list.evaluateHandle((element) => {
+        const view = element.getBoundingClientRect();
+        return [...element.querySelectorAll('[data-msg-id] :is(p, li, pre)')].find(
+          (item) => item.getBoundingClientRect().top > view.top + view.height * 0.5
+        )!;
+      });
+      const top = () => text.evaluate((item) => item.getBoundingClientRect().top);
+      const start = await top();
+      await waitForAnimationFrames(page, 3);
+      expect(await top()).toBe(start);
+      const off: number[] = [];
+      for (let step = 1; step <= 30; step++) {
+        if (step === 15) {
+          await list.evaluate(
+            (element, { by, pans }) => {
+              const late = element.querySelector<HTMLElement>('#late-content')!;
+              const render = () => {
+                late.style.height = `${100 + by}px`;
+                if (by === -100) late.style.display = 'none';
+              };
+              // The scroll event comes before the resize observer hears of the change.
+              if (pans) element.addEventListener('scroll', render, { capture: true, once: true });
+              else render();
+            },
+            { by: change, pans: moving }
+          );
+        }
+        if (moving) await touch('touchMove', 1);
+        await waitForAnimationFrames(page, 2);
+        off.push(Math.round((await top()) - start - (moving ? step : 0)));
+      }
+      expect(Math.max(...off.map(Math.abs)), off.join()).toBeLessThanOrEqual(3);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await cdp.detach();
+    });
+  }
+
   test('drags in both directions without repainting the scroll background or scanning the track', async ({
     page,
   }) => {

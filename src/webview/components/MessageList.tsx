@@ -626,6 +626,10 @@ export function MessageList(
   let lastDetachedVisibleAnchor: VisibleScrollAnchor | null = null;
   let lastDetachedVisibleAnchorScrollTop = 0;
   let lastDetachedVisibleAnchorClientWidth = 0;
+  /** What a finger or its fling moves, and its place in the content, which scrolling doesn't change. */
+  let touchReadingText: { element: Element; offset: number } | null = null;
+  /** Reports the rows of a chat that is too short to be measured. */
+  let shortTouchObserver: ResizeObserver | undefined;
   let directMovementAnchor: { anchor: VisibleScrollAnchor; scrollTop: number } | null = null;
   let pendingWheelResizeAnchor: { anchor: VisibleScrollAnchor; scrollTop: number } | null = null;
   let detachedAnchorRefreshRafId = 0;
@@ -3310,6 +3314,7 @@ export function MessageList(
     // slow mount outlives the direct-input window. Explicit owners above still win.
     if (
       options?.skipGenericAnchor ||
+      (touchReadingText && touchMovesTranscript()) ||
       nativeScrollbarActive ||
       capturedAutoScroll ||
       stickyNavigationOwnsScroll() ||
@@ -3795,9 +3800,13 @@ export function MessageList(
         if (inputDestination.messageTop !== undefined) inputDestination.messageTop += movement;
       }
     }
+    // Reading the position can cost a layout, so only a touch pays for it.
+    const touchedTop = touchReadingText ? containerRef.scrollTop : 0;
     suppressSyncScrollTop = true;
     containerRef.scrollTop = Math.max(0, nextScrollTop);
     suppressSyncScrollTop = false;
+    // The write makes up for content that moved by as much.
+    if (touchReadingText) touchReadingText.offset += containerRef.scrollTop - touchedTop;
     if (directMovementAnchor) {
       // Row measurement compensation preserves the user's painted destination. Do not
       // count its scroll-coordinate change as another gesture on the next scroll event.
@@ -6247,8 +6256,101 @@ export function MessageList(
     );
   }
 
+  function touchMovesTranscript() {
+    return (
+      !!containerRef &&
+      touchScrollEpoch === directScrollInputEpoch &&
+      (pointerScrollOwnershipActive ? !nativeScrollbarActive : touchMomentumRafId !== 0) &&
+      !autoScroll() &&
+      !widthResizeActive &&
+      !untrack(changedLayoutAnchor) &&
+      !historyAnchorSettleOwner &&
+      !pendingStructuralScrollAnchor &&
+      !pendingExpansionScrollAnchor &&
+      !stickyNavigationOwnsScroll() &&
+      !editingMessage() &&
+      !historyMovesTouchAnchor()
+    );
+  }
+
+  /** An older page brings its own anchor. Until it arrives, that anchor misses changes inside its message. */
+  function historyMovesTouchAnchor() {
+    const pending = state.activeSessionId
+      ? getCurrentPendingHistoryAnchor(state.activeSessionId)
+      : null;
+    return !!pending && (pending.owner !== 'history' || pending.firstMessageId !== messageIds()[0]);
+  }
+
+  function contentOffset(element: Element) {
+    return (
+      element.getBoundingClientRect().top -
+      containerRef!.getBoundingClientRect().top +
+      containerRef!.scrollTop
+    );
+  }
+
+  function holdTouchReadingText() {
+    const anchor = touchMovesTranscript() ? lastDetachedVisibleAnchor : null;
+    let element: Element | null = anchor && getMountedScrollAnchorElement(anchor);
+    if (element && element !== touchReadingText?.element) {
+      // An image that turns out to be missing hides its paragraph.
+      while (element?.matches('p:has(> [data-local-image])')) element = element.nextElementSibling;
+      // Text in a box that scrolls by itself moves without any layout change.
+      for (let box = element?.parentElement; box && box !== containerRef; box = box.parentElement) {
+        if (
+          box.scrollHeight > box.clientHeight + 1 &&
+          /auto|scroll/.test(getComputedStyle(box).overflowY)
+        )
+          element = box;
+      }
+    }
+    touchReadingText = element && { element, offset: contentOffset(element) };
+  }
+
+  /**
+   * Content that renders late, such as a diagram, can push the text between two frames of a pan. The
+   * scroll event precedes the resize observer and would remember the pushed text as the place that the
+   * finger chose. The text then runs ahead of the finger or sticks. Move the coordinates by the same
+   * amount first, so that only the finger's own movement is left.
+   */
+  function undoTouchLayoutShift() {
+    if (!touchReadingText) return;
+    // What is gone or hidden has no place.
+    if (
+      !containerRef ||
+      touchReadingText.element.getClientRects().length === 0 ||
+      !touchMovesTranscript()
+    ) {
+      touchReadingText = null;
+      return;
+    }
+    const shift = contentOffset(touchReadingText.element) - touchReadingText.offset;
+    if (Math.abs(shift) <= 0.5) return;
+    const previousTop = containerRef.scrollTop;
+    const observedTop = lastObservedScrollTop;
+    const observedEpoch = lastObservedScrollInputEpoch;
+    const anchorTop = directMovementAnchor?.scrollTop;
+    // Near the end, a chat that got shorter was already scrolled back by the browser.
+    const clamped =
+      shift < 0 && getDistanceFromBottom(containerRef) <= 1
+        ? Math.min(0, previousTop - observedTop)
+        : 0;
+    setPreservedScrollTop(previousTop + shift - clamped);
+    const moved = containerRef.scrollTop - previousTop + clamped;
+    touchReadingText.offset = contentOffset(touchReadingText.element);
+    // The finger's movement has not been observed yet. Keep it for the scroll event.
+    lastObservedScrollTop = observedTop + moved;
+    lastObservedScrollInputEpoch = observedEpoch;
+    lastDetachedVisibleAnchorScrollTop += moved;
+    if (directMovementAnchor && anchorTop !== undefined)
+      directMovementAnchor.scrollTop = anchorTop + moved;
+    if (state.activeSessionId && getCurrentPendingHistoryAnchor(state.activeSessionId))
+      refreshPendingHistoryAnchor();
+  }
+
   function onScroll() {
     if (!containerRef) return;
+    untrack(undoTouchLayoutShift);
     claimEarlyTouch('scroll');
     untrack(claimUnheardPan);
     applyPendingScrollFloor();
@@ -6660,6 +6762,7 @@ export function MessageList(
       ) {
         rememberDetachedVisibleAnchor(captureDetachedVisibleScrollAnchor(top));
       }
+      untrack(holdTouchReadingText);
       scheduleDetachedVisibleAnchorRefresh();
       // One scroll event can cover far more than the wheel step that saved this row. Once the
       // row has left the mounted range, it no longer describes the reader's position.
@@ -7167,6 +7270,10 @@ export function MessageList(
     takeDirectScroll(touch, () => {
       pointerScrollOwnershipActive = true;
       nativeScrollbarActive = !touch;
+      if (touch && !shouldMeasureRows() && globalThis.ResizeObserver !== undefined) {
+        shortTouchObserver ??= new ResizeObserver(() => untrack(undoTouchLayoutShift));
+        for (const row of mountedMessageRows.values()) shortTouchObserver.observe(row);
+      }
       holdScrollFloor();
       pointerScrollRange = bottomScrollTop();
       container.dataset.pointerScrollOwned = '';
@@ -7329,6 +7436,7 @@ export function MessageList(
       containerRef &&
       ((autoScroll() && pinnedToBottom) || getDistanceFromBottom(containerRef) <= 1);
     releaseScrollFloor();
+    shortTouchObserver?.disconnect();
     const releasedThumb = nativeScrollbarActive;
     pointerScrollOwnershipActive = false;
     nativeScrollbarActive = false;
@@ -8171,6 +8279,8 @@ export function MessageList(
     if (globalThis.ResizeObserver !== undefined) {
       measuredRowObserver = new ResizeObserver((entries) => {
         setMeasuredHeightsFor(entries);
+        // Rows compensate for the ones above them, not for a change inside the row being read.
+        untrack(undoTouchLayoutShift);
       });
     }
 
@@ -8327,6 +8437,7 @@ export function MessageList(
       firstVisibleMessageObserver = null;
       measuredRowObserver?.disconnect();
       measuredRowObserver = null;
+      shortTouchObserver?.disconnect();
       rowAlignment.cancelFrame();
       if (appendReserveReconcileFrame) cancelAnimationFrame(appendReserveReconcileFrame);
       appendReserveReconcileFrame = 0;
