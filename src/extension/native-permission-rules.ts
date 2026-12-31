@@ -225,15 +225,11 @@ export function overridesSessionDenial(
   );
 }
 
-/**
- * The user's rules in a list that also has agent rules without a recorded end, as older Varro
- * versions left it. When no agent matches exactly, its rules changed since. Rules that an agent
- * still has are then not the user's.
- */
-export function withoutAgentRules(
+/** Where the last complete copy of an agent's rules ends in a list, or 0. */
+export function findAgentRulesEnd(
   rules: readonly PermissionRule[],
   agents: readonly (readonly PermissionRule[])[]
-): PermissionRule[] {
+): number {
   let end = 0;
   for (const agent of agents) {
     if (agent.length === 0) continue;
@@ -244,6 +240,19 @@ export function withoutAgentRules(
       break;
     }
   }
+  return end;
+}
+
+/**
+ * The user's rules in a list that also has agent rules without a recorded end, as older Varro
+ * versions left it. When no agent matches exactly, its rules changed since. Rules that an agent
+ * still has are then not the user's.
+ */
+export function withoutAgentRules(
+  rules: readonly PermissionRule[],
+  agents: readonly (readonly PermissionRule[])[]
+): PermissionRule[] {
+  const end = findAgentRulesEnd(rules, agents);
   if (end > 0) return rules.slice(end);
   const known = agents.flat();
   return rules.filter((rule) => !known.some((other) => isSamePermissionRule(rule, other)));

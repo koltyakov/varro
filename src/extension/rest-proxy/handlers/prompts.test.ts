@@ -433,7 +433,10 @@ describe('RestProxy prompts', () => {
     const send = await proxy.prepareQuotaContinuation(entry, new AbortController().signal);
     if (condition === 'unconfirmed rules') {
       await expect(send?.()).rejects.toThrow('Rules are not confirmed');
-      expect(settleSessionRules).toHaveBeenCalledWith('session-1', '/repo');
+      expect(settleSessionRules).toHaveBeenCalledWith('session-1', '/repo', {
+        body: expect.objectContaining({ agent: 'build' }),
+        signal: expect.any(AbortSignal),
+      });
       expect(request.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
     } else if (condition === 'ready') {
       expect(send).toBeTypeOf('function');

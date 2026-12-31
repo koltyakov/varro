@@ -963,7 +963,8 @@ export class RestProxy {
           explicitWorkspaceDirectory ??
             this.catalog.getCurrentWorkspaceResolutionRoot() ??
             this.catalog.getCurrentWorkspacePath() ??
-            undefined
+            undefined,
+          { body: payload.body, isCommand: !promptSessionID, signal: requestSignal }
         );
       if (promptSessionID && promptWorkspaceDirectory) {
         forwardedBody = this.prompts.withSessionSystemPrompt(

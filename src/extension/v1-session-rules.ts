@@ -1,11 +1,14 @@
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-runtime-typeof -- Sessions, statuses, and messages are read from the OpenCode server; validate each field before using it. */
 import type { PermissionRule } from '../shared/opencode-types';
 import { createOpenCodeMessageID } from '../shared/opencode-id';
+import { parseSelectedModel } from '../shared/model-preferences';
 import {
   getSafeDefaultPermissionRules,
   getSessionPermissionRulesForMode,
   isSamePermissionRule,
+  mergeLatestPermissionRules,
   readPermissionRules,
+  splitSessionPermissionRules,
 } from '../shared/permission-rules';
 import type { PermissionMode } from '../shared/protocol';
 import { mergeVarroSessionMetadata } from '../shared/session-selection-metadata';
@@ -13,6 +16,7 @@ import type { V1RuleReplacement } from '../shared/session-selection-metadata';
 import { asRecord } from '../shared/type-utils';
 import type { UnknownRecord } from '../shared/type-utils';
 import { logger } from './logger';
+import { findAgentRulesEnd, getSessionDenials, withoutAgentRules } from './native-permission-rules';
 
 type V1Session = UnknownRecord & { id: string };
 
@@ -263,4 +267,143 @@ async function stopTurnWithoutRules(server: V1RuleServer, sessionID: string): Pr
   await server.request('POST', `${sessionPath(sessionID)}/abort`);
   if (!(await isIdle(server, sessionID))) throw new Error('A turn without the rules still runs');
   server.onTurnStopped();
+}
+
+/** A message or slash command that is about to be sent. */
+export interface SessionSend {
+  body: unknown;
+  /** The configuration of a slash command can select another agent than the request names. */
+  isCommand?: boolean;
+  signal?: AbortSignal;
+}
+
+interface RuleReset {
+  mode: PermissionMode | null;
+  own: PermissionRule[];
+  /** Everything before the user's own rules. */
+  installed: PermissionRule[];
+  /** False when only new subagents would notice the leftover rules. */
+  isRequired: boolean;
+}
+
+/**
+ * Finds agent rules that a change to Default left in the session. They override the rules of
+ * whichever agent runs next: Build's would lift the limits of Ask. OpenCode already applies the
+ * agent's own rules, so the next message needs none of them.
+ */
+async function findRuleReset(server: V1RuleServer, session: V1Session): Promise<RuleReset | null> {
+  const rules = readPermissionRules(session.permission);
+  const layers = splitSessionPermissionRules(session);
+  let { mode, own } = layers;
+  if (!layers.exact) {
+    // An older Varro version did not record where the agent rules end.
+    const agents = [...(await readAgentRules(server)).values()];
+    const end = findAgentRulesEnd(own, agents);
+    const isDefault = asRecord(asRecord(session.metadata)?.varro)?.permissionMode === 'default';
+    if (end > 0 || isDefault) {
+      mode = null;
+      own = end > 0 ? own.slice(end) : getSessionDenials(withoutAgentRules(own, agents));
+    }
+  }
+  const installed = rules
+    .slice(0, rules.length - own.length)
+    .filter((rule) => !rule.permission.startsWith(PLACEHOLDER_RULE));
+  const isRequired = mode === null && installed.length > 0;
+  // Subagents of any later mode still get the denials.
+  const isInherited = installed.some(
+    (rule) => rule.action === 'deny' && !own.some((other) => isSamePermissionRule(other, rule))
+  );
+  return isRequired || isInherited ? { mode, own, installed, isRequired } : null;
+}
+
+async function readAgentRules(server: V1RuleServer): Promise<Map<string, PermissionRule[]>> {
+  const agents = await server.request('GET', '/agent');
+  if (!Array.isArray(agents) || agents.length === 0)
+    throw new Error('OpenCode returned no agents, so the rules of this session cannot be checked');
+  return new Map(
+    agents.map((value) => {
+      const agent = asRecord(value);
+      return [String(agent?.name), readPermissionRules(agent?.permission)];
+    })
+  );
+}
+
+/**
+ * Whether a message can be sent although its session still has agent rules. They must be those of
+ * the message's own agent, and nothing that only another agent denies may reach its subagents.
+ */
+async function appliesLeftoverRules(
+  server: V1RuleServer,
+  session: V1Session,
+  { installed }: RuleReset,
+  send: SessionSend
+): Promise<boolean> {
+  const name = asRecord(send.body)?.agent;
+  if (send.isCommand || typeof name !== 'string') return false;
+  // V1 reads the rules when a turn starts. A message that joins it cannot bring another agent.
+  if (!session.revert && session.agent !== name) return false;
+  const agents = await readAgentRules(server);
+  const current = agents.get(name);
+  if (!current?.length || findAgentRulesEnd(installed, [current]) !== installed.length)
+    return false;
+  const includes = (rules: readonly PermissionRule[], rule: PermissionRule) =>
+    rules.some((other) => isSamePermissionRule(other, rule));
+  return !installed.some(
+    (rule) =>
+      rule.action === 'deny' &&
+      !includes(current, rule) &&
+      [...agents.values()].some((rules) => includes(rules, rule))
+  );
+}
+
+/**
+ * Removes rules that must not affect the next message or its subagents, and keeps the user's.
+ *
+ * Returns `blocked` when the message must wait, because a running turn prevents the change.
+ */
+export async function settleV1SessionRules(
+  server: V1RuleServer,
+  session: V1Session,
+  {
+    isBusy,
+    hasRemovedRules,
+    send,
+  }: { isBusy: boolean; hasRemovedRules: boolean; send?: SessionSend }
+): Promise<'unchanged' | 'replaced' | 'blocked'> {
+  const reset = send ? await findRuleReset(server, session) : null;
+  if (!reset && !hasRemovedRules) return 'unchanged';
+  const { mode, own } = reset ?? splitSessionPermissionRules(session);
+  if (
+    !isBusy &&
+    (await replaceV1SessionRules(
+      server,
+      withSelection(session, send),
+      mode,
+      mergeLatestPermissionRules(own)
+    ))
+  )
+    return 'replaced';
+  if (!send || !reset?.isRequired) return 'unchanged';
+  if (await appliesLeftoverRules(server, session, reset, send)) return 'unchanged';
+  if (session.revert)
+    throw new Error(
+      'This chat still has permission rules of another agent, and Varro cannot remove them while messages are undone. Redo them, then send again.'
+    );
+  return 'blocked';
+}
+
+/** A chat without messages has no agent and model yet. It gets those of the message anyway. */
+function withSelection(session: V1Session, send: SessionSend | undefined): V1Session {
+  const body = asRecord(send?.body);
+  const [providerID, ...modelID] = typeof body?.model === 'string' ? body.model.split('/') : [];
+  const model = parseSelectedModel(
+    providerID ? { providerID, modelID: modelID.join('/') } : body?.model
+  );
+  return {
+    ...session,
+    agent: session.agent ?? body?.agent,
+    model:
+      session.model ??
+      (model && { providerID: model.providerID, id: model.modelID, variant: body?.variant }),
+  };
 }

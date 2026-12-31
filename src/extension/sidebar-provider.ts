@@ -55,6 +55,9 @@ import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../shared/works
 const LEGACY_WARM_SESSIONS_KEY = 'varro.promptCacheWarming.sessions';
 /** How long a Stop may wait to reach the other Varro apps before it interrupts the agent. */
 const STOP_SHARE_MS = 250;
+/** How long a message waits for a running turn. The webview gives up on a request after 35 s. */
+const V1_RULES_WAIT_MS = 10_000;
+const V1_RULES_RETRY_MS = 500;
 const CHAT_FOCUSED_CONTEXT = 'varro:chatFocused';
 const FOCUSED_CHAT_SURFACE_CONTEXT = 'varro:focusedChatSurface';
 const WORKSPACE_CATALOG_EVENT_TYPES = new Set<ServerEvent['type']>([
@@ -133,8 +136,9 @@ import {
   finishV1RuleReplacement,
   leavesInheritedV1Rules,
   replaceV1SessionRules,
+  settleV1SessionRules,
 } from './v1-session-rules';
-import type { V1RuleServer } from './v1-session-rules';
+import type { SessionSend, V1RuleServer } from './v1-session-rules';
 import { CommitMessageService } from './commit-message-service';
 import type { ContextProvider } from './context-provider';
 import { DroppedFilesService } from './dropped-files-service';
@@ -887,7 +891,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       persistence,
       ensureServerStarted: () => this.runtime.ensureServerStarted(),
       broadcastState: (payload) => this.post({ type: 'ralph/state', payload }),
-      settleSessionRules: (sessionID, directory) => this.settleSessionRules(sessionID, directory),
+      settleSessionRules: (sessionID, directory, send) =>
+        this.settleSessionRules(sessionID, directory, send),
     });
 
     this.providerFileRefresh = new ProviderFileRefreshController(
@@ -1459,8 +1464,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           patterns,
           directory ?? endpointServer.getWorkspaceCwd()
         ),
-      settleSessionRules: (sessionID, directory) =>
-        this.settleSessionRules(sessionID, directory ?? endpointServer.getWorkspaceCwd()),
+      settleSessionRules: (sessionID, directory, send) =>
+        this.settleSessionRules(sessionID, directory ?? endpointServer.getWorkspaceCwd(), send),
       updatePermissionRulesForSession: (sessionID, rules, directory, agentRules) =>
         this.updatePermissionRulesForSession(
           sessionID,
@@ -4361,10 +4366,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   /**
    * Waits until the V1 rules of a session are complete, before a message can start a turn. Also
    * finishes a rule removal that had to wait for a running turn, because new subagents inherit it.
+   * Agent rules from a change to Default are removed too, or they would apply to any other agent.
    *
    * On V2, saving the Auto rules again makes the adapter add the denials that are configured now.
    */
-  private async settleSessionRules(sessionID: string, directory?: string): Promise<void> {
+  private async settleSessionRules(
+    sessionID: string,
+    directory?: string,
+    send?: SessionSend
+  ): Promise<void> {
     if (this.server.apiVersion === 2) {
       await this.enqueuePermissionModeOperation(sessionID, async () => {
         const { rules, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
@@ -4379,13 +4389,27 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       return;
     }
     if (this.server.apiVersion !== 1) return;
-    await this.enqueuePermissionModeOperation(sessionID, async () => {
-      const { session, layers } = await this.loadSessionPermissionLayers(sessionID, directory);
-      if (!this.sessionsWithRemovedRules.has(sessionID)) return;
-      const own = mergeLatestPermissionRules(layers.own);
-      if (await this.replaceV1SessionRules(session, layers.mode, own, directory))
-        this.sessionsWithRemovedRules.delete(sessionID);
-    });
+    const deadline = Date.now() + V1_RULES_WAIT_MS;
+    while (true) {
+      const result = await this.enqueuePermissionModeOperation(sessionID, async () => {
+        const { session } = await this.loadSessionPermissionLayers(sessionID, directory);
+        const settled = await settleV1SessionRules(this.v1RuleServer(session, directory), session, {
+          // V1 can take seconds to report the turn of a message that it already accepted.
+          isBusy: this.sessionState.busy.has(sessionID),
+          hasRemovedRules: this.sessionsWithRemovedRules.has(sessionID),
+          send,
+        });
+        if (settled === 'replaced') this.sessionsWithRemovedRules.delete(sessionID);
+        return settled;
+      });
+      if (result !== 'blocked') return;
+      if (Date.now() >= deadline)
+        throw new Error(
+          'This chat still has permission rules of another agent, and Varro cannot remove them now. If a response is running, wait for it to finish or stop it. Then send again.'
+        );
+      // Outside the queue, so the running turn can still get its approvals.
+      await sleep(V1_RULES_RETRY_MS, undefined, { signal: send?.signal });
+    }
   }
 
   /**

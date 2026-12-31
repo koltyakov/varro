@@ -15,12 +15,14 @@ import { parseServerEvent } from '../shared/protocol';
 import { parseHealthResponse } from '../shared/health';
 import {
   getSessionPermissionRulesForMode,
+  readPermissionRules,
   splitSessionPermissionRules,
 } from '../shared/permission-rules';
 import { ASK_AGENT } from './ask-agent';
 import { AutoApproveJudge } from './auto-approve-judge';
 import { HiddenSessionManager } from './hidden-session-manager';
 import { v2Rules } from './opencode/v2/projection';
+import { settleV1SessionRules } from './v1-session-rules';
 import { OpenCodeTransport } from './open-code-transport';
 import { getOpenCodeApiCapabilities } from './opencode-api-capabilities';
 import { compareVersions } from './server-utils';
@@ -3612,4 +3614,162 @@ return 'FOUND:' + found.items.map((item) => item.path).filter((path) => path.inc
     },
     90000
   );
+});
+
+describe.skipIf(!binary)('agent rules saved in a V1 session', () => {
+  const adapter = createAdapterFixture();
+  // V1 lists a tool again when its last rule covers only some calls, so this names one Ask has.
+  const denial: PermissionRule = {
+    permission: 'webfetch',
+    pattern: 'https://private.example/*',
+    action: 'deny',
+  };
+  const model = { providerID: 'fixture', modelID: 'fixture' };
+  let directory: string;
+
+  beforeAll(async () => {
+    await adapter.start();
+    if (adapter.transport.version !== 1) return;
+    directory = join(adapter.root, 'agent-rules');
+    await mkdir(directory);
+    expect(spawnSync('git', ['init', '--quiet'], { cwd: directory }).status).toBe(0);
+    await writeFile(join(directory, 'mcp.cjs'), FIXTURE_MCP_SERVER);
+    const base = JSON.parse(await readFile(join(adapter.root, 'workspace/opencode.json'), 'utf8'));
+    await writeFile(
+      join(directory, 'opencode.json'),
+      JSON.stringify({
+        model: base.model,
+        provider: base.provider,
+        agent: { ask: ASK_AGENT },
+        mcp: { mymcp: { type: 'local', command: [process.execPath, join(directory, 'mcp.cjs')] } },
+      })
+    );
+    await vi.waitFor(
+      async () =>
+        expect(asRecord(asRecord(await request('GET', '/mcp'))?.mymcp)?.status).toBe('connected'),
+      { timeout: 20000, interval: 100 }
+    );
+  }, 60000);
+  afterAll(() => adapter.stop());
+
+  const request = (method: string, path: string, body?: UnknownRecord) =>
+    adapter.transport.request(method, path, body, { directory });
+
+  async function readSession(id: string) {
+    const session = asRecord(await request('GET', `/session/${id}`));
+    if (session?.id !== id) throw new Error('Missing isolated session');
+    return { ...session, id };
+  }
+
+  /** The rules that a change from Full to Default saves while an agent is selected. */
+  async function createSession(agent: string) {
+    const agents = (await request('GET', '/agent')) as UnknownRecord[];
+    const rules = readPermissionRules(agents.find(({ name }) => name === agent)?.permission);
+    const installed = [...getSessionPermissionRulesForMode('full', 'update'), ...rules];
+    const id = String(asRecord(await request('POST', '/session', {}))?.id);
+    await request('PATCH', `/session/${id}`, {
+      permission: [...installed, denial],
+      metadata: {
+        varro: {
+          permissionMode: 'default',
+          permissionRulesStart: { sessionID: id, index: installed.length },
+        },
+      },
+    });
+    return id;
+  }
+
+  /** Sends a message and returns the tools that the model gets, and the state of the one it calls. */
+  async function send(id: string, agent: string, text: string) {
+    const previous = (await request('GET', `/session/${id}/message`)) as MessageEntry[];
+    const start = adapter.modelRequests.length;
+    await request('POST', `/session/${id}/prompt_async`, {
+      agent,
+      model,
+      parts: [{ type: 'text', text }],
+    });
+    const messages = await vi.waitFor(
+      async () => {
+        const status = asRecord(await request('GET', '/session/status'))?.[id];
+        expect(asRecord(status)?.type ?? 'idle').toBe('idle');
+        const entries = (await request('GET', `/session/${id}/message`)) as MessageEntry[];
+        const added = entries.slice(previous.length);
+        const last = asRecord(added.at(-1)?.info);
+        expect(last?.role).toBe('assistant');
+        expect(last?.finish).toBe('stop');
+        return added;
+      },
+      { timeout: 20000, interval: 100 }
+    );
+    const tools = adapter.modelRequests.slice(start).flatMap((value) => {
+      const offered = asRecord(value)?.tools;
+      return Array.isArray(offered)
+        ? offered.map((tool) => String(asRecord(asRecord(tool)?.function)?.name))
+        : [];
+    });
+    const call = messages.flatMap(({ parts }) => parts).find((part) => part.type === 'tool');
+    return { tools: new Set(tools), call: asRecord(asRecord(call)?.state)?.status };
+  }
+
+  const settle = async (id: string, agent: string) =>
+    settleV1SessionRules({ request, onTurnStopped() {} }, await readSession(id), {
+      isBusy: false,
+      hasRemovedRules: false,
+      send: { body: { agent, model } },
+    });
+
+  const shell = callTool('bash', { command: 'echo ran', description: 'Fixture' });
+  const restricted = ['bash', 'edit', 'write', 'task', 'mymcp_echo', 'mymcp_read'];
+
+  it.for([
+    { name: 'after a message', hasMessage: true },
+    { name: 'before the first message', hasMessage: false },
+  ])(
+    'keeps Ask read-only when Build rules were saved $name',
+    { timeout: 90000 },
+    async ({ hasMessage }, context) => {
+      if (adapter.transport.version !== 1) return context.skip();
+      const id = await createSession('build');
+      if (hasMessage) expect(await send(id, 'build', shell)).toMatchObject({ call: 'completed' });
+
+      // What this protects from: the saved rules override those of Ask.
+      const leaking = await createSession('build');
+      expect(await send(leaking, 'ask', shell)).toMatchObject({ call: 'completed' });
+
+      expect(await settle(id, 'ask')).toBe('replaced');
+      const { tools, call } = await send(id, 'ask', shell);
+      expect(call).toBeUndefined();
+      expect(tools).toContain('read');
+      expect(restricted.filter((name) => tools.has(name))).toEqual([]);
+      expect(splitSessionPermissionRules(await readSession(id)).own).toEqual([denial]);
+      expect(await settle(id, 'ask')).toBe('unchanged');
+    }
+  );
+
+  it('gives Build and its subagents their tools back when Ask rules were saved', async (context) => {
+    if (adapter.transport.version !== 1) return context.skip();
+    const id = await createSession('ask');
+    expect((await send(id, 'build', shell)).tools).not.toContain('bash');
+
+    expect(await settle(id, 'build')).toBe('replaced');
+    const { tools, call } = await send(id, 'build', shell);
+    expect(call).toBe('completed');
+    expect(restricted.filter((name) => !tools.has(name))).toEqual([]);
+
+    await send(
+      id,
+      'build',
+      callTool('task', { description: 'Run it', prompt: shell, subagent_type: 'general' })
+    );
+    const [child] = (await request('GET', `/session/${id}/children`)) as UnknownRecord[];
+    const messages = (await request(
+      'GET',
+      `/session/${String(child?.id)}/message`
+    )) as MessageEntry[];
+    const run = messages.flatMap(({ parts }) => parts).find((part) => part.type === 'tool');
+    expect(asRecord(asRecord(run)?.state)?.status).toBe('completed');
+    // The user's own denial still reaches the subagent.
+    expect(readPermissionRules(child?.permission)).toContainEqual(denial);
+    expect(splitSessionPermissionRules(await readSession(id)).own).toEqual([denial]);
+  }, 90000);
 });

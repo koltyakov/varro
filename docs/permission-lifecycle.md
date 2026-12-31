@@ -119,6 +119,27 @@ copied session denials to children.
    at turn start. Verify any stopped turn is idle and notify the user. A turn already finished
    during that gap cannot be stopped.
 
+#### Agent rules on V1
+
+V1 applies session rules after those of whichever agent runs, so the agent rules that a change to
+Default appends must not outlive the selected agent: Build's lift Ask's limits, and Ask's
+`* -> deny` disables Build and, once superseded, still its subagents. Before every send
+`settleV1SessionRules` therefore replaces the list with only the user's rules in Default, or with the
+mode's rules followed by the user's in Auto and Full when an earlier agent's denials remain.
+
+- Don't rely on knowing the agent. Slash commands can select another one than the request names.
+- A session without a recorded boundary needs `GET /agent`. If no agent matches the stored rules
+  exactly, keep only denials. If agents cannot be read, fail the send.
+- A chat without messages takes the agent and model for the placeholder from the message.
+- If the list cannot be replaced, send only when the leftover rules are exactly those of the
+  message's agent, no other agent's denial remains, and a running turn uses that agent. Otherwise
+  wait up to 10 seconds outside the rule queue, so the turn can still get approvals, then fail.
+  Undone messages fail at once.
+- Leave the ask-by-default fallback in place. Leftover denials in Auto, Full and the fallback affect
+  only subagents, so an impossible replacement waits for a later send.
+
+#### Server-wide approvals on V1
+
 V1 evaluates server-wide approvals after session rules. Before forwarding `always`,
 `limitV1ApprovalToSession` checks denials in the asking session and the folder's root sessions.
 On overlap, add a session approval, reply `once` and tell the user. Warn when an existing server
@@ -287,7 +308,7 @@ server patterns unless explicitly reviewed on V2. Never infer grants from displa
 | --- | --- |
 | Allow once / Once | Approve this ID only. |
 | For this session | Add session rules, then reply `once`. Keep out of server memory. |
-| Until server restart | V1 only. Send `always` for matching requests in every session of that instance, subject to the [denial guard](#v1-replacement-and-recovery). V2 `always` saves durable project database approvals. |
+| Until server restart | V1 only. Send `always` for matching requests in every session of that instance, subject to the [denial guard](#server-wide-approvals-on-v1). V2 `always` saves durable project database approvals. |
 | For this project | Persist project config first. V1 also sends guarded `always` for this runtime. V2 sends `once` so removing config leaves no database grant. |
 | Global | V2 locally managed connections only. Write reviewed global config and send `once`. Never use `always` or saved-permission PATCH. |
 | Reject | Deny every represented member. |
@@ -551,7 +572,8 @@ failures cannot displace newer selections.
 - Auto installs ask-based rules then syncs pending asks for judging. Full installs allow-all
   first, answers eligible known requests `once`, then lists pending requests for hidden or missed
   IDs. Never answer before confirmation or use `always` to grant beyond the session.
-- Default on V1 appends resolved selected-agent rules to override prior modes. Without agent rules
+- Default on V1 appends resolved selected-agent rules to override prior modes. They are temporary:
+  the next send [removes them](#agent-rules-on-v1). Without agent rules
   use the conservative ask fallback. V2 replaces the list with retained denials and exceptions;
   OpenCode supplies agent policy.
 - Migrate old `edits` selections to `default`. Import browser selections locally only. Never

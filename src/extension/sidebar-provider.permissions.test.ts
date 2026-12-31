@@ -1583,6 +1583,8 @@ describe('SidebarProvider permission replay', () => {
       let sessionMetadata = metadata;
       let requestID = 300;
       let status = 'idle';
+      let agent = 'build';
+      let revert: { messageID: string } | undefined;
       const messages = new Set<string>();
       const requests: string[] = [];
       /** Requests that fail. A lost one is applied first. */
@@ -1601,8 +1603,10 @@ describe('SidebarProvider permission replay', () => {
               messageID?: string;
               tools?: Record<string, boolean>;
               reply?: string;
+              agent?: string;
             }
           ) => {
+            if (path.startsWith('/session/session-1/prompt_async')) agent = body?.agent ?? agent;
             const name = body?.reply ? `${method} ${path} ${body.reply}` : `${method} ${path}`;
             requests.push(name);
             const fault = faults.find(({ request, times }) => request === name && times > 0);
@@ -1613,7 +1617,9 @@ describe('SidebarProvider permission replay', () => {
               return Promise.resolve(status === 'idle' ? {} : { 'session-1': { type: status } });
             }
             if (path === '/agent') {
-              return Promise.resolve(agents.map((permission) => ({ permission })));
+              return Promise.resolve(
+                agents.map((permission, index) => ({ name: ['build', 'ask'][index], permission }))
+              );
             }
             if (path.startsWith('/session?')) return Promise.resolve(otherSessions);
             if (method === 'POST' && path === '/session/session-1/message' && body?.messageID) {
@@ -1650,8 +1656,9 @@ describe('SidebarProvider permission replay', () => {
               directory: '/repo',
               permission: rules,
               metadata: sessionMetadata,
-              agent: 'build',
+              agent,
               model: { id: 'model-1', providerID: 'provider-1' },
+              revert,
             });
           }
         ),
@@ -1673,8 +1680,8 @@ describe('SidebarProvider permission replay', () => {
           | { mode: PermissionMode; defaultPermission?: PermissionRule[] }
           | { sessionId: string; rules: PermissionRule[]; defaultPermission: PermissionRule[] }
           | { reply: string }
-          | { parts: { type: string; text: string }[] }
-          | { command: string; arguments: string },
+          | { agent: string; parts: { type: string; text: string }[] }
+          | { command: string; arguments: string; agent: string },
         fails = false
       ) => {
         const id = requestID++;
@@ -1726,14 +1733,21 @@ describe('SidebarProvider permission replay', () => {
         },
         /** V1 copies each of these into a new subagent session. */
         denials: () => rules.filter((rule) => rule.action === 'deny'),
-        send: (fails = false) =>
+        undoMessages: () => {
+          revert = { messageID: 'message-1' };
+        },
+        send: (fails = false, sender = 'build') =>
           post(
             '/session/session-1/prompt_async',
-            { parts: [{ type: 'text', text: 'Continue' }] },
+            { agent: sender, parts: [{ type: 'text', text: 'Continue' }] },
             fails
           ),
         runCommand: (fails = false) =>
-          post('/session/session-1/command', { command: 'review', arguments: '' }, fails),
+          post(
+            '/session/session-1/command',
+            { command: 'review', arguments: '', agent: 'build' },
+            fails
+          ),
         sent: () => requests.filter((name) => /\/(?:prompt_async|command)(?:\?|$)/.test(name)),
         approveForServer: () => post('/permission/permission-1/reply', { reply: 'always' }),
         /** The action for a concrete command, from the rules that name it, its script, or all. */
@@ -1766,10 +1780,10 @@ describe('SidebarProvider permission replay', () => {
             sessionId: 'session-1',
             permissionId: 'permission-1',
           }),
-        selectMode: (mode: PermissionMode) =>
+        selectMode: (mode: PermissionMode, defaultPermission = agentRules) =>
           post(
             '/varro/session/session-1/permission-mode',
-            mode === 'default' ? { mode, defaultPermission: agentRules } : { mode }
+            mode === 'default' ? { mode, defaultPermission } : { mode }
           ),
       };
     }
@@ -1986,6 +2000,189 @@ describe('SidebarProvider permission replay', () => {
         const session = await createSessionRules([denial, removed]);
         await session.saveOwn([denial, { ...removed, action: 'allow' }]);
         expect(session.denials()).toEqual([denial]);
+      });
+
+      describe('agent rules that a change to Default saved', () => {
+        const build: PermissionRule[] = [
+          { permission: '*', pattern: '*', action: 'allow' },
+          { permission: 'question', pattern: '*', action: 'allow' },
+        ];
+        const ask: PermissionRule[] = [
+          { permission: '*', pattern: '*', action: 'allow' },
+          { permission: '*', pattern: '*', action: 'deny' },
+          { permission: 'read', pattern: '*', action: 'allow' },
+        ];
+        const agents = [build, ask];
+        const placeholder = 'POST /session/session-1/message';
+        /** Each attempt to settle the rules of a held message reads the session once. */
+        const waitForRetry = (requests: string[]) => {
+          const start = requests.length;
+          return vi.waitFor(
+            () =>
+              expect(
+                requests.slice(start).filter((name) => name === 'GET /session/session-1').length
+              ).toBeGreaterThan(1),
+            { timeout: 5000 }
+          );
+        };
+        /** The list that decides, without the rule that starts every replaced list. */
+        const inForce = (rules: PermissionRule[]) =>
+          rules.filter((rule) => !rule.permission.startsWith('varro-rule-reset'));
+
+        it.each([
+          { from: 'build', saved: build, to: 'ask' },
+          { from: 'ask', saved: ask, to: 'build' },
+        ])('do not apply after switching from $from to $to', async ({ saved, to }) => {
+          const session = await createSessionRules([], { agents });
+          await session.selectMode('full');
+          await session.selectMode('default', saved);
+          await session.saveOwn([denial, approval]);
+
+          await session.send(false, to);
+
+          // OpenCode applies the selected agent's own rules below these.
+          expect(inForce(session.rules())).toEqual([denial, approval]);
+          expect(await session.listOwn()).toEqual(responseWith([denial, approval]));
+          expect(session.messages.size).toBe(0);
+          expect(session.requests.lastIndexOf(placeholder)).toBeLessThan(
+            session.requests.findLastIndex((request) => request.includes('/prompt_async'))
+          );
+
+          session.finishTurn();
+          await session.send(false, to);
+          expect(session.requests.filter((request) => request === placeholder)).toHaveLength(1);
+        });
+
+        it.each(['auto', 'full'] as const)(
+          'do not reach subagents after a change to %s',
+          async (mode) => {
+            const session = await createSessionRules([], { agents });
+            await session.selectMode('default', ask);
+            await session.selectMode(mode);
+            await session.saveOwn([denial]);
+
+            await session.send();
+
+            expect(session.denials()).toEqual([denial]);
+            expect(inForce(session.rules())).toEqual([
+              ...getSessionPermissionRulesForMode(mode, 'update'),
+              denial,
+            ]);
+          }
+        );
+
+        it('are found in a chat from an older version without a recorded end', async () => {
+          const session = await createSessionRules(
+            [...getSessionPermissionRulesForMode('full', 'update'), ...build, approval],
+            { agents, metadata: { varro: { permissionMode: 'default' } } }
+          );
+          await session.send(false, 'ask');
+          expect(inForce(session.rules())).toEqual([approval]);
+        });
+
+        it('keep only denials of an older chat when the agent changed since', async () => {
+          const session = await createSessionRules(
+            [{ permission: '*', pattern: '*', action: 'allow' }, { ...approval }, denial],
+            { agents: [ask, ask], metadata: { varro: { permissionMode: 'default' } } }
+          );
+          await session.send(false, 'ask');
+          expect(inForce(session.rules())).toEqual([denial]);
+        });
+
+        it('hold a message of another agent until the running turn ends', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.send();
+          await session.selectMode('default', build);
+
+          const sending = session.send(false, 'ask');
+          await waitForRetry(session.requests);
+          // The running turn can still get an approval meanwhile.
+          await session.approve();
+          expect(session.sent()).toHaveLength(1);
+
+          session.finishTurn();
+          await sending;
+          expect(session.sent()).toHaveLength(2);
+          expect(inForce(session.rules())).toEqual([approval]);
+        });
+
+        it('stop a message when the running turn does not end in time', async () => {
+          const session = await createSessionRules([], { agents });
+          session.setStatus('busy');
+          await session.selectMode('default', build);
+          const now = Date.now();
+          let calls = 0;
+          const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + 20_000 * calls++);
+          try {
+            await session.send(true, 'ask');
+          } finally {
+            clock.mockRestore();
+          }
+          expect(session.sent()).toEqual([]);
+          expect(session.requests).not.toContain(placeholder);
+        });
+
+        it('hold a message whose agent has the saved rules but not the running turn', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.send(false, 'ask');
+          await session.selectMode('default', build);
+          const sending = session.send();
+          await waitForRetry(session.requests);
+          expect(session.sent()).toHaveLength(1);
+          session.finishTurn();
+          await sending;
+          expect(session.sent()).toHaveLength(2);
+          expect(inForce(session.rules())).toEqual([]);
+        });
+
+        it('let a message of the same agent join the running turn', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.send();
+          await session.selectMode('default', build);
+          await session.send();
+          expect(session.sent()).toHaveLength(2);
+          expect(session.requests).not.toContain(placeholder);
+        });
+
+        it('stop a message of another agent while messages are undone', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.selectMode('default', build);
+          session.undoMessages();
+
+          await session.send(true, 'ask');
+          expect(session.sent()).toEqual([]);
+          expect(session.requests).not.toContain(placeholder);
+
+          // Their own rules change nothing, so this agent can continue.
+          await session.send();
+          expect(session.sent()).toHaveLength(1);
+        });
+
+        it('stop a message whose subagents would get denials of another agent', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.selectMode('default', ask);
+          await session.selectMode('default', build);
+          session.undoMessages();
+          await session.send(true);
+          expect(session.sent()).toEqual([]);
+        });
+
+        it('stop a slash command while messages are undone, since it can select an agent', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.selectMode('default', build);
+          session.undoMessages();
+          await session.runCommand(true);
+          expect(session.sent()).toEqual([]);
+        });
+
+        it('stop a message when a replacement is not confirmed', async () => {
+          const session = await createSessionRules([], { agents });
+          await session.selectMode('default', build);
+          session.faults.push({ request: 'PATCH /session/session-1', lost: false, times: 0 });
+          session.onRequest(() => (session.faults[0]!.times = 9));
+          await session.send(true, 'ask');
+          expect(session.sent()).toEqual([]);
+        });
       });
 
       it('finishes a removal from a running turn before the next message', async () => {

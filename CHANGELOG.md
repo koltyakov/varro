@@ -12,6 +12,7 @@
 - Connection warnings and other notices share one style. You can dismiss them and copy the details of a slow request.
 - On Windows, servers started by Varro keep running when VS Code reloads its extensions.
 - On OpenCode v2, **Auto approve** keeps tools and skills that your OpenCode config denies hidden and blocked, as in **Default**. A subagent can use a tool that its parent is denied if its own rules allow it. Auto approve is stricter now if you relied on it to get past a config `deny`. See [automatic review](docs/permissions.md#how-automatic-review-works).
+- On OpenCode v1, switching agents after you select **Default** no longer carries over the previous agent's permissions. The Ask agent could run commands and edit files after Build, and Build or its subagents could lose their tools after Ask.
 - Forcing an OpenCode restart asks for confirmation and shows how many sessions are running.
 - A subagent that was running while VS Code reloaded no longer sends finished, plan or error notifications as if it were your chat. Subagents still notify you when they need a permission or an answer.
 

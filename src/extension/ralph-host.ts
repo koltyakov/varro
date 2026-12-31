@@ -28,6 +28,7 @@ import {
 import { asRecord } from '../shared/type-utils';
 import type { ContextProvider } from './context-provider';
 import type { OpenCodeServer } from './server';
+import type { SessionSend } from './v1-session-rules';
 import { logger } from './logger';
 import { FULL_SESSION_LIST_PATH } from './util/session-list';
 
@@ -313,7 +314,7 @@ export class RalphHost {
       persistence: Persistence;
       ensureServerStarted(): Promise<unknown>;
       broadcastState(payload: RalphStatePayload): void;
-      settleSessionRules(sessionID: string, directory?: string): Promise<void>;
+      settleSessionRules(sessionID: string, directory?: string, send?: SessionSend): Promise<void>;
     }
   ) {
     this.store = new HostRalphStore(deps.persistence, () => this.broadcast());
@@ -332,7 +333,8 @@ export class RalphHost {
       sendPrompt: async (sessionId, body, signal, workspaceDirectory) => {
         await this.deps.settleSessionRules(
           sessionId,
-          this.requireWorkspaceDirectory(workspaceDirectory)
+          this.requireWorkspaceDirectory(workspaceDirectory),
+          { body, signal }
         );
         signal.throwIfAborted();
         // Core observes this promise after cancellation so a prompt admitted

@@ -27,6 +27,7 @@ import type { ContinuationPool } from '../continuation-pool';
 import type { TodoSessionManager } from '../todo-session-manager';
 import type { OpenCodeServer } from '../server';
 import type { SessionStateManager } from '../session-state-manager';
+import type { SessionSend } from '../v1-session-rules';
 import type { SessionTitleFallback } from '../session-title-fallback';
 import type { SessionTrashManager } from '../session-trash-manager';
 import type { WorkspaceSessionStatusCoordinator } from '../workspace-session-status-coordinator';
@@ -261,7 +262,7 @@ export interface RestProxyCallbacks {
     directory?: string
   ): Promise<boolean>;
   /** Waits until the V1 rules of a session are complete. Rejects when no message may be sent. */
-  settleSessionRules?(sessionID: string, directory?: string): Promise<void>;
+  settleSessionRules?(sessionID: string, directory?: string, send?: SessionSend): Promise<void>;
   updatePermissionRulesForSession?(
     sessionID: string,
     rules: PermissionRule[],

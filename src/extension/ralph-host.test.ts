@@ -841,7 +841,12 @@ describe('RalphHost', () => {
     });
 
     host.handleMessage({ type: 'ralph/start', payload: { config } });
-    await settle(() => expect(settleSessionRules).toHaveBeenCalledWith('child-held', '/workspace'));
+    await settle(() =>
+      expect(settleSessionRules).toHaveBeenCalledWith('child-held', '/workspace', {
+        body: expect.objectContaining({ parts: expect.any(Array) }),
+        signal: expect.any(AbortSignal),
+      })
+    );
     await settle(() => expect(host.getStatePayload().activeIds).toEqual([]));
 
     expect(
