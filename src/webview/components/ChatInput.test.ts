@@ -6,6 +6,11 @@ import { render } from '@solidjs/web';
 import { beginPrompt, stopPrompts } from '../lib/prompt-admission';
 import { deferred as createDeferred, fixture } from '../test-fixtures';
 import packageJson from '../../../package.json';
+import {
+  createOpenCodeMessageID,
+  isAutomaticMessageID,
+  toAutomaticMessageID,
+} from '../../shared/opencode-id';
 import type * as UseOpenCodeModule from '../hooks/useOpenCode';
 import type { ExtensionMessage, ProviderLimitStatus, WebviewMessage } from '../../shared/protocol';
 import {
@@ -100,6 +105,7 @@ import {
   syncQueuedMessages,
 } from '../lib/state-queued-messages';
 import { sendQueuedAsSteer } from './chat-input/queued-steer';
+import type { queuedMessageWasAdmitted } from './chat-input/queued-message-history';
 import { extractText } from './chat-input/RichComposerArea';
 import { databaseBackupIcon, databaseScriptPlusIcon, runningIcon } from '../lib/ui-icons';
 import { registerHostExtension } from '../host/extensions';
@@ -373,7 +379,7 @@ const {
   undoSessionMock: vi.fn(async () => {}),
   runSlashCommandByNameMock: vi.fn(async () => true),
   sendMessageMock: vi.fn<typeof UseOpenCodeModule.sendMessage>(async () => true),
-  queuedMessageWasAdmittedMock: vi.fn(),
+  queuedMessageWasAdmittedMock: vi.fn<typeof queuedMessageWasAdmitted>(),
   refreshProviderLimitMock: vi.fn(async () => {}),
   serverEventHandlers: new Map<
     string,
@@ -8201,7 +8207,7 @@ describe('ChatInput', () => {
 
       expect(sendMessageMock).toHaveBeenCalledOnce();
       const sentId = sendMessageMock.mock.calls[0]?.[1]?.messageId;
-      // Before 1.19, v1 does not answer a prompt whose ID is older than the last reply.
+      // Before 1.18.15, V1 does not answer a prompt whose ID is older than the last reply.
       if (apiVersion === 1) expect(sentId).not.toBe('msg_attempted');
       else expect(sentId).toBe('msg_attempted');
       // The next check has to look for the ID that was sent.
@@ -9797,9 +9803,148 @@ describe('ChatInput', () => {
     }
   );
 
+  function setupQueuedSteerRetry(apiVersion: 1 | 2) {
+    const previous = state.serverStatus;
+    onTestFinished(() => setStateAndFlush('serverStatus', previous));
+    setupLoadingActiveTurn();
+    setStateAndFlush('serverStatus', { state: 'running', url: 'http://server', apiVersion });
+  }
+
+  async function retryMissingQueuedSteer(apiVersion: 1 | 2) {
+    setupQueuedSteerRetry(apiVersion);
+    setStateAndFlush('queuedMessages', [{ id: 'q1', sessionId: 'session-1', text: 'Retry me' }]);
+    const sending = createDeferred<boolean>();
+    sendMessageMock.mockResolvedValueOnce(false).mockReturnValueOnce(sending.promise);
+    renderChatInput();
+    clickSelectorAndFlush('[aria-label="Send as Steer"]');
+    await settle();
+    const original = sendMessageMock.mock.calls[0]?.[1]?.messageId;
+    if (!original) throw new Error('Missing first steer ID');
+    expect(state.queuedMessages[0]?.messageId).toBe(original);
+
+    const reply = assistantMessageEntry({ input: 1, output: 0 });
+    reply.info.parentID = state.messages[0]!.info.id;
+    reply.info.id = createOpenCodeMessageID();
+    const history = [state.messages[0]!, reply];
+    setStateAndFlush('messages', history);
+    vi.mocked(client.session.messages).mockResolvedValue(history);
+    clickSelectorAndFlush('[aria-label="Retry send as Steer"]');
+    await settle();
+
+    const retry = sendMessageMock.mock.calls[1]?.[1];
+    const savedId = state.queuedMessages[0]?.messageId;
+    sending.resolve(true);
+    await settle();
+
+    expect(queuedMessageWasAdmittedMock).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      original,
+      undefined,
+      expect.objectContaining({ itemId: 'q1' })
+    );
+    expect(sendMessageMock).toHaveBeenCalledTimes(2);
+    if (!retry?.messageId) throw new Error('Missing retry steer ID');
+    expect(retry.delivery).toBe('steer');
+    expect(savedId).toBe(retry.messageId);
+    expect(retry.queuedMessageDispatch).toMatchObject({ itemId: 'q1', lease: expect.any(Number) });
+    expect(retry.queuedMessageDispatch?.lease).not.toBe(
+      queuedMessageWasAdmittedMock.mock.calls[0]![3].lease
+    );
+    expect(state.queuedMessages).toEqual([]);
+    return { original, replyId: reply.info.id, retryId: retry.messageId };
+  }
+
+  it('retries a missing queued steer with an ID newer than the running V1 reply', async () => {
+    const { original, replyId, retryId } = await retryMissingQueuedSteer(1);
+    expect(retryId).not.toBe(original);
+    expect(retryId > replyId).toBe(true);
+  });
+
+  it('keeps the original ID when retrying a missing queued steer on V2', async () => {
+    const { original, retryId } = await retryMissingQueuedSteer(2);
+    expect(retryId).toBe(original);
+  });
+
+  it.each(['Stop', 'host hold', 'ownership transfer', 'history error'] as const)(
+    'does not renew a V1 steer after %s during the history check',
+    async (outcome) => {
+      setupQueuedSteerRetry(1);
+      const item = {
+        id: 'q1',
+        sessionId: 'session-1',
+        messageId: 'msg_original',
+        text: 'Retry me',
+      };
+      setStateAndFlush('queuedMessages', [item]);
+      const history = createDeferred<boolean>();
+      queuedMessageWasAdmittedMock.mockReturnValueOnce(history.promise);
+      const sending = sendQueuedAsSteer(state.queuedMessages[0]!);
+      await settle();
+      expect(queuedMessageWasAdmittedMock).toHaveBeenCalledOnce();
+      expect(state.queuedMessages[0]?.messageId).toBe('msg_original');
+
+      if (outcome === 'Stop') await stopPrompts([item.sessionId], async () => {});
+      if (outcome === 'host hold')
+        setStateAndFlush('queuedMessages', [{ ...item, paused: true, heldAt: 100 }]);
+      if (outcome === 'ownership transfer')
+        setStateAndFlush('queuedMessages', [{ ...item, ownerViewId: 'editor' }]);
+      if (outcome === 'history error') history.reject(new Error('History unavailable'));
+      else history.resolve(false);
+      await sending;
+      flushSolid();
+
+      expect(sendMessageMock).not.toHaveBeenCalled();
+      expect(state.queuedMessages[0]?.messageId).toBe('msg_original');
+      if (outcome === 'Stop' || outcome === 'host hold')
+        expect(state.queuedMessages[0]?.paused).toBe(true);
+      if (outcome === 'ownership transfer')
+        expect(state.queuedMessages[0]?.ownerViewId).toBe('editor');
+    }
+  );
+
+  it('parks a renewed V1 steer stopped during the second claim and releases both leases', async () => {
+    setupQueuedSteerRetry(1);
+    const original = toAutomaticMessageID(createOpenCodeMessageID());
+    const item = { id: 'q1', sessionId: 'session-1', text: 'Retry me', messageId: original };
+    setStateAndFlush('queuedMessages', [item]);
+    queuedMessageWasAdmittedMock.mockResolvedValueOnce(false);
+    const messages = captureBridgeMessages();
+    const sending = sendQueuedAsSteer(state.queuedMessages[0]!);
+    const grant = (lease: number) => {
+      const claim = messages.at(-1);
+      if (claim?.type !== 'queued-messages/claim') throw new Error('Expected steer claim');
+      expect(claim.payload.mode).toBe('steer');
+      applyQueuedMessageClaimResult({ ...claim.payload, granted: true, lease });
+    };
+    grant(1);
+    await settle();
+    const renewed = state.queuedMessages[0]?.messageId;
+    await stopPrompts([item.sessionId], async () => {});
+    grant(2);
+    await sending;
+    flushSolid();
+
+    if (!renewed) throw new Error('Missing queued steer ID');
+    expect(renewed).not.toBe(original);
+    expect(isAutomaticMessageID(renewed)).toBe(true);
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(state.queuedMessages[0]).toMatchObject({ messageId: renewed, paused: true });
+    expect(
+      messages.flatMap((m) => (m.type === 'queued-messages/release' ? [m.payload.lease] : []))
+    ).toEqual([1, 2]);
+    expect(messages.flatMap((m) => (m.type === 'session/send-pending' ? [m.payload] : []))).toEqual(
+      [
+        { messageID: original, pending: true },
+        { messageID: renewed, pending: true, previousMessageID: original },
+        { messageID: original, pending: false },
+        { messageID: renewed, pending: false },
+      ]
+    );
+  });
+
   it('does not resend a restored queued steer that OpenCode already admitted', async () => {
     vi.useFakeTimers();
-    setupLoadingActiveTurn();
+    setupQueuedSteerRetry(1);
     setStateAndFlush('queuedMessages', [
       {
         id: 'q1',
@@ -9996,6 +10141,7 @@ describe('ChatInput', () => {
     async (mode) => {
       vi.useFakeTimers();
       setupMatchingActiveTurn();
+      setStateAndFlush('serverStatus', runningV2Server());
       setIsLoading(mode === 'steer');
       flushSolid();
       setStateAndFlush('activeSessionId', 'session-1');
@@ -10055,8 +10201,8 @@ describe('ChatInput', () => {
     }
   );
 
-  it('shows a steering retry history error and retries without changing the message identity', async () => {
-    setupLoadingActiveTurn();
+  it('shows a steering retry history error and keeps the V2 message identity on retry', async () => {
+    setupQueuedSteerRetry(2);
     setStateAndFlush('queuedMessages', [
       { id: 'q1', sessionId: 'session-1', messageId: 'msg_original', text: 'Retry me' },
     ]);

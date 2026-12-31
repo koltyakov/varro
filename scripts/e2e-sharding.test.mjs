@@ -259,7 +259,8 @@ await test('preserves unsharded arguments and rejects invalid shard options', as
 await test('generated lists round-trip through Playwright with exclusive spec-file ownership', async (t) => {
   const cli = path.join(root, 'scripts/run-e2e.mjs');
   const directory = await temporaryDirectory(t, 'varro-e2e-lists-');
-  const env = { ...process.env, VARRO_E2E_PORT: '4184' };
+  // The fixture has its own config, output and no web server, so it must not contend for the checkout lock.
+  const env = { ...process.env, VARRO_E2E_PORT: '4184', VARRO_E2E_ALLOW_CONCURRENT: '1' };
   const module = new URL('../node_modules/@playwright/test/index.mjs', import.meta.url).href;
   const config = path.join(directory, 'playwright.config.mjs');
   await writeFile(

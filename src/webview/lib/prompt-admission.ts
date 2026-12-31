@@ -11,7 +11,11 @@ const preparing = new Map<string, { stopped: boolean; sessionId: string | null; 
 const stopping = new Map<string, { pending: Promise<void>; hold: boolean }>();
 const [revision, changed] = createSignal(0);
 
-export function beginPrompt(messageID: string, sessionID: string | null) {
+export function beginPrompt(
+  messageID: string,
+  sessionID: string | null,
+  previousMessageID?: string
+) {
   // A queued send may already have registered before claiming its dispatch lease.
   if (preparing.has(messageID)) return () => {};
   preparing.set(messageID, {
@@ -20,7 +24,10 @@ export function beginPrompt(messageID: string, sessionID: string | null) {
     draft: sessionID ? undefined : getNewChatDraftGeneration(),
   });
   changed((value) => value + 1);
-  postMessage({ type: 'session/send-pending', payload: { messageID, pending: true } });
+  postMessage({
+    type: 'session/send-pending',
+    payload: { messageID, pending: true, previousMessageID },
+  });
   return () => {
     preparing.delete(messageID);
     changed((value) => value + 1);

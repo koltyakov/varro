@@ -1027,8 +1027,11 @@ export function parseWebviewMessage(value: unknown): WebviewMessage | null {
       const payload = asRecord(message?.payload);
       const messageID = payload?.messageID;
       const pending = payload?.pending;
-      return isSafePersistedSessionId(messageID) && typeof pending === 'boolean'
-        ? { type, payload: { messageID, pending } }
+      const previousMessageID = payload?.previousMessageID;
+      if (!isSafePersistedSessionId(messageID) || typeof pending !== 'boolean') return null;
+      if (previousMessageID === undefined) return { type, payload: { messageID, pending } };
+      return pending && isSafePersistedSessionId(previousMessageID)
+        ? { type, payload: { messageID, pending, previousMessageID } }
         : null;
     }
 

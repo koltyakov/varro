@@ -70,10 +70,13 @@ export class RestProxy {
   readonly promptAdmissions: PromptAdmissions;
   private readonly preparing = new Map<string, number>();
 
-  trackPrompt(messageID: string, pending: boolean) {
+  trackPrompt(messageID: string, pending: boolean, previousMessageID?: string) {
     if (!pending) this.preparing.delete(messageID);
-    else if (!this.preparing.has(messageID))
-      this.preparing.set(messageID, this.promptAdmissions.capture());
+    else if (!this.preparing.has(messageID)) {
+      // A Stop in another view during the history check must also cover the renewed steer.
+      const previous = previousMessageID ? this.preparing.get(previousMessageID) : undefined;
+      this.preparing.set(messageID, previous ?? this.promptAdmissions.capture());
+    }
   }
   private readonly imageThumbnails = new ImageThumbnails();
 

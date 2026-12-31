@@ -31,7 +31,8 @@ a person continued the chat and clear a Stop. The sending host also tracks admis
 request time directly. Use `toAutomaticMessageID` for automatic sends. `renewMessageID` keeps the marker.
 
 An ID can outlive the original attempt. On V2 a queued prompt that began as a direct send keeps
-its normal ID. See [unconfirmed sends](#unconfirmed-sends) for the queued steer exception.
+its normal ID. A queued steer that began as an automatic dispatch keeps its automatic marker
+even when V1 [renews the ID](#unconfirmed-sends).
 
 ## Queue or steer
 
@@ -138,12 +139,14 @@ saved before the request leaves (`unconfirmed-send.ts`), and the draft returns t
   text then means a new run.
 - Queued prompts that already have a message ID go through the same check, under their lease.
 
-Check queued steers separately. When a successful history read confirms the prompt is absent,
-[ordinary dispatch](../src/webview/components/chat-input/queue-dispatch.ts) renews a V1 ID.
-[Steering that entry](../src/webview/components/chat-input/queued-steer.ts) currently reuses the prior
-ID on both families, including any `VrAuto` suffix. For a regression test, put an intervening reply
-between attempts and check that exactly one new turn answers the steer. A visible prompt alone
-does not prove that V1 answered it.
+[Ordinary dispatch](../src/webview/components/chat-input/queue-dispatch.ts) and
+[queued steers](../src/webview/components/chat-input/queued-steer.ts) renew a V1 ID only after
+history confirms the old ID is absent. Save the new ID on the owned entry before claiming a
+fresh dispatch lease. For a steer, register the new ID with `previousMessageID` before retiring
+the old one. This preserves the order of the send and a Stop in another view during the lookup.
+
+To test this, start a reply between attempts and check that exactly one new reply answers the
+steer. A visible prompt alone does not prove that V1 answered it.
 
 ## Stop
 

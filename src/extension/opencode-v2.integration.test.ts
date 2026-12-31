@@ -43,7 +43,7 @@ import { ServerMemoryPermissionStore } from './server-memory-permission-store';
 import type { RestProxyCallbacks } from './rest-proxy/types';
 import type { Persistence } from '../shared/persistence';
 import type { OpenCodeServerMemoryPermission, PermissionRule } from '../shared/opencode-types';
-import { fixture } from '../webview/test-fixtures';
+import { deferred, fixture } from '../webview/test-fixtures';
 import { readAllTimeUsageCsv, UsageReportService } from './usage-report-service';
 
 const exportEditor = vi.hoisted(() => ({
@@ -2624,6 +2624,79 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       }
     },
     25000
+  );
+
+  it.for(['reused', 'renewed'] as const)(
+    'checks whether V1 answers a queued steer with a %s ID during a running reply',
+    { timeout: 45000 },
+    async (mode, context) => {
+      if (transport.version !== 1) return context.skip();
+      const { version } = await transport.readHealthInfo();
+      if (!version) throw new Error('Missing V1 fixture version');
+      const session = asRecord(
+        await transport.request('POST', '/session', { title: 'Steer retry' })
+      );
+      if (!isString(session?.id)) throw new Error('Missing steer fixture session');
+      const id = session.id;
+      const history = async () =>
+        (await transport.request('GET', `/session/${id}/message`)) as MessageEntry[];
+      const send = (messageID: string, text: string) =>
+        transport.request('POST', `/session/${id}/prompt_async`, {
+          messageID,
+          model: { providerID: 'fixture', modelID: 'fixture' },
+          parts: [{ type: 'text', text }],
+        });
+      // Both IDs predate the reply, even on a server that starts it in the same millisecond.
+      const first = 'msg_000000000001aaaaaaaaaaaaaa';
+      const missing = 'msg_000000000002bbbbbbbbbbbbbb';
+      const text = 'Queued steer retry';
+      const start = providerPrompts.length;
+      const gate = deferred<void>();
+      adapter.streamGate = gate.promise;
+      try {
+        await send(first, 'Start the running reply.');
+        const reply = await vi.waitFor(
+          async () => {
+            const messages = await history();
+            expect(messages.some(({ info }) => info.id === missing)).toBe(false);
+            const assistant = messages.find(({ info }) => info.role === 'assistant')?.info;
+            if (assistant?.role !== 'assistant') throw new Error('Waiting for the running reply');
+            expect(assistant.parentID).toBe(first);
+            expect(assistant.time.completed).toBeUndefined();
+            return assistant.id;
+          },
+          { timeout: 15000 }
+        );
+        expect(missing < reply).toBe(true);
+
+        // The webview sends steers through prompt_async while the first reply is still running.
+        const retry = mode === 'reused' ? missing : renewMessageID(missing);
+        if (mode === 'renewed') expect(retry > reply).toBe(true);
+        await send(retry, text);
+        await expect
+          .poll(history, { timeout: 10000 })
+          .toContainEqual(
+            expect.objectContaining({ info: expect.objectContaining({ id: retry, role: 'user' }) })
+          );
+        gate.resolve();
+        const status = async () =>
+          asRecord(await transport.request('GET', '/session/status'))?.[id];
+        await expect.poll(status, { timeout: 15000 }).toBeUndefined();
+
+        const answered = mode === 'renewed' || compareVersions(version, '1.18.15') >= 0;
+        const replies = (await history()).flatMap(({ info }) =>
+          info.role === 'assistant' && info.time.completed && !info.error ? [info.parentID] : []
+        );
+        expect(replies).toEqual(answered ? [first, retry] : [first]);
+        expect(
+          providerPrompts.slice(start).filter((prompt) => JSON.stringify(prompt).includes(text))
+        ).toHaveLength(answered ? 1 : 0);
+      } finally {
+        gate.resolve();
+        adapter.streamGate = undefined;
+        await transport.request('DELETE', `/session/${id}`);
+      }
+    }
   );
 
   it('aborts an active provider request and accepts the next prompt', async () => {

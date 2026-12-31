@@ -139,7 +139,7 @@ export interface MessageRouterCallbacks {
   updateConfig(payload: ConfigUpdatePayload): Promise<void>;
   handleApiRequest(payload: ApiRequestPayload): Promise<void>;
   cancelApiRequest(payload: ApiCancelPayload): void;
-  trackPrompt(messageID: string, pending: boolean): void;
+  trackPrompt(messageID: string, pending: boolean, previousMessageID?: string): void;
   handleRalphMessage(msg: RalphMessage): void;
   handlePromptCacheMessage(
     msg: Extract<WebviewMessage, { type: 'promptCache/sync' | 'promptCache/samples' }>
@@ -424,7 +424,11 @@ export class MessageRouter {
           await this.handleApiRequestMessage(msg);
           break;
         case 'session/send-pending':
-          this.callbacks.trackPrompt(msg.payload.messageID, msg.payload.pending);
+          this.callbacks.trackPrompt(
+            msg.payload.messageID,
+            msg.payload.pending,
+            msg.payload.previousMessageID
+          );
           break;
         case 'api/cancel':
           this.callbacks.cancelApiRequest(msg.payload);

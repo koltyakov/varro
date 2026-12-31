@@ -1,4 +1,4 @@
-import { createOpenCodeMessageID } from '../../shared/opencode-id';
+import { renewMessageID } from '../../shared/opencode-id';
 import { client } from './client';
 import { state } from './state';
 
@@ -6,13 +6,13 @@ const HISTORY_PAGE_SIZE = 50;
 
 /**
  * The ID for sending a prompt again that did not arrive. OpenCode v2 accepts each ID once, so an
- * earlier request that still arrives changes nothing. OpenCode v1 before 1.19 does not answer an ID
- * older than the last reply, so a prompt needs a new one there.
+ * earlier request that still arrives changes nothing. Before 1.18.15 V1 can ignore an ID older
+ * than the last reply. The webview only knows the API family, so renew on all V1 servers.
  */
 export function resendMessageId(messageId: string) {
   const { serverStatus } = state;
   return serverStatus.state === 'running' && serverStatus.apiVersion === 1
-    ? createOpenCodeMessageID()
+    ? renewMessageID(messageId)
     : messageId;
 }
 

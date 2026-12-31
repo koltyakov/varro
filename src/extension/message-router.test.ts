@@ -610,7 +610,7 @@ const DISPATCH_EXPECTATIONS = {
     { callback: 'handleApiRequest', args: [{ id: 1, method: 'GET', path: '/session' }] },
   ],
   'api/cancel': [{ callback: 'cancelApiRequest', args: [{ id: 1, cancelKey: 'session-1' }] }],
-  'session/send-pending': [{ callback: 'trackPrompt', args: ['msg_one', true] }],
+  'session/send-pending': [{ callback: 'trackPrompt', args: ['msg_one', true, 'msg_previous'] }],
   'ralph/start': [
     { callback: 'handleRalphMessage', args: [VALID_WEBVIEW_MESSAGES['ralph/start']] },
   ],

@@ -58,6 +58,19 @@ function createRalphRun() {
 }
 
 describe('webview message validation', () => {
+  it('accepts a previous prompt ID only when starting a renewed send', () => {
+    const type = 'session/send-pending';
+    const payload = { messageID: 'msg_one', pending: true };
+    expect(parseWebviewMessage({ type, payload })).toEqual({ type, payload });
+    expect(parseWebviewMessage({ type, payload: { ...payload, previousMessageID: 1 } })).toBeNull();
+    expect(
+      parseWebviewMessage({
+        type,
+        payload: { ...payload, pending: false, previousMessageID: 'msg_previous' },
+      })
+    ).toBeNull();
+  });
+
   it('validates both owners when a created session adopts the New Chat tray', () => {
     const type = 'composer/draft-select';
     const payload = {

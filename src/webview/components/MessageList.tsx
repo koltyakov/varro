@@ -492,6 +492,8 @@ export function MessageList(
     alreadyLoading: Set<Element>;
     /** Tools opened since. Their parts keep their IDs when they remount in Explored. */
     openedTools: Array<{ messageId: string; partId: string }>;
+    /** Set when follow was still moving to output that had already arrived. */
+    interrupted: { output: string; expanded: Set<Element> } | null;
     observer?: MutationObserver;
   } | null = null;
   function clearPausedDisclosureFollow() {
@@ -3680,7 +3682,12 @@ export function MessageList(
       flush();
     }
     // The status row returns below a reader who has seen everything else.
-    if (distanceFromBottom() > 1 && !(toolRemoved && isLastOutputVisible())) return;
+    if (
+      distanceFromBottom() > 1 &&
+      !(toolRemoved && isLastOutputVisible()) &&
+      !canFinishInterruptedFollow()
+    )
+      return;
     clearPausedDisclosureFollow();
     pinnedToBottom = true;
     setAutoScroll(true);
@@ -3705,6 +3712,35 @@ export function MessageList(
       if (pausedDisclosureFollow === pause) resumeDisclosureFollow(true);
     });
   });
+
+  /**
+   * Opening a disclosure can stop follow before it reaches output that had already arrived. Once all
+   * that opened since is closed again, nothing newer is below, so follow may finish that move.
+   */
+  function canFinishInterruptedFollow() {
+    const interrupted = pausedDisclosureFollow?.interrupted;
+    return (
+      !!interrupted &&
+      interrupted.output === outputMark() &&
+      expandedControls().every((control) => interrupted.expanded.has(control))
+    );
+  }
+
+  function expandedControls() {
+    return [...(trackRef?.querySelectorAll('[aria-expanded="true"]') ?? [])];
+  }
+
+  /** Changes with every new part and with streamed text, but not with the output of a running tool. */
+  function outputMark() {
+    const entries = untrack(messages);
+    const last = entries.at(-1);
+    const text = last?.parts.reduce(
+      (length, part) =>
+        part.type === 'text' || part.type === 'reasoning' ? length + part.text.length : length,
+      0
+    );
+    return [entries.length, last?.info.id, last?.parts.length, text].join(':');
+  }
 
   /** Whether all output ends in view. Only the status row, reserves and spacing may be below. */
   function isLastOutputVisible() {
@@ -7513,6 +7549,7 @@ export function MessageList(
     } else if (pauseFollow) {
       // The disclosure owns this geometry change so its details open below the clicked summary.
       const expansionScrollTop = containerRef.scrollTop;
+      const trailing = distanceFromBottom();
       preserveActivityExitReserve();
       if (untrack(appendBottomReserve) > 0.5) appendBottomReserveTarget = expansionScrollTop;
       disengageBottomFollow();
@@ -7521,6 +7558,8 @@ export function MessageList(
           inputEpoch: directScrollInputEpoch,
           alreadyLoading: new Set(loadingToolDetails()),
           openedTools: [],
+          interrupted:
+            trailing > 1 ? { output: outputMark(), expanded: new Set(expandedControls()) } : null,
         };
       }
     }

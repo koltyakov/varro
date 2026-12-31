@@ -1679,7 +1679,10 @@ export type WebviewMessage =
       };
     }
   | { type: 'api/cancel'; payload: { id: number; cancelKey: string } }
-  | { type: 'session/send-pending'; payload: { messageID: string; pending: boolean } }
+  | {
+      type: 'session/send-pending';
+      payload: { messageID: string; pending: boolean; previousMessageID?: string };
+    }
   | { type: 'ralph/start'; payload: { config: RalphConfig } }
   | { type: 'ralph/stop'; payload: { managerSessionId: string } }
   | { type: 'ralph/pause'; payload: { managerSessionId: string } }

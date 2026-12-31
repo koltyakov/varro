@@ -16,6 +16,7 @@ import {
 import { sendMessage } from '../../hooks/useOpenCode';
 import { isString, isObject } from '../../lib/runtime-values';
 import { createOpenCodeMessageID } from '../../../shared/opencode-id';
+import { resendMessageId } from '../../lib/admitted-prompt';
 import { beginPrompt, promptStopped } from '../../lib/prompt-admission';
 import { queuedMessageWasAdmitted } from './queued-message-history';
 import type { ChatModelSelection } from '../../../shared/protocol';
@@ -124,13 +125,25 @@ export async function sendQueuedAsSteer(item: (typeof state.queuedMessages)[numb
   updateQueuedSteerId(setSteeringQueuedMessageIds, item.id, true);
   updateQueuedSteerId(setFailedSteerQueuedMessageIds, item.id, false);
   if (state.activeSessionId === item.sessionId) setError(null);
-  const priorAttemptId = item.messageId;
-  const messageId = priorAttemptId ?? createOpenCodeMessageID();
+  const { messageId: priorAttemptId, heldAt, paused } = item;
+  let messageId = priorAttemptId ?? createOpenCodeMessageID();
   const workspaceDirectory = getQueuedMessageWorkspaceDirectory(item);
   if (!priorAttemptId) replaceQueuedMessage(item.id, { ...item, messageId });
   let sent = false;
   let dispatchLease: number | null = null;
-  const finish = beginPrompt(messageId, item.sessionId);
+  let finish = beginPrompt(messageId, item.sessionId);
+  // A host snapshot can replace the row while history or the next claim is pending.
+  // A person may steer a paused row, but a new Stop must still park it.
+  const currentEntry = () =>
+    state.queuedMessages.find(
+      (entry) =>
+        entry.id === item.id &&
+        entry.sessionId === item.sessionId &&
+        entry.messageId === messageId &&
+        ownsQueuedMessage(entry) &&
+        entry.heldAt === heldAt &&
+        (paused || !entry.paused)
+    );
   try {
     if (priorAttemptId) {
       dispatchLease = await claimQueuedMessageDispatch(item, 'steer');
@@ -148,12 +161,24 @@ export async function sendQueuedAsSteer(item: (typeof state.queuedMessages)[numb
         removeQueuedMessage(item.id);
         return;
       }
+      if (promptStopped(messageId)) return;
+      const current = currentEntry();
+      if (!current) return;
+      const resendId = resendMessageId(messageId);
+      if (resendId !== messageId) {
+        // Register the new ID before retiring the old one so both share the same Stop cutoff.
+        const finishPrevious = finish;
+        finish = beginPrompt(resendId, item.sessionId, messageId);
+        finishPrevious();
+        messageId = resendId;
+        if (!replaceQueuedMessage(item.id, { ...current, messageId })) return;
+      }
     }
     dispatchLease = await claimQueuedMessageDispatch(item, 'steer');
     if (dispatchLease === null)
       throw new Error('Could not claim queued message dispatch. Try again.');
     if (state.messagesLoading && state.activeSessionId === item.sessionId) return;
-    if (promptStopped(messageId) || !canSteerQueuedMessage(item)) return;
+    if (promptStopped(messageId) || !currentEntry() || !canSteerQueuedMessage(item)) return;
     sent = await sendWithQueuedModelSnapshot(item, async (selectedModel) => {
       const options: NonNullable<Parameters<typeof sendMessage>[1]> & {
         selectedModel?: ChatModelSelection;

@@ -114,25 +114,34 @@ describe('Stop across sidebar and editor', () => {
       proxy.dispose();
     }
   });
-  it('rejects a delayed webview prompt started before Stop in another view', async () => {
-    const request = vi.fn(async () => true);
-    const server = callbackPart('server', { request });
-    const sidebar = createProxy({ server });
-    const editor = createProxy({ server, promptAdmissions: sidebar.proxy.promptAdmissions });
-    try {
-      sidebar.proxy.trackPrompt('msg_1', true);
-      await editor.proxy.handleRequest(makePayload(1, 'POST', '/session/ses_current/abort'));
-      await sidebar.proxy.handleRequest(
-        makePayload(2, 'POST', '/session/ses_current/prompt_async', { messageID: 'msg_1' })
-      );
-      expectApiResponse(sidebar.callbacks, { id: 2, error: 'Stopped before sending.' });
-      expect(request).toHaveBeenCalledOnce();
-      expect(sidebar.callbacks.sessionState.markSessionBusy).not.toHaveBeenCalled();
-    } finally {
-      editor.proxy.dispose();
-      sidebar.proxy.dispose();
+  it.for(['original', 'renewed'] as const)(
+    'rejects a delayed webview prompt with its %s ID after Stop in another view',
+    async (mode) => {
+      const request = vi.fn(async () => true);
+      const server = callbackPart('server', { request });
+      const sidebar = createProxy({ server });
+      const editor = createProxy({ server, promptAdmissions: sidebar.proxy.promptAdmissions });
+      try {
+        sidebar.proxy.trackPrompt('msg_1', true);
+        await editor.proxy.handleRequest(makePayload(1, 'POST', '/session/ses_current/abort'));
+        if (mode === 'renewed') {
+          sidebar.proxy.trackPrompt('msg_2', true, 'msg_1');
+          sidebar.proxy.trackPrompt('msg_1', false);
+        }
+        await sidebar.proxy.handleRequest(
+          makePayload(2, 'POST', '/session/ses_current/prompt_async', {
+            messageID: mode === 'renewed' ? 'msg_2' : 'msg_1',
+          })
+        );
+        expectApiResponse(sidebar.callbacks, { id: 2, error: 'Stopped before sending.' });
+        expect(request).toHaveBeenCalledOnce();
+        expect(sidebar.callbacks.sessionState.markSessionBusy).not.toHaveBeenCalled();
+      } finally {
+        editor.proxy.dispose();
+        sidebar.proxy.dispose();
+      }
     }
-  });
+  );
   it('orders an immediate later send after the other view interrupts an in-flight admission', async () => {
     const admission = deferred<void>();
     const interrupt = deferred<void>();

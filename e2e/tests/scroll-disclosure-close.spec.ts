@@ -776,6 +776,90 @@ for (const { lines, follows, turns } of [
   });
 }
 
+for (const { arrives, follows } of [
+  { arrives: false, follows: true },
+  { arrives: true, follows: false },
+]) {
+  test(`closing a tool opened while the chat still scrolled to it ${follows ? 'resumes follow' : 'leaves later output unseen'}`, async ({
+    page,
+  }) => {
+    await openReservedTurn(page, 'follow-up');
+    const list = page.locator('.interactive-list');
+    const tool = page.locator('[data-activity-part-id="check"] .tool-invocation-header');
+    // Opens the tool in the frame that first shows it above the bottom, as a quick reader can.
+    const opened = list.evaluate(
+      (element) =>
+        new Promise<number>((resolve) => {
+          const tick = () => {
+            const header = element.querySelector<HTMLElement>(
+              '[data-activity-part-id="check"] .tool-invocation-header'
+            );
+            const trailing = element.scrollHeight - element.clientHeight - element.scrollTop;
+            if (!header || trailing <= 2) {
+              requestAnimationFrame(tick);
+              return;
+            }
+            header.click();
+            resolve(trailing);
+          };
+          requestAnimationFrame(tick);
+        })
+    );
+    const start = Date.now();
+    await replay(
+      page,
+      {
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'plan',
+            sessionID,
+            messageID: 'answer',
+            type: 'text',
+            text: 'Checking the build.\n\nThis runs the whole suite.',
+          },
+        },
+      },
+      {
+        type: 'message.part.updated',
+        properties: {
+          part: {
+            id: 'check',
+            callID: 'check',
+            sessionID,
+            messageID: 'answer',
+            type: 'tool',
+            tool: 'bash',
+            state: {
+              status: 'running',
+              input: { command: 'npm run check' },
+              title: 'Check',
+              metadata: {},
+              time: { start },
+            },
+          },
+        },
+      }
+    );
+    expect(await opened).toBeGreaterThan(2);
+    await expect(tool).toHaveAttribute('aria-expanded', 'true');
+    await waitForAnimationFrames(page, 30);
+    if (arrives) await replayOutput(page);
+    const before = await list.evaluate((element) => element.scrollTop);
+    // Playwright would first scroll the header fully into view.
+    await tool.evaluate((element: HTMLElement) => element.click());
+    await expect(tool).toHaveAttribute('aria-expanded', 'false');
+    await waitForAnimationFrames(page, 30);
+    if (follows) {
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+      await expectOutputFollowed(page);
+      return;
+    }
+    expect(await getListDistanceFromBottom(page)).toBeGreaterThan(150);
+    expect(await list.evaluate((element) => element.scrollTop)).toBe(before);
+  });
+}
+
 test('a tool arriving while Explored is open leaves the reader in place', async ({ page }) => {
   await openReservedTurn(page, 'follow-up', { split: 60 });
   const explored = page.locator('.assistant-activity-summary').last();
