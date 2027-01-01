@@ -2791,6 +2791,8 @@ test.describe('diff preview anchoring', () => {
       )
       .toBeLessThanOrEqual(1);
     const diff = page.locator(`[data-msg-id="${messageId}"] .diff-view-lines`);
+    // The diff mounts under the session loading cover, where focus() has no effect.
+    await expect(diff).toBeVisible();
     await diff.focus();
     await expect(diff).toBeFocused();
     await waitForAnimationFrames(page, 4);

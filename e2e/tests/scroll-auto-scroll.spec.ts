@@ -811,39 +811,57 @@ test.describe('auto-scroll', () => {
     );
   });
 
-  test('keeps a detached reader fixed when clearing a multi-line draft', async ({ page }) => {
-    await page.setViewportSize({ width: 504, height: 900 });
-    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
-    const composer = page.getByRole('textbox', { name: 'Message composer' });
-    await expect(composer).toBeVisible();
-    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
-    await composer.fill(Array.from({ length: 5 }, (_, index) => `Draft line ${index}`).join('\n'));
-    await waitForAnimationFrames(page, 8);
-    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
-    await detachNearBottom(page);
+  for (const correctHeight of [false, true]) {
+    test(`keeps a detached reader fixed when clearing a multi-line draft${correctHeight ? ' as an earlier row changes height' : ''}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 504, height: 900 });
+      await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+      const composer = page.getByRole('textbox', { name: 'Message composer' });
+      await expect(composer).toBeVisible();
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
+      await composer.fill(
+        Array.from({ length: 5 }, (_, index) => `Draft line ${index}`).join('\n')
+      );
+      await waitForAnimationFrames(page, 8);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(1);
+      await detachNearBottom(page);
 
-    await startComposerShrinkSampling(page);
-    // Clearing measures the composer in the same task, so layout clamps the reader and its
-    // scroll event arrives before the resize observer.
-    await composer.fill('');
-    await waitForAnimationFrames(page, 8);
-    const { samples, errors } = await stopComposerShrinkSampling(page);
-    expect(errors).toEqual([]);
-    expect(
-      samples.some((sample) => sample.observed && sample.clientHeight > samples[0]!.clientHeight),
-      JSON.stringify(samples)
-    ).toBe(true);
-    expect(
-      samples.every((sample) => Math.abs(sample.top - samples[0]!.top) <= 1),
-      JSON.stringify(samples)
-    ).toBe(true);
-    const reserved = await getAppendReserveHeight(page);
-    expect(reserved).toBeGreaterThan(0);
-    expect(reserved).toBeLessThanOrEqual(
-      samples.at(-1)!.clientHeight - samples[0]!.clientHeight + 1
-    );
-    await expect(composer).toHaveText('');
-  });
+      if (correctHeight) {
+        // The clamp mounts an earlier overscan row. Give it a different height
+        // from the cached one so measurement corrects the scroll before resize delivery.
+        await page.locator('.interactive-list').evaluate((list) => {
+          for (const row of list.querySelectorAll('[data-msg-id]'))
+            row.setAttribute('data-mounted', '');
+        });
+        await page.addStyleTag({
+          content:
+            '[data-msg-id^="message-large-assistant-"]:not([data-mounted]) { height: 151px !important; }',
+        });
+      }
+      await startComposerShrinkSampling(page);
+      // Clearing measures the composer in the same task, so layout clamps the reader and its
+      // scroll event arrives before the resize observer.
+      await composer.fill('');
+      await waitForAnimationFrames(page, 8);
+      const { samples, errors } = await stopComposerShrinkSampling(page);
+      expect(errors).toEqual([]);
+      expect(
+        samples.some((sample) => sample.observed && sample.clientHeight > samples[0]!.clientHeight),
+        JSON.stringify(samples)
+      ).toBe(true);
+      expect(
+        samples.every((sample) => Math.abs(sample.top - samples[0]!.top) <= 1),
+        JSON.stringify(samples)
+      ).toBe(true);
+      const reserved = await getAppendReserveHeight(page);
+      expect(reserved).toBeGreaterThan(0);
+      expect(reserved).toBeLessThanOrEqual(
+        samples.at(-1)!.clientHeight - samples[0]!.clientHeight + 1
+      );
+      await expect(composer).toHaveText('');
+    });
+  }
 
   test('resumes following new content after returning to the bottom from a detached close', async ({
     page,

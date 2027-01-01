@@ -203,7 +203,7 @@ export function createAnchorCapture(host: AnchorCaptureOptions) {
       containerRect.top + 8,
       stickySolidGap?.getBoundingClientRect().bottom ?? containerRect.top
     );
-    const selector = 'p, h1, h2, h3, h4, h5, h6, pre, table, li';
+    const selector = 'p, h1, h2, h3, h4, h5, h6, pre, table, tr, li';
     const selection: PaintedScrollAnchorSelection = { candidate: null };
     const consider = (element: HTMLElement, renderItem: HTMLElement | null) => {
       const rect = element.getBoundingClientRect();
@@ -215,11 +215,38 @@ export function createAnchorCapture(host: AnchorCaptureOptions) {
       ) {
         selection.candidate = { element, renderItem, rect };
       }
+      return rect.top;
     };
     // Preserve assistant-before-user ordering for ties without sorting or rereading rectangles.
     for (const renderItem of root.querySelectorAll<HTMLElement>('[data-assistant-render-key]')) {
-      for (const element of renderItem.querySelectorAll<HTMLElement>(selector)) {
-        if (!skipThinking || !element.closest('.chat-thinking-box')) consider(element, renderItem);
+      const blocks = renderItem.querySelectorAll<HTMLElement>(selector);
+      // Block tops, including a table and its rows, follow document order.
+      // Hidden blocks, reordered headers and blocks in adjacent cells can break it.
+      const markdown = blocks.length > 16 && blocks[0]!.closest('.rendered-markdown');
+      const ordered =
+        markdown &&
+        markdown.contains(blocks[blocks.length - 1]!) &&
+        !markdown.querySelector(`details, [hidden], tbody ~ thead, :is(td, th) :is(${selector})`);
+      let low = 0;
+      if (ordered) {
+        let high = blocks.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (blocks[middle]!.getBoundingClientRect().top - predictedMovement < visibleTop)
+            low = middle + 1;
+          else high = middle;
+        }
+      }
+      for (let i = low; i < blocks.length; i++) {
+        const element = blocks[i]!;
+        if (skipThinking && element.closest('.chat-thinking-box')) continue;
+        const top = consider(element, renderItem);
+        if (
+          ordered &&
+          (top - predictedMovement >= containerRect.bottom ||
+            (selection.candidate && top >= selection.candidate.rect.top))
+        )
+          break;
       }
     }
     for (const element of root.querySelectorAll<HTMLElement>('.user-message-card')) {
@@ -540,7 +567,7 @@ export function createAnchorCapture(host: AnchorCaptureOptions) {
 
     const candidates = Array.from(
       renderItem.querySelectorAll<HTMLElement>(
-        '.rendered-markdown :is(p, li, pre, table, blockquote, h1, h2, h3, h4, h5, h6)'
+        '.rendered-markdown :is(p, li, pre, tr, blockquote, h1, h2, h3, h4, h5, h6)'
       )
     );
     let low = 0;

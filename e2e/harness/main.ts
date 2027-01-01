@@ -4279,6 +4279,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     const messages: MessageEntry[] = [];
     const wrappingBoundary =
       new URLSearchParams(window.location.search).get('wrappingBoundary') === '1';
+    const longTables = new URLSearchParams(window.location.search).get('longTables') === '1';
 
     for (let index = 0; index < 240; index += 1) {
       const createdAt = BASE_TIME - (500 - index) * 1000;
@@ -4297,13 +4298,25 @@ function createScenarioState(name: ScenarioName): ScenarioState {
         `message-large-assistant-${index}`,
         user.info.id,
         createdAt + 1,
-        [
-          `## Section ${index}`,
-          '',
-          `Large transcript response ${index} with enough markdown to exercise rendering, virtualization, and scroll anchoring.`,
-          '',
-          index % 12 === 0 ? '```ts\nexport const value = 1;\n```' : '- bounded row count',
-        ].join('\n')
+        (longTables
+            ? [
+                '| Step | Detail |',
+                '| --- | --- |',
+                ...Array.from(
+                  { length: 30 },
+                  (_, row) =>
+                    `| ${index}.${row} | Table detail ${row} that wraps in a narrow sidebar. |`
+                ),
+                '',
+                `Closing note ${index}.`,
+              ]
+            : [
+                `## Section ${index}`,
+                '',
+                `Large transcript response ${index} with enough markdown to exercise rendering, virtualization, and scroll anchoring.`,
+                '',
+                index % 12 === 0 ? '```ts\nexport const value = 1;\n```' : '- bounded row count',
+              ]).join('\n')
       );
       messages.push(user, assistant);
     }

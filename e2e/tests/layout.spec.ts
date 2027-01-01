@@ -13,6 +13,7 @@ import {
   postWebviewMessage,
   sampleMessageTopAcrossFrames,
   scrollToBottom,
+  waitForAnimationFrames,
 } from './helpers';
 
 type StickyAppendObservation = {
@@ -4065,6 +4066,39 @@ test('terminal attachment sticky preview navigates to its original message', asy
     .toBeGreaterThanOrEqual(0);
 });
 
+test('a wheel landing back at the pre-End position restores the sticky prompt', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 1064 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=sticky-preview-terminal-attachment&windowed=1&deferHistory=1&messagePageSize=50'
+  );
+  const list = page.locator('.interactive-list');
+  const sticky = page.locator('.latest-user-message-sticky-clickable');
+  await expect(sticky).toContainText('Terminal: zsh');
+  await list.focus();
+  await list.evaluate((el) => {
+    el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -420 }));
+    el.scrollTop -= 420;
+  });
+  await waitForAnimationFrames(page, 4);
+  await expect(sticky).toContainText('Terminal: zsh');
+
+  // The wheel predicts a collision, but End runs before Chromium applies the delta.
+  // Both writes share one scroll event at the last published position.
+  const movement = await list.evaluate((el) => {
+    const start = el.scrollTop;
+    el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -420 }));
+    el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'End' }));
+    const end = el.scrollTop;
+    el.scrollTop -= 420;
+    return { down: end - start, net: el.scrollTop - start };
+  });
+  expect(movement).toEqual({ down: 420, net: 0 });
+  await waitForAnimationFrames(page, 3);
+  await expect(sticky).toContainText('Terminal: zsh');
+});
+
 test('loaded sticky navigation takes ownership from a pending history request', async ({
   page,
 }) => {
@@ -4094,15 +4128,10 @@ test('loaded sticky navigation takes ownership from a pending history request', 
       };
       return harness.__varroE2E?.pendingHistoryRequestCount?.() ?? 0;
     });
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    await page.mouse.wheel(0, -420);
-    if ((await pendingHistoryRequestCount()) > 0) break;
-  }
+  // One step enters the prefetch range. Wait for its full movement before End.
+  await page.mouse.wheel(0, -420);
+  await expect.poll(() => getListDistanceFromBottom(page)).toBe(420);
   await expect.poll(pendingHistoryRequestCount).toBe(1);
-
-  // Prefetch may already be pending before Chromium applies the last wheel delta.
-  // Wait for the transcript to move so End takes ownership of a real destination.
-  await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(0);
   await list.press('End');
   await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
   await expect(sticky).toContainText('Terminal: zsh');

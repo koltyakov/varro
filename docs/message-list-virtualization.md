@@ -203,8 +203,13 @@ Native movement cancels stale layout settling even within the same input epoch.
 
 After upward movement exposes an earlier row, transfer an assistant anchor there and discard the
 pre-wheel resize prediction. Keep user-card anchors until the step lands. In the next frame, if it
-exposed readable content above the remembered block, remember that content for a later resize. Refine
-tall rows across the whole render item, ignoring the previous element and descendant tag.
+exposed readable content above the remembered block, remember that content for a later resize.
+Table rows count as blocks, since a long table is rarely visible in full. A prompt cut off at the top
+gives way too, but only once it ends in the upper third of the viewport.
+If a pending correction displaced the block, retry for up to three more frames. New input cancels
+the old refresh, including a touch or thumb press before its first movement. Use binary search
+within long Markdown answers whose blocks follow vertical order, including those in overscan.
+Search the whole item, ignoring the previous element and descendant tag.
 
 ### Wheel and keyboard
 
@@ -382,7 +387,8 @@ the unchanged boundary.
   one accessible current step. Map rows to turns without history scans.
 - Collide only with mounted turn-start cards or their inline editors. Include the full overlay,
   solid gap, fade and safety buffer. Hide predictively on upward movement. Wait for full clearance
-  or idle before reappearing. Keep card and solid gap opaque during rewrap, with a transparent
+  or idle before reappearing. Recheck a predicted collision at idle even if a key and a wheel
+  landed at the last published offset. Keep card and solid gap opaque during rewrap, with a transparent
   background under the fading tail. Truncated preview text may fade.
 - During streaming without recent movement, ignore transient source geometry and follow flags.
   Verified collisions and direct movement win immediately, even during deferred width refresh.
@@ -541,9 +547,11 @@ the deficit. Never add the shortfall to the target or reserve space for summary 
   remaining reserve from the fixed target to avoid subtracting growth twice. On font change use
   the new content height before composer delivery.
 - On unannounced shrink, the container observer commits missing space before restoring the previous
-  position. If a forced layout delivered the clamp's scroll event first, remember upward movement
-  to the new maximum without new input outside a thumb hold. Restore a detached reader only if its
-  last position became unreachable and the clamp landed at maximum. Preserve any larger target.
+  position. If a forced layout delivers the scroll first, check the maximum before mounting rows.
+  Restore a detached reader only if the last position became unreachable and the clamp landed at
+  maximum without new input. Apply height corrections above the reader to the pre-clamp position.
+  Reserve only the remaining deficit at resize delivery.
+  Preserve any larger target.
   Release the deficit on reaching the top if content fits without it.
 - Yield to recent input awaiting a scroll event, reflow, thumb, navigation, edit, diff, expansion,
   structural and history owners. Old input that never moved must not disable protection.

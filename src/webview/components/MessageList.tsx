@@ -633,6 +633,7 @@ export function MessageList(
   let directMovementAnchor: { anchor: VisibleScrollAnchor; scrollTop: number } | null = null;
   let pendingWheelResizeAnchor: { anchor: VisibleScrollAnchor; scrollTop: number } | null = null;
   let detachedAnchorRefreshRafId = 0;
+  let detachedAnchorRefreshEpoch = -1;
   let keydownDestinationRafId = 0;
   let pendingThinkingLayoutAnchor: VisibleScrollAnchor | null = null;
   let thinkingReadingAnchor: { anchor: VisibleScrollAnchor; inputEpoch: number } | null = null;
@@ -2878,6 +2879,12 @@ export function MessageList(
       updateColdPrefixReserve(thumbTop, scrollAdjustment);
     } else if (scrollAdjusted) {
       setPreservedScrollTop(measurementScrollTop + scrollAdjustment);
+      // A newly mounted row above the reader shifts the pre-clamp destination too.
+      // The write itself can be clamped again while the spacers settle.
+      if (layoutClampedScroll?.inputEpoch === directScrollInputEpoch) {
+        layoutClampedScroll.from += scrollAdjustment;
+        layoutClampedScroll.to = lastObservedScrollTop;
+      }
     }
     if (widthResizeActive && widthResizeAnchor && widthResizeCanOwnScroll()) {
       restoreVisibleScrollAnchor(widthResizeAnchor);
@@ -3609,7 +3616,7 @@ export function MessageList(
     if (upwardStickyHandoffReleaseTimer) clearTimeout(upwardStickyHandoffReleaseTimer);
     upwardStickyHandoffReleaseTimer = setTimeout(() => {
       upwardStickyHandoffReleaseTimer = 0;
-      if (upwardStickyHandoff) scheduleStickyPreviewGeometryRefresh({ force: true });
+      scheduleStickyPreviewGeometryRefresh({ force: true });
     }, ACTIVE_WHEEL_WINDOW_MS);
   }
 
@@ -5215,20 +5222,21 @@ export function MessageList(
       return false;
     }
     // If the clamp's scroll event already arrived, the last observed position is the clamped one.
-    const target =
+    const observedClamp =
       clamp &&
       clamp.inputEpoch === directScrollInputEpoch &&
       Math.abs(clamp.to - lastObservedScrollTop) <= 0.5 &&
-      performance.now() - clamp.at <= USER_SCROLL_IDLE_MS
-        ? clamp.from
-        : lastObservedScrollTop;
-    const lost = target - containerRef.scrollTop;
+      performance.now() - clamp.at <= USER_SCROLL_IDLE_MS;
+    const target = observedClamp ? clamp.from : lastObservedScrollTop;
     const clientHeight = containerRef.clientHeight;
+    const maximum = containerRef.scrollHeight - clientHeight;
+    // Reserve only the part of the destination that is still unreachable.
+    const lost = target - (observedClamp ? maximum : containerRef.scrollTop);
     // scrollHeight and clientHeight round separately at fractional zoom; scrollTop does not.
     if (
       lost <= 0.5 ||
       lost > growth + 1 ||
-      containerRef.scrollTop < containerRef.scrollHeight - clientHeight - 1
+      (!observedClamp && containerRef.scrollTop < maximum - 1)
     ) {
       return false;
     }
@@ -6030,20 +6038,35 @@ export function MessageList(
     painted: VisibleScrollAnchor
   ) {
     const top = element.getBoundingClientRect().top;
-    // A clipped row without a readable block of its own can re-wrap above the visible text.
-    if (!remembered.element && top < containerRef!.getBoundingClientRect().top) return true;
+    const view = containerRef!.getBoundingClientRect();
+    if (top < view.top) {
+      // A clipped row without a readable block of its own can re-wrap above the visible text.
+      if (!remembered.element) return true;
+      // So can the end of a prompt. One that still fills more of the view is what is being read.
+      const card = element.closest('.user-message-card');
+      if (card && card.getBoundingClientRect().bottom < view.top + containerRef!.clientHeight / 3)
+        return true;
+    }
     const paintedElement = getMountedScrollAnchorElement(painted);
     return !!paintedElement && paintedElement.getBoundingClientRect().top < top - 1;
   }
 
   function scheduleDetachedVisibleAnchorRefresh(retries = 3) {
-    if (detachedAnchorRefreshRafId || !containerRef) return;
+    if (!containerRef) return;
+    // A retry belongs to the step that displaced the block. A new gesture can take
+    // ownership even before its first scroll event, or need its own retry budget.
+    if (detachedAnchorRefreshRafId) {
+      if (detachedAnchorRefreshEpoch === directScrollInputEpoch) return;
+      cancelAnimationFrame(detachedAnchorRefreshRafId);
+    }
+    detachedAnchorRefreshEpoch = directScrollInputEpoch;
     const sessionId = state.activeSessionId;
     const clientWidth = containerRef.clientWidth;
     detachedAnchorRefreshRafId = requestAnimationFrame(() => {
       detachedAnchorRefreshRafId = 0;
       if (
         !containerRef ||
+        detachedAnchorRefreshEpoch !== directScrollInputEpoch ||
         state.activeSessionId !== sessionId ||
         autoScroll() ||
         stickyNavigationOwnsScroll() ||
@@ -6660,7 +6683,18 @@ export function MessageList(
     if (!autoScrollEnabled || now - lastWheelAt <= ACTIVE_WHEEL_WINDOW_MS || userScrolledUp) {
       lastUserScrollAt = now;
     }
+    // A forced layout can dispatch the clamp's scroll before resize delivery. Record
+    // the old destination before mounting rows changes the range and corrects it.
     const observedBeforeMounts = lastObservedScrollTop;
+    layoutClampedScroll =
+      actualScrollMovement &&
+      scrollDelta < -0.5 &&
+      lastObservedScrollInputEpoch === directScrollInputEpoch &&
+      !pointerScrollOwnershipActive &&
+      currentViewportHeight > lastContainerClientHeight &&
+      top >= containerRef.scrollHeight - currentViewportHeight - 1
+        ? { from: observedBeforeMounts, to: top, at: now, inputEpoch: directScrollInputEpoch }
+        : null;
     if (!suppressSyncScrollTop) {
       // Mount the whole range before reading its geometry, but apply corrections
       // within this scroll event, before remembering the user's destination.
@@ -6786,18 +6820,6 @@ export function MessageList(
     ) {
       pinnedToBottom = true;
     }
-    // A forced layout before the frame can clamp the reader and dispatch this event before the
-    // resize observer sees the growth. Upward movement without new input that lands exactly on
-    // the maximum is that clamp; remember the reader's position for the observer pass.
-    layoutClampedScroll =
-      !suppressSyncScrollTop &&
-      scrollDelta < -0.5 &&
-      lastObservedScrollInputEpoch === directScrollInputEpoch &&
-      !pointerScrollOwnershipActive &&
-      currentViewportHeight > lastContainerClientHeight &&
-      top >= containerRef.scrollHeight - containerRef.clientHeight - 1
-        ? { from: lastObservedScrollTop, to: top, at: now, inputEpoch: directScrollInputEpoch }
-        : null;
     // Mount corrections already recorded their own destination. Restoring the older top would make
     // the scroll event they cause look like more wheel movement and apply the correction twice.
     if (!mountsMovedScroll) lastObservedScrollTop = decision.nextLastObservedScrollTop;
@@ -7111,6 +7133,9 @@ export function MessageList(
         ) {
           clearUpwardStickyHandoff();
           setStickyUserMessagePreview(null);
+          // End can cancel the predicted movement before paint. A coalesced scroll
+          // at the previous offset won't refresh the preview, so check again at idle.
+          scheduleUpwardStickyHandoffRelease();
         }
       }
     }

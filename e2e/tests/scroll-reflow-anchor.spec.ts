@@ -1,5 +1,63 @@
-import { expect, test } from '@playwright/test';
-import { waitForAnimationFrames } from './helpers';
+import { expect, test, type Page } from '@playwright/test';
+import type { ServerEvent } from '../../src/shared/protocol';
+import { getListDistanceFromBottom, waitForAnimationFrames } from './helpers';
+import { appendDeltaToLastLargeAssistant } from './scroll-helpers';
+
+test('refreshing a wheel destination does not measure every block of a long answer', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 486, height: 720 });
+  await page.goto('/e2e/harness/index.html?scenario=large-transcript');
+  const list = page.locator('.interactive-list');
+  await expect(list).toBeVisible();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await appendDeltaToLastLargeAssistant(
+    page,
+    '\n\n| Step | Detail |\n| --- | --- |' +
+      Array.from({ length: 100 }, (_, i) => `\n| ${i} | Step ${i} |`).join('') +
+      Array.from({ length: 350 }, (_, i) => `\n\nParagraph ${i} of the long answer.`).join('')
+  );
+  await expect(list.locator('.markdown-table-scroll tbody tr')).toHaveCount(100);
+  await expect(list.getByText('Paragraph 349 of the long answer.')).toBeAttached();
+  await list.press('End');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+  await waitForAnimationFrames(page, 5);
+  const measureStep = () =>
+    list.evaluate(async (el) => {
+      const measure = Element.prototype.getBoundingClientRect;
+      const blocks = new Set<Element>();
+      Element.prototype.getBoundingClientRect = function () {
+        if ((this.tagName === 'P' || this.tagName === 'TR') && el.contains(this)) blocks.add(this);
+        return measure.call(this);
+      };
+      try {
+        const start = el.scrollTop;
+        el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -96 }));
+        el.scrollTop -= 96;
+        for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+        return { movement: start - el.scrollTop, measured: blocks.size };
+      } finally {
+        Element.prototype.getBoundingClientRect = measure;
+      }
+    });
+  const inside = await measureStep();
+  expect(inside.movement).toBe(96);
+  expect(inside.measured).toBeGreaterThan(0);
+  expect(inside.measured).toBeLessThan(50);
+
+  // The same answer stays mounted when the reader moves up to the preceding turn.
+  await list.evaluate((el) => {
+    const answer = el.querySelector('[data-msg-id="message-large-assistant-239"]')!;
+    const deltaY = answer.getBoundingClientRect().top - el.getBoundingClientRect().top - 300;
+    el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY }));
+    el.scrollTop += deltaY;
+  });
+  await waitForAnimationFrames(page, 8);
+  await expect(list.getByText('Paragraph 349 of the long answer.')).toBeAttached();
+  const above = await measureStep();
+  expect(above.movement).toBeGreaterThan(0);
+  expect(above.measured).toBeLessThan(50);
+});
 
 test('width round trip keeps the response anchored when a clipped prompt becomes fully visible', async ({
   page,
@@ -180,3 +238,215 @@ for (const input of ['wheel', 'native key'] as const) {
     expect((await card.evaluate(offset)) - promptTop).toBeGreaterThan(10);
   });
 }
+
+for (const edge of ['top', 'bottom'] as const) {
+  test(`width change keeps the first visible table row when the table's ${edge} is out of view`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 720 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=large-transcript&wrappingBoundary=1&longTables=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect(list).not.toHaveClass(/is-session-hydrating/);
+    const box = (await list.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const scroll = async (delta: number) => {
+      await page.mouse.wheel(0, delta);
+      await waitForAnimationFrames(page, 10);
+    };
+    for (let index = 0; index < 4; index += 1) await scroll(-420);
+    // Either read the end of a table, or its start below a prompt that is cut off at the top.
+    const distance = await list.evaluate((el, side) => {
+      const view = el.getBoundingClientRect();
+      if (side === 'top') {
+        const table = [...el.querySelectorAll('.rendered-markdown table')].findLast(
+          (node) => node.getBoundingClientRect().top < view.top
+        )!;
+        return table.getBoundingClientRect().bottom - view.top - 300;
+      }
+      const card = [...el.querySelectorAll('.user-message-card')].findLast(
+        (node) => node.getBoundingClientRect().top < view.top + 200
+      )!;
+      return card.getBoundingClientRect().top - view.top + 30;
+    }, edge);
+    await scroll(Math.round(distance));
+
+    const row = await list.evaluateHandle((el) => {
+      const top = el.getBoundingClientRect().top + 8;
+      return [...el.querySelectorAll<HTMLElement>('.rendered-markdown tr')].find(
+        (node) => node.getBoundingClientRect().top >= top
+      )!;
+    });
+    const offset = (node: Element) =>
+      node.getBoundingClientRect().top -
+      node.closest('.interactive-list')!.getBoundingClientRect().top;
+    const state = await row.evaluate((node) => {
+      const view = node.closest('.interactive-list')!.getBoundingClientRect();
+      const table = node.closest('table')!.getBoundingClientRect();
+      return { above: table.top < view.top, below: table.bottom > view.bottom };
+    });
+    expect(state).toEqual({ above: edge === 'top', below: edge === 'bottom' });
+    const initial = await row.evaluate(offset);
+    const height = await row.evaluate((node) => node.closest('table')!.offsetHeight);
+
+    for (const width of [360, 486]) {
+      await page.setViewportSize({ width, height: 720 });
+      await waitForAnimationFrames(page, 20);
+      if (width === 360) {
+        // The rows have to re-wrap, or holding another block would look the same.
+        expect(await row.evaluate((node) => node.closest('table')!.offsetHeight)).toBeGreaterThan(
+          height + 100
+        );
+      }
+      expect(Math.abs((await row.evaluate(offset)) - initial)).toBeLessThanOrEqual(1);
+    }
+  });
+}
+
+async function openLargeTranscript(page: Page, query = '') {
+  await page.setViewportSize({ width: 486, height: 720 });
+  await page.goto(`/e2e/harness/index.html?scenario=large-transcript&wrappingBoundary=1${query}`);
+  const list = page.locator('.interactive-list');
+  await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await expect(list).not.toHaveClass(/is-session-hydrating/);
+  const box = (await list.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let index = 0; index < 4; index += 1) {
+    await page.mouse.wheel(0, -420);
+    await waitForAnimationFrames(page, 10);
+  }
+  return list;
+}
+
+function setPartText(page: Page, messageID: string, partID: string, text: string) {
+  return page.evaluate(
+    (part) => {
+      // SAFETY: Only the isolated fixture's generated session and replay transport are used.
+      const harness = (
+        window as typeof window & { __varroE2E: { replayServerEvent(event: ServerEvent): void } }
+      ).__varroE2E;
+      harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+    },
+    { id: partID, messageID, sessionID: 'session-large-transcript', type: 'text' as const, text }
+  );
+}
+
+test('width change keeps a long prompt in place while it fills most of the view', async ({
+  page,
+}) => {
+  const list = await openLargeTranscript(page);
+  const id = await list.evaluate((el) => {
+    const top = el.getBoundingClientRect().top + 20;
+    return [...el.querySelectorAll<HTMLElement>('[data-msg-id^="message-large-user-"]')].find(
+      (row) => row.getBoundingClientRect().top > top
+    )!.dataset.msgId!;
+  });
+  const words = Array.from({ length: 150 }, (_, index) => `prompt${index}`).join(' ');
+  await setPartText(page, id, `${id}-part-1`, words);
+  const row = list.locator(`[data-msg-id="${id}"]`);
+  await row.locator('.prompt-toggle').click();
+  await waitForAnimationFrames(page, 20);
+  const card = row.locator('.user-message-card');
+  const offset = (node: Element) =>
+    node.getBoundingClientRect().top -
+    node.closest('.interactive-list')!.getBoundingClientRect().top;
+  // Leave three quarters of the view to the prompt, and the start of its answer below it.
+  const place = (node: Element) => {
+    const view = node.closest('.interactive-list')!;
+    const bounds = view.getBoundingClientRect();
+    return Math.round(node.getBoundingClientRect().bottom - bounds.top - view.clientHeight * 0.75);
+  };
+  for (let index = 0; index < 4; index += 1) {
+    await page.mouse.wheel(0, await card.evaluate(place));
+    await waitForAnimationFrames(page, 10);
+  }
+  const initial = await card.evaluate(offset);
+  expect(initial).toBeLessThan(-20);
+  const height = await card.evaluate((node) => node.getBoundingClientRect().height);
+  await page.setViewportSize({ width: 400, height: 720 });
+  await waitForAnimationFrames(page, 20);
+  expect(await card.evaluate((node) => node.getBoundingClientRect().height)).toBeGreaterThan(
+    height + 50
+  );
+  expect(Math.abs((await card.evaluate(offset)) - initial)).toBeLessThanOrEqual(1);
+});
+
+test('a wheel step does not measure every row of a long table', async ({ page }) => {
+  const list = await openLargeTranscript(page);
+  const id = await list.evaluate((el) => {
+    const top = el.getBoundingClientRect().top + 20;
+    return [...el.querySelectorAll<HTMLElement>('[data-msg-id^="message-large-assistant-"]')].find(
+      (row) => row.getBoundingClientRect().top > top
+    )!.dataset.msgId!;
+  });
+  const rows = Array.from({ length: 1000 }, (_, index) => `| ${index} | Detail ${index} |`);
+  await setPartText(
+    page,
+    id,
+    `${id}-text-1`,
+    ['| Step | Detail |', '| --- | --- |', ...rows].join('\n')
+  );
+  const row = list.locator(`[data-msg-id="${id}"] tr`).nth(500);
+  await waitForAnimationFrames(page, 20);
+  for (let index = 0; index < 4; index += 1) {
+    await page.mouse.wheel(
+      0,
+      await row.evaluate((node) => Math.round(node.getBoundingClientRect().top - 300))
+    );
+    await waitForAnimationFrames(page, 10);
+  }
+  const reads = await list.evaluate(async (el) => {
+    const measure = Element.prototype.getBoundingClientRect;
+    let count = 0;
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.tagName === 'TR') count += 1;
+      return measure.call(this);
+    };
+    try {
+      el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -12 }));
+      el.scrollTop -= 12;
+      for (let frame = 0; frame < 10; frame += 1) await new Promise(requestAnimationFrame);
+      return count;
+    } finally {
+      Element.prototype.getBoundingClientRect = measure;
+    }
+  });
+  expect(reads).toBeGreaterThan(0);
+  expect(reads).toBeLessThan(150);
+});
+
+test('width change keeps the first visible row of a table in a quote', async ({ page }) => {
+  const list = await openLargeTranscript(page);
+  const id = await list.evaluate((el) => {
+    const top = el.getBoundingClientRect().top + 20;
+    return [...el.querySelectorAll<HTMLElement>('[data-msg-id^="message-large-assistant-"]')].find(
+      (row) => row.getBoundingClientRect().top > top
+    )!.dataset.msgId!;
+  });
+  const rows = Array.from(
+    { length: 40 },
+    (_, index) => `> | ${index} | Table detail ${index} that wraps in a narrow sidebar view |`
+  );
+  const text = ['> | Step | Detail |', '> | --- | --- |', ...rows].join('\n');
+  await setPartText(page, id, `${id}-text-1`, text);
+  const row = list.locator(`[data-msg-id="${id}"] tr`).nth(20);
+  await waitForAnimationFrames(page, 20);
+  const offset = (node: Element) =>
+    node.getBoundingClientRect().top -
+    node.closest('.interactive-list')!.getBoundingClientRect().top;
+  // The row above is cut off, so this one is the first that is fully visible.
+  for (let index = 0; index < 4; index += 1) {
+    await page.mouse.wheel(0, Math.round((await row.evaluate(offset)) - 24));
+    await waitForAnimationFrames(page, 10);
+  }
+  const initial = await row.evaluate(offset);
+  const height = await row.evaluate((node) => node.closest('table')!.clientHeight);
+  await page.setViewportSize({ width: 380, height: 720 });
+  await waitForAnimationFrames(page, 20);
+  expect(await row.evaluate((node) => node.closest('table')!.clientHeight)).toBeGreaterThan(
+    height + 50
+  );
+  expect(Math.abs((await row.evaluate(offset)) - initial)).toBeLessThanOrEqual(1);
+});
