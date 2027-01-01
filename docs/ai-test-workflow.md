@@ -17,6 +17,7 @@ captures within budget. Continue independent cases.
 | Run streaming tests | [Streaming preflight and STR-01 through STR-04](ai-streaming-verification.md), including DIF. Use native input during read-only replay. No live models or recorded tool execution. |
 | AI parity or live regression | [Action matrix](ai-action-matrix.md) on each target backend, including DIF for ACT-07, plus requested scenarios |
 | Startup only | [Focused startup verification](ai-fuzzy-verification.md#focused-startup-verification) |
+| Explore only | [Exploratory harness check](ai-fuzzy-verification.md#exploratory-harness-check). No editor or model. |
 
 State target backends before launch. Without a specified binary the live launcher looks for `opencode2`
 then `opencode`. Record the exact version actually tested. Compare the same rows across the requested

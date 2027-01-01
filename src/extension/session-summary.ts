@@ -14,6 +14,7 @@ import type { SessionPauseBoundary } from '../shared/session-pauses';
 import type {
   SessionDiffSummary,
   SessionModelRoute,
+  SessionStepFile,
   SessionTokenBreakdown,
   SessionTokenUsage,
 } from '../shared/protocol';
@@ -32,7 +33,8 @@ async function summarizeRemoteSession(
   messages: unknown,
   descendants: Array<{ id: string; tokens?: unknown }>,
   loadDescendantMessages: () => Promise<unknown[]>,
-  metadata?: unknown
+  metadata?: unknown,
+  readShellEdits?: (histories: readonly unknown[]) => Promise<SessionStepFile[]>
 ): Promise<SessionDiffSummary> {
   // Descendant usage cannot complete a missing root. Keep any independent file counts.
   if (messages === oversizedHistory) {
@@ -63,8 +65,9 @@ async function summarizeRemoteSession(
   } satisfies SessionTokenBreakdown;
   const model = summarizeSessionModel(messages);
   const models = summarizeSessionModels([messages, ...messageLists]);
+  const shellEdits = await readShellEdits?.([messages, ...messageLists]);
   const result: SessionDiffSummary = {
-    ...summarizeSessionEdits(messages, messageLists, diffs),
+    ...summarizeSessionEdits(messages, messageLists, diffs, shellEdits),
     tokens:
       getSessionTokensExcludingCacheReads(tokenBreakdown.session) +
       getSessionTokensExcludingCacheReads(tokenBreakdown.subagents),
@@ -88,7 +91,8 @@ async function summarizeRemoteSession(
 function summarizeSessionEdits(
   messages: unknown,
   descendants: readonly unknown[],
-  snapshot?: unknown
+  snapshot?: unknown,
+  shellEdits: readonly SessionStepFile[] = []
 ): Pick<SessionDiffSummary, 'files' | 'filesTruncated' | 'additions' | 'deletions'> {
   const record = asRecord(snapshot);
   const candidates = Array.isArray(snapshot)
@@ -147,6 +151,10 @@ function summarizeSessionEdits(
       )
     : edits;
   for (const edit of additional) addDiff(edit);
+  // Net changes include the edits that tools made to the same file, so never add both.
+  for (const edit of shellEdits) {
+    if (!hasFile(normalizeSummaryFile(edit.path))) addDiff({ ...edit, file: edit.path });
+  }
 
   return {
     files: fileCount || validDiffs,
@@ -322,7 +330,8 @@ function summarizeSessionTokenUsage(value: unknown): SessionTokenUsage {
 
 function summarizeLocalSession(
   data: LocalSessionSummaryData,
-  metadata?: unknown
+  metadata?: unknown,
+  shellEdits?: readonly SessionStepFile[]
 ): SessionDiffSummary {
   const messages = projectMessageHistory(data.messages);
   const session = summarizeSessionTokenUsage(messages);
@@ -356,7 +365,7 @@ function summarizeLocalSession(
     subagentCount: data.descendants.length,
   } satisfies SessionTokenBreakdown;
   const result: SessionDiffSummary = {
-    ...summarizeSessionEdits(messages, messageLists),
+    ...summarizeSessionEdits(messages, messageLists, undefined, shellEdits),
     tokens:
       getSessionTokensExcludingCacheReads(session) + getSessionTokensExcludingCacheReads(subagents),
     ...(data.subagentHistoryLimited ? { historyLimit: 'subagent' } : { tokenBreakdown }),

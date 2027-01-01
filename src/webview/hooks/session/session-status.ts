@@ -360,9 +360,10 @@ export function updateUsageLimitStateWithDependencies(
   messages: MessageEntry[]
 ) {
   const rawNotice = deriveUsageLimitNotice({ sessionID, status, messages });
-  const context = rawNotice?.providerID
-    ? null
-    : deps.deriveUsageLimitNoticeContext(sessionID, messages);
+  const context =
+    rawNotice && !rawNotice.providerID
+      ? deps.deriveUsageLimitNoticeContext(sessionID, messages)
+      : null;
   const notice =
     rawNotice && context
       ? {

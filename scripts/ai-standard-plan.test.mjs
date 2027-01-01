@@ -10,7 +10,8 @@ test('standard plans are valid and name existing files and npm scripts', async (
   parsePlan(preflight);
   const { scripts } = JSON.parse(await readFile('package.json', 'utf8'));
   for (const { command } of preflight.steps) {
-    assert.ok(scripts[command[2]], command[2]);
+    if (command[0] === 'npm') assert.ok(scripts[command[2]], command[2]);
+    else await access(command[1]);
     for (const file of command.filter((part) => part.endsWith('.ts'))) await access(file);
   }
   const live = buildStandardPlan('live', { manifest: 'm.json', launch: 'l.json' });

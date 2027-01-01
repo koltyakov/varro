@@ -42,6 +42,7 @@ export function buildStandardPlan(suite, options = {}) {
           ])
         ),
         npm('sandbox', ['test:vscode-sandbox', '--', 'healthy-first-run'], 10, ['build']),
+        { id: 'explore', command: ['node', 'scripts/ai-explore.mjs', 'run'], timeoutMinutes: 15 },
       ],
     };
   }

@@ -2,12 +2,20 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import type { SessionMessageInfo } from '@opencode/client';
 import { resolveOpenCodeDataDirectory } from './opencode-data-directory';
 import type { ContextCharacterCounts } from '../shared/context-breakdown';
 import { asRecord } from '../shared/type-utils';
 import type { OpenCodeApiVersion } from './opencode-connection';
 import type { OpenCodeV2SessionState } from './opencode/v2/session-state';
+import {
+  addV2StepFiles,
+  findV2StepPlacement,
+  hasV2StepFiles,
+  STEP_FILES_PROVIDER_ID,
+} from './opencode/v2/step-files';
 import { logger } from './logger';
+import { resolveMessageDirectories, type SessionPlacement } from './session-placement';
 import { SESSION_FILE_CHANGE_TOOLS } from './session-summary';
 import { SessionSummaryCooldowns } from './session-summary-cooldowns';
 
@@ -63,6 +71,7 @@ export async function readLocalSessionSummary(
         sessionID,
         apiVersion,
         fileChangeTools: SESSION_FILE_CHANGE_TOOLS,
+        stepFilesProvider: STEP_FILES_PROVIDER_ID,
         maxSessions: LOCAL_SESSION_SUMMARY_MAX_SESSIONS,
         maxMessages: LOCAL_SESSION_SUMMARY_MAX_MESSAGES,
         maxParts: LOCAL_SESSION_SUMMARY_MAX_PARTS,
@@ -87,7 +96,7 @@ export async function readLocalSessionSummary(
     );
 
     worker.once('message', (value: unknown) => {
-      const summary = normalizeLocalSessionSummary(value);
+      const summary = normalizeLocalSessionSummary(value, sessionID);
       const record = asRecord(value);
       const reason = record?.fallbackReason;
       if (!settled && record?.sizeLimited === true) localLimits.remember(key);
@@ -115,7 +124,10 @@ export async function readLocalSessionSummary(
   return result;
 }
 
-function normalizeLocalSessionSummary(value: unknown): LocalSessionSummaryData | null {
+function normalizeLocalSessionSummary(
+  value: unknown,
+  sessionID: string
+): LocalSessionSummaryData | null {
   const record = asRecord(value);
   if (!record || !Array.isArray(record.messages) || !Array.isArray(record.descendants)) return null;
 
@@ -125,6 +137,7 @@ function normalizeLocalSessionSummary(value: unknown): LocalSessionSummaryData |
     if (!descendant || typeof descendant.id !== 'string' || !Array.isArray(descendant.messages)) {
       return null;
     }
+    addStepFiles(descendant.messages, descendant.stepHistory, descendant.id);
     const normalized: LocalSessionSummaryData['descendants'][number] = {
       id: descendant.id,
       tokens: descendant.tokens,
@@ -136,6 +149,7 @@ function normalizeLocalSessionSummary(value: unknown): LocalSessionSummaryData |
     if (inputTokens !== undefined) normalized.contextInputTokens = inputTokens;
     descendants.push(normalized);
   }
+  addStepFiles(record.messages, record.stepHistory, sessionID);
   const result: LocalSessionSummaryData = {
     messages: record.messages,
     descendants,
@@ -147,6 +161,31 @@ function normalizeLocalSessionSummary(value: unknown): LocalSessionSummaryData |
   if (characters) result.contextCharacters = characters;
   if (inputTokens !== undefined) result.contextInputTokens = inputTokens;
   return result;
+}
+
+/** Adds the files of steps that ran shell commands, by the same rules as the transcript. */
+function addStepFiles(messages: unknown[], stepHistory: unknown, sessionID: string) {
+  const history = asRecord(stepHistory);
+  if (!Array.isArray(history?.records) || typeof history.directory !== 'string') return;
+  const placement: SessionPlacement = { directory: history.directory };
+  if (typeof history.projectID === 'string') placement.projectID = history.projectID;
+  if (typeof history.subpath === 'string') placement.subpath = history.subpath;
+  // SAFETY: The worker returns only moves and completed assistant steps, with every field that the step-file readers use.
+  const records = (history.records as SessionMessageInfo[]).toReversed();
+  const directories = resolveMessageDirectories(records, placement.directory);
+  const steps = new Map(records.filter(hasV2StepFiles).map((step) => [step.id, step]));
+  for (const value of messages) {
+    const message = asRecord(value);
+    const id = asRecord(message?.info)?.id;
+    const step = typeof id === 'string' ? steps.get(id) : undefined;
+    if (!step || !Array.isArray(message?.parts)) continue;
+    addV2StepFiles(
+      message.parts,
+      step,
+      sessionID,
+      findV2StepPlacement(directories.get(step.id), placement, records)
+    );
+  }
 }
 
 function normalizeNonnegativeNumber(value: unknown): number | undefined {
@@ -417,12 +456,15 @@ const readV2 = (database) => {
     const found = new Set(database.prepare('PRAGMA table_info(' + table + ')').all().map((row) => row.name));
     return columns.every((column) => found.has(column));
   })) return { fallbackReason: 'Unsupported OpenCode v2 database schema' };
-  const hasMetadata = database.prepare('PRAGMA table_info(session_v2)').all().some((row) => row.name === 'metadata');
+  const sessionColumns = new Set(database.prepare('PRAGMA table_info(session_v2)').all().map((row) => row.name));
+  const hasMetadata = sessionColumns.has('metadata');
+  const hasPlacement = ['project_id', 'directory', 'path'].every((column) => sessionColumns.has(column));
   const sessions = database.prepare(
     'WITH RECURSIVE tree(id) AS (SELECT id FROM session_v2 WHERE id = ?' +
     ' UNION SELECT s.id FROM session_v2 s JOIN tree ON s.parent_id = tree.id)' +
     ' SELECT s.id,s.fork_session_id,s.revert,s.tokens_input,s.tokens_output,s.tokens_reasoning,' +
-    ' s.tokens_cache_read,s.tokens_cache_write FROM session_v2 s JOIN tree ON s.id = tree.id LIMIT ?'
+    ' s.tokens_cache_read,s.tokens_cache_write' + (hasPlacement ? ',s.project_id,s.directory,s.path' : '') +
+    ' FROM session_v2 s JOIN tree ON s.id = tree.id LIMIT ?'
   ).all(workerData.sessionID, workerData.maxSessions + 1);
   if (!sessions.length) return { fallbackReason: 'Session not found in the local v2 database' };
   if (sessions.length > workerData.maxSessions) throw new SummaryLimitError('Local session exceeds the session limit');
@@ -454,7 +496,15 @@ const readV2 = (database) => {
     "SELECT " + v2PartColumns('part.value', "json_extract(part.value, '$.type')") +
     " FROM session_message m CROSS JOIN json_each(m.data, '$.content') part WHERE m.id = ? AND m.session_id = ?"
   );
-  const addContent = (content, outputLength, context, parts, root) => {
+  // No edit tool reports what a shell command changed. Only the step's own file list does.
+  const stepRows = hasPlacement ? database.prepare(
+    "SELECT id FROM session_message WHERE session_id = ? AND type = 'assistant'" +
+    " AND json_extract(data, '$.model.providerID') = ? AND json_array_length(data, '$.snapshot.files') > 0"
+  ) : null;
+  const placements = new Map(sessions.map((session) => [session.id, {
+    directory: session.directory, projectID: session.project_id, subpath: session.path,
+  }]));
+  const addContent = (content, outputLength, context, parts, root, stepTools) => {
     if (content.type === 'text' || content.type === 'reasoning') {
       context.assistant += typeof content.text === 'string' ? content.text.length : 0;
       return;
@@ -464,6 +514,16 @@ const readV2 = (database) => {
     const input = state.input && typeof state.input === 'object' ? Object.keys(state.input).length * 16 : 0;
     context.tool += input + (outputLength || 0);
     if (state.status === 'streaming') context.tool += typeof state.input === 'string' ? state.input.length : 0;
+    if (stepTools && typeof content.name === 'string') {
+      stepTools.push({
+        type: 'tool', name: content.name,
+        state: {
+          status: state.status,
+          input: { ...projectFileSource(state.input), command: state.input?.command, workdir: state.input?.workdir },
+          metadata: projectFileSource(state.metadata),
+        },
+      });
+    }
     const projected = projectPart({
       type: 'tool', tool: content.name === 'shell' ? 'bash' : content.name === 'subagent' ? 'task' : content.name,
       state,
@@ -477,6 +537,10 @@ const readV2 = (database) => {
     let inputTokens;
     let parent;
     const storedByMessage = new Map();
+    const stepTools = new Map(
+      (stepRows?.all(id, workerData.stepFilesProvider) ?? []).map((row) => [row.id, []])
+    );
+    const stepRecords = [];
     for (const row of storedRows?.iterate(id, budget.parts + 1) ?? []) {
       const content = budget.read(row, 1);
       if (content.type !== row.type || !['text', 'reasoning', 'tool'].includes(row.type)) {
@@ -497,7 +561,7 @@ const readV2 = (database) => {
         throw new Error('Malformed OpenCode v2 stored part ownership or ordinal');
       }
       stored.ordinal = row.ordinal;
-      addContent(content, row.outputLength, context, stored.parts, id === workerData.sessionID);
+      addContent(content, row.outputLength, context, stored.parts, id === workerData.sessionID, stepTools.get(row.message_id));
     }
     for (const row of rows.iterate(id, budget.messages + 1)) {
       const data = budget.read(row, row.inlineCount || 0, 1);
@@ -509,6 +573,8 @@ const readV2 = (database) => {
       const user = row.type === 'user' || row.type === 'synthetic' || row.type === 'compaction';
       const assistant = row.type === 'assistant' || row.type === 'shell' || row.type === 'skill' ||
         (row.type === 'idle' && data.outcome === 'failed');
+      // A session can move, and recorded files belong to the folder where their step ran.
+      if (row.type === 'location-switched' && stepTools.size) stepRecords.push({ ...data, id: row.id, type: row.type });
       if (!user && !assistant) continue;
       if (row.type === 'user') parent = row.id;
       const info = {
@@ -529,15 +595,22 @@ const readV2 = (database) => {
       const message = { info, parts: stored?.parts ?? [] };
       if (row.inlineCount) {
         for (const part of inlineRows.iterate(row.id, id)) {
-          addContent(budget.read(part), part.outputLength, context, message.parts, id === workerData.sessionID);
+          addContent(budget.read(part), part.outputLength, context, message.parts, id === workerData.sessionID, stepTools.get(row.id));
         }
+      }
+      if (stepTools.has(row.id) && data.time?.completed !== undefined) {
+        stepRecords.push({
+          id: row.id, type: row.type, model: data.model, time: data.time,
+          snapshot: data.snapshot, content: stepTools.get(row.id),
+        });
       }
       messages.push(message);
     }
     if (storedByMessage.size) {
       throw new Error('OpenCode v2 stored part has no assistant message or does not belong to its session');
     }
-    return { messages, contextCharacters: context, contextInputTokens: inputTokens };
+    const stepHistory = stepTools.size ? { ...placements.get(id), records: stepRecords } : undefined;
+    return { messages, contextCharacters: context, contextInputTokens: inputTokens, stepHistory };
   }, metadataJSON);
 };
 

@@ -44,6 +44,12 @@ session catalog still comes from the API. `Varro: Show Output` reports each summ
 source and database fallback reasons, including missing paths, unsupported schemas,
 worker errors/timeouts, and fork/revert histories that require API resolution.
 
+Claude Code often edits files with shell commands, which no edit tool reports. File counts add the
+transcript's step files for those commands: files that changed during a step and that one of its
+commands names. Other files that changed during the step can belong to another chat, so they do not
+count. Line counts compare the snapshots before the first such step and after the last one. Files
+without a net change are left out, and without readable snapshots only the paths count.
+
 Annotation updates and deletions share a per-session queue within each store instance. A failed
 update does not block later deletion. Cancelled updates check their signal before reading, after
 reading, and before replacing the annotation file, so cancellation while queued or preparing a write

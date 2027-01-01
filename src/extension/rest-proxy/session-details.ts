@@ -6,6 +6,7 @@ import type { LocalSessionSummaryData } from '../local-session-summary';
 import { sessionSummary } from '../session-summary';
 import { SessionSummaryCooldowns } from '../session-summary-cooldowns';
 import { addOwnSteps } from '../session-own-steps';
+import { readShellEdits } from '../session-shell-edits';
 import {
   combineSessionStepFiles,
   createStepFilesBudget,
@@ -306,6 +307,9 @@ export class SessionDetails {
     sessionID: string,
     key: string
   ): Promise<SessionDiffSummary> {
+    const readEdits = (histories: readonly unknown[]) =>
+      // An attach-only server keeps its snapshots elsewhere, even if this host has a similar store.
+      readShellEdits(histories, this.callbacks.server.isAttachOnly ? null : undefined);
     let local: LocalSessionSummaryData | null | undefined;
     try {
       local = await this.callbacks.readLocalSessionSummary?.(sessionID);
@@ -317,7 +321,11 @@ export class SessionDetails {
     }
     if (local?.messages.length) {
       logger.info(`Session summary source for ${sessionID}: local database`);
-      const summary = sessionSummary.fromLocal(local, local.metadata);
+      const summary = sessionSummary.fromLocal(
+        local,
+        local.metadata,
+        await readEdits([local.messages, ...local.descendants.map(({ messages }) => messages)])
+      );
       if (local.subagentHistoryLimited) this.limitedHistories.remember(key, summary);
       return summary;
     }
@@ -355,7 +363,8 @@ export class SessionDetails {
             this.requestSessionMessagesForSummary(descendant.id, 'subagent')
           )
         ),
-      asRecord(session)?.metadata
+      asRecord(session)?.metadata,
+      readEdits
     );
     if (summary.historyLimit === 'session') this.limitedHistories.remember(key, summary);
     return summary;

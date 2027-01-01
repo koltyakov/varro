@@ -2,7 +2,7 @@ import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetDefaultAppState, setState } from '../lib/state';
-import type { Provider, Agent } from '../types';
+import type { Provider, Agent, Session } from '../types';
 import {
   deriveSelectedAgentFromMessages,
   deriveSelectedModelFromMessages,
@@ -697,5 +697,41 @@ describe('routing-state helpers', () => {
         fallbackSelectedModel: null,
       })
     ).toEqual({ providerID: 'openai', modelID: 'gpt-4o' });
+  });
+
+  it('uses the recorded model for a subagent and the composer choice for a primary chat', () => {
+    const openai = provider('openai', {
+      'gpt-4o': {
+        id: 'gpt-4o',
+        name: 'GPT-4o',
+        capabilities: { toolcall: true },
+        cost: { input: 0, output: 0 },
+      },
+    });
+    const recorded: Session = {
+      id: 'session-1',
+      projectID: 'project-1',
+      directory: '/repo',
+      title: 'Session',
+      version: '2',
+      time: { created: 0, updated: 0 },
+      // A subagent can run a model that the catalog hides or no longer lists.
+      model: { providerID: 'zai-coding-plan', id: 'glm' },
+    };
+    const args = {
+      sessionId: 'session-1',
+      selectedModelForSession: { providerID: 'openai', modelID: 'gpt-4o' },
+      providers: [openai],
+      providerDefaults: {},
+      fallbackSelectedModel: null,
+    };
+
+    expect(
+      getUsageLimitNoticeContext({ ...args, session: { ...recorded, parentID: 'parent' } })
+    ).toEqual({ providerID: 'zai-coding-plan', modelID: 'glm' });
+    expect(getUsageLimitNoticeContext({ ...args, session: recorded })).toEqual({
+      providerID: 'openai',
+      modelID: 'gpt-4o',
+    });
   });
 });

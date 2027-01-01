@@ -20,7 +20,7 @@ import {
 import { isGeneratedDependencyPath } from '../../util/summary-projection';
 
 /** Claude Code often edits files with shell scripts. Other providers' steps are never changed. */
-const STEP_FILES_PROVIDER_ID = 'claude-agent';
+export const STEP_FILES_PROVIDER_ID = 'claude-agent';
 // One more than the transcript shows, so that it reports the omitted rest.
 const MAX_MATCHED_FILES = 65;
 const MAX_OTHER_FILES = 64;

@@ -1223,6 +1223,7 @@ function getUsageLimitNoticeContext(
 ) {
   return getUsageLimitNoticeContextForState({
     sessionId: sessionID,
+    session: appStore.state.sessions.find((session) => session.id === sessionID),
     messages,
     selectedModelForSession: routingStore.getSelectedModelForSession(sessionID),
     providers: appStore.state.providers,

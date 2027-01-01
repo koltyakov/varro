@@ -12,6 +12,7 @@ findings from coverage in the [ledger and report](#reporting).
 | --- | --- | --- |
 | Vitest | State, protocol, and geometry logic under controlled timing | Real Chromium painting, VS Code webview sizing, or native input ordering |
 | Playwright harness | Webview DOM, animation frames, fixtures, and measurable geometry | Extension Host lifecycle or the exact VS Code container |
+| [Exploratory harness check](#exploratory-harness-check) | That random action sequences in the same harness break none of a few general rules | Anything the rules do not state, painting, or the host and OpenCode, which are mocked |
 | VS Code sandbox or Extension Development Host | Real editor chrome, webview container, desktop mouse/wheel/keyboard event ordering, focus, reload, and live OpenCode streaming | Deterministic internal geometry unless separately instrumented |
 
 `npm run test:vscode-sandbox` checks startup, recovery and file links. Only
@@ -128,11 +129,53 @@ npm run test:e2e -- e2e/tests/sticky-cold-open.spec.ts e2e/tests/scroll-session-
 npm run test:e2e -- e2e/tests/scroll-auto-scroll.spec.ts e2e/tests/scroll-streaming.spec.ts e2e/tests/scroll-viewport-coverage.spec.ts
 npm run test:e2e -- e2e/tests/layout.spec.ts e2e/tests/settings.spec.ts e2e/tests/performance.spec.ts
 npm run test:vscode-sandbox -- healthy-first-run
+node scripts/ai-explore.mjs run
 ```
 
 Run `npm run lint:check` and `npm run typecheck` when the request follows code changes in the affected
 area. A narrower requested scope may use only the directly relevant suites, but the ledger must state
 what was omitted.
+
+### Exploratory harness check
+
+`node scripts/ai-explore.mjs run` lets [Bombadil](https://github.com/antithesishq/bombadil) click, type,
+scroll and resize at random in a production build of the webview harness. It needs no model, credentials
+or editor. Five scenarios take about six minutes. Use `--scenarios <name,name>` with names from
+`e2e/harness/main.ts` and `--seconds <per scenario>` to focus on a changed area.
+
+The first run downloads the pinned Bombadil executable, checks its SHA-256 and keeps it in
+`node_modules/.cache/`. The browser is Playwright's Chromium. Bombadil has no build for Windows or
+Intel Macs, where the command prints `BLOCKED` and exits with 0.
+
+[`e2e/explore/webview.ts`](../e2e/explore/webview.ts) holds the rules:
+
+- The page logs no errors and throws none.
+- The webview stays mounted and its content fits the width.
+- Each prompt and each permission reply is sent once.
+- A pending permission always has a prompt in its open chat.
+
+Read the last line of the output. `summary.json` in the printed directory has the details.
+
+| Result | Meaning |
+| --- | --- |
+| `PASS` | Every rule was exercised and none was broken. Each campaign tries other actions, so the next one can still fail. |
+| `FAIL` | A rule was broken. The output names the rule, the state and the trace. Exits with 1. |
+| `BLOCKED` | No rule was broken, but a run ended early or a rule was never exercised. Exits with 0. |
+
+Bombadil takes no seed. The trace is the record, so the output directory keeps the traces of broken and
+failed runs. To investigate one:
+
+```sh
+node scripts/ai-explore.mjs replay <trace.bin>
+node_modules/.cache/bombadil-<version>/<executable> browser inspect <trace.bin>
+node_modules/.cache/bombadil-<version>/<executable> trace <trace.bin> --state 20..32 --screenshots <new directory>
+```
+
+Replays follow the original timing and can diverge, so report the printed reproduction rate. A replay
+that no longer fails does not prove a fix. First decide whether the webview or the rule is wrong, then
+[write a Playwright regression](#turning-a-fuzzy-failure-into-a-regression) for a real defect. When
+adding a rule, also add its condition to `EXERCISED` in `scripts/ai-explore.mjs` and check that the rule
+fails with a temporary bug.
 
 ## Real Editor Setup
 

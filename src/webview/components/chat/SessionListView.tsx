@@ -63,6 +63,7 @@ import {
 } from '../../hooks/useOpenCode';
 import type { SessionListAction } from '../../hooks/session/session-management';
 import { MAX_RECYCLE_BIN_ENTRIES } from '../../../shared/recycle-bin';
+import { compareProviderOrder } from '../../../shared/provider-order';
 import { normalizeSessionTitle } from '../../../shared/session-title';
 import {
   getRelativePathWithinWorkspace,
@@ -663,6 +664,21 @@ function getSessionDisplayModel(
         variant: selectedModel.variant,
       }
     : null;
+}
+
+/** Icons of the other providers a session used, in the order of the Models view. */
+function getOtherProviderIcons(
+  mainProviderID: string,
+  models: SessionDiffSummary['models'] = []
+): string[] {
+  const ids = new Set(models.map((model) => model.providerID));
+  ids.delete(mainProviderID);
+  // Rows of single-provider sessions must not subscribe to the provider stores here.
+  if (ids.size === 0) return [];
+  return [...ids]
+    .map((id) => ({ id, name: state.providers.find((item) => item.id === id)?.name ?? id }))
+    .toSorted((a, b) => compareProviderOrder(a, b, state.providerOrder))
+    .flatMap(({ id, name }) => getProviderIcon(id, name) ?? []);
 }
 
 function openSessionWithDisplayedModel(session: Session, diffSummary: SessionDiffSummary | null) {
@@ -4283,9 +4299,13 @@ function SessionListItem(props: {
       provider?.models[model.id]?.name || model.id
     );
     const reasoningLabel = model.variant ? formatVariantLabel(model.variant) : 'Default';
+    const providerName = provider?.name || model.providerID;
+    const mainIcon = getProviderIcon(model.providerID, providerName);
+    const otherIcons = getOtherProviderIcons(model.providerID, props.diffSummary?.models);
     return {
-      providerID: model.providerID,
-      providerName: provider?.name || model.providerID,
+      // Shown only when the main provider has no icon.
+      providerLabel: mainIcon ? null : providerName,
+      providerIcons: [...new Set(mainIcon ? [mainIcon, ...otherIcons] : otherIcons)],
       modelName,
       reasoningLabel,
     };
@@ -4639,20 +4659,20 @@ function SessionListItem(props: {
             </Show>
             <Show when={modelDetails()}>
               {(details) => (
-                <Show
-                  when={getProviderIcon(details().providerID, details().providerName)}
-                  fallback={
-                    <span class="session-item-provider-name">{details().providerName}</span>
-                  }
-                >
-                  {(icon) => (
-                    <span
-                      class="provider-icon session-item-provider-icon"
-                      style={{ '--provider-icon-mask': `url("${icon()}")` }}
-                      aria-hidden="true"
-                    />
-                  )}
-                </Show>
+                <>
+                  <Show when={details().providerLabel}>
+                    {(label) => <span class="session-item-provider-name">{label()}</span>}
+                  </Show>
+                  <For each={details().providerIcons}>
+                    {(icon) => (
+                      <span
+                        class="provider-icon session-item-provider-icon"
+                        style={{ '--provider-icon-mask': `url("${icon}")` }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </For>
+                </>
               )}
             </Show>
           </span>

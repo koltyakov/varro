@@ -346,3 +346,73 @@ for (const [width, isGitWorktree] of [
     await page.screenshot({ path: testInfo.outputPath('list-worktree.png') });
   });
 }
+
+test('keeps the whole worked time on hover and truncates the title only for missing room', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 475, height: 800 });
+  await page.goto(
+    '/e2e/harness/index.html?scenario=subagent-sessions&childTaskState=running&subagentResult=1&locationAlignment=1'
+  );
+  await waitForHarnessStartup(page);
+  await page.evaluate(() => {
+    window.postMessage(
+      {
+        type: 'server/event',
+        payload: {
+          type: 'session.updated',
+          properties: {
+            info: {
+              id: 'session-parent',
+              projectID: 'project-varro',
+              directory: '/workspace/varro',
+              title: 'Skeptical test assessment with Astra and GLM-5.4',
+              version: '1',
+              time: { created: 1, updated: Date.now() + 1_000 },
+            },
+          },
+        },
+      },
+      '*'
+    );
+  });
+  const header = page.locator('.chat-header-session-meta:visible');
+  const title = header.locator('.chat-header-title-text');
+  await expect(title).toHaveText('Skeptical test assessment with Astra and GLM-5.4');
+  await expect(header.locator('.chat-header-session-duration')).toHaveText('5m 58s');
+  const truncated = new Set<boolean>();
+  for (let width = 475; width >= 375; width -= 10) {
+    await page.setViewportSize({ width, height: 800 });
+    await title.hover();
+    const duration = header.locator('.chat-header-session-duration');
+    await expect(duration).toHaveCSS('opacity', '1');
+    const layout = await header.evaluate((element) => {
+      const find = (selector: string) => element.querySelector<HTMLElement>(selector)!;
+      const box = (selector: string) => find(selector).getBoundingClientRect();
+      const naturalWidth = (selector: string) => {
+        const range = document.createRange();
+        range.selectNodeContents(find(selector));
+        return range.getBoundingClientRect().width;
+      };
+      const time = box('.chat-header-session-duration');
+      const actions = element
+        .closest('.chat-header-inner')!
+        .querySelector('.chat-header-actions')!
+        .getBoundingClientRect();
+      return {
+        timeCut: naturalWidth('.chat-header-session-duration') - time.width,
+        titleCut: naturalWidth('.chat-header-title-text') - box('.chat-header-title-text').width,
+        iconGap: box('.session-item-subagents-icon').left - box('.chat-header-title-text').right,
+        timeGap: time.left - box('.session-item-subagents-count').right,
+        spare: actions.left - time.right,
+      };
+    });
+    expect(layout.timeCut, `worked time at ${width}px`).toBeLessThan(0.5);
+    expect(layout.iconGap, `gap after the title at ${width}px`).toBeLessThanOrEqual(6.1);
+    expect(layout.timeGap, `gap before the time at ${width}px`).toBeLessThanOrEqual(6.1);
+    const isTruncated = layout.titleCut > 0.5;
+    if (isTruncated) expect(layout.spare, `unused room at ${width}px`).toBeLessThanOrEqual(8.1);
+    truncated.add(isTruncated);
+  }
+  expect([...truncated]).toEqual([false, true]);
+});

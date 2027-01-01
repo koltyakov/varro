@@ -55,6 +55,11 @@ export function deriveSelectedModelFromSession(session: Session | null | undefin
   } satisfies SelectedModel;
 }
 
+/** The model OpenCode recorded for a subagent, or null for a primary chat. */
+export function getRecordedSubagentModel(session: Session | null | undefined) {
+  return session?.parentID ? deriveSelectedModelFromSession(session) : null;
+}
+
 export function deriveSelectedAgentFromMessages(messages: MessageEntry[]) {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]?.info;
@@ -239,12 +244,19 @@ export function getActiveProviderSelection(args: {
 
 export function getUsageLimitNoticeContext(args: {
   sessionId: string;
+  session?: Session;
   messages?: MessageEntry[];
   selectedModelForSession: SelectedModel | null;
   providers: Provider[];
   providerDefaults: Record<string, string>;
   fallbackSelectedModel: SelectedModel | null;
 }) {
+  // The loaded messages and the composer belong to the viewed chat, not to a subagent behind it.
+  const recorded = getRecordedSubagentModel(args.session);
+  if (recorded) {
+    return { providerID: recorded.providerID, modelID: recorded.modelID };
+  }
+
   const selected = resolveSelectedModel(
     args.selectedModelForSession,
     args.providers,

@@ -16199,6 +16199,66 @@ describe('ChatInput', () => {
     expect(container?.textContent).not.toContain('Usage limit reached');
   });
 
+  it.each([
+    {
+      state: 'is retrying',
+      notice: { source: 'status' as const, providerID: 'zai-coding-plan', modelID: 'glm-5.4' },
+    },
+    // The final error event names no model.
+    { state: 'has failed', notice: { source: 'message' as const } },
+  ])('names the throttled GLM subagent in the main chat when it $state', ({ notice }) => {
+    setupModelState();
+    setStateAndFlush('activeSessionId', 'session-1');
+    setStateAndFlush('sessions', [
+      session('session-1', 2_000, { model: { providerID: 'openai', id: 'gpt-4o' } }),
+      session('glm-child', 2_100, {
+        parentID: 'session-1',
+        model: { providerID: 'zai-coding-plan', id: 'glm-5.4' },
+      }),
+    ]);
+    setStateAndFlush('messages', [assistantMessageEntry({ input: 1, output: 0 })]);
+    setStateAndFlush('sessionUsageLimits', {
+      'glm-child': {
+        statusCode: 429,
+        message: 'Rate limit reached for requests',
+        unit: 'requests',
+        retryAt: null,
+        attempt: null,
+        sessionID: 'glm-child',
+        ...notice,
+      },
+    });
+
+    renderChatInput();
+
+    const banner = container?.querySelector('.chat-usage-limit-copy')?.textContent;
+    expect(banner).toContain('glm-5.4');
+    expect(banner).not.toContain('GPT-4o');
+  });
+
+  it("keeps the composer's model name on the main chat's own throttle notice", () => {
+    setupModelState();
+    setStateAndFlush('activeSessionId', 'session-1');
+    setStateAndFlush('sessions', [
+      session('session-1', 2_000, { model: { providerID: 'zai-coding-plan', id: 'glm-5.4' } }),
+    ]);
+    setStateAndFlush('sessionUsageLimits', {
+      'session-1': {
+        source: 'message',
+        statusCode: 429,
+        message: 'Rate limit reached for requests',
+        unit: 'requests',
+        retryAt: null,
+        attempt: null,
+        sessionID: 'session-1',
+      },
+    });
+
+    renderChatInput();
+
+    expect(container?.querySelector('.chat-usage-limit-copy')?.textContent).toContain('GPT-4o');
+  });
+
   it('schedules a stopped five-hour limit and lets the user cancel from the restored banner', () => {
     const send = vi.fn<(message: WebviewMessage) => void>();
     fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =

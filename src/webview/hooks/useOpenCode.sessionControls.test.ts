@@ -533,4 +533,87 @@ describe('useOpenCode session control flows', () => {
       flushSolid();
     }
   });
+
+  it.each([
+    { view: 'the main chat', viewedId: 'root', model: { providerID: 'claude-agent', id: 'opus' } },
+    { view: 'an Astra sibling', viewedId: 'astra', model: { providerID: 'openai', id: 'astra' } },
+  ])(
+    "attributes a GLM subagent's retry to GLM when viewed from $view",
+    async ({ viewedId, model }) => {
+      const handlers = captureServerEventHandlers();
+      const glm = { providerID: 'zai-coding-plan', id: 'glm' };
+      const chatModel = (id: string) => ({
+        [id]: { id, name: id, capabilities: { toolcall: true }, cost: { input: 0, output: 0 } },
+      });
+      const providers = [model, glm].map((entry) =>
+        provider(entry.providerID, chatModel(entry.id))
+      );
+      const sessions = [
+        { ...session('root'), model: { providerID: 'claude-agent', id: 'opus' } },
+        { ...session('astra'), parentID: 'root', model: { providerID: 'openai', id: 'astra' } },
+        { ...session('glm-child'), parentID: 'root', model: glm },
+      ];
+
+      clientMocks.health.mockResolvedValue({ healthy: true, version: '2.7.0' });
+      clientMocks.sessionList.mockResolvedValue(sessions);
+      clientMocks.agentList.mockResolvedValue([]);
+      clientMocks.providerList.mockResolvedValue({ providers, default: {} });
+      clientMocks.providerLimit.mockResolvedValue(null);
+      clientMocks.questionList.mockResolvedValue([]);
+
+      const { stateModule, dispose } = await loadAndMountUseOpenCode();
+
+      try {
+        await waitFor(() => expect(handlers.has('session.status')).toBe(true));
+        stateModule.setState((draft) => {
+          draft.providers = providers;
+          draft.sessions = sessions;
+          draft.activeSessionId = viewedId;
+          draft.messages = [
+            {
+              info: {
+                id: 'viewed-prompt',
+                sessionID: viewedId,
+                role: 'user',
+                time: { created: 0 },
+                agent: 'build',
+                model: { providerID: model.providerID, modelID: model.id },
+              },
+              parts: [],
+            },
+          ];
+        });
+        flushSolid();
+        stateModule.setSelectedModel(
+          { providerID: model.providerID, modelID: model.id },
+          { sessionId: viewedId, persistGlobal: false }
+        );
+        flushSolid();
+        clientMocks.providerLimit.mockClear();
+
+        handlers.get('session.status')?.({
+          properties: {
+            sessionID: 'glm-child',
+            status: {
+              type: 'retry',
+              attempt: 2,
+              message: 'Rate limit reached for requests',
+              next: 8,
+            },
+          },
+        });
+        flushSolid();
+
+        expect(stateModule.state.sessionUsageLimits['glm-child']).toMatchObject({
+          sessionID: 'glm-child',
+          providerID: 'zai-coding-plan',
+          modelID: 'glm',
+        });
+        expect(clientMocks.providerLimit).toHaveBeenCalledWith('zai-coding-plan', 'glm');
+      } finally {
+        dispose();
+        flushSolid();
+      }
+    }
+  );
 });

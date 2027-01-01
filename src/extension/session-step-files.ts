@@ -31,6 +31,7 @@ import {
   readPlacementBeforeNextMove,
   type SessionPlacement,
 } from './session-placement';
+import type { StepSnapshot } from './step-files-summary';
 import { isGeneratedDependencyPath } from './util/summary-projection';
 
 const STEP_FILES_LIMIT = 500;
@@ -752,10 +753,7 @@ export async function readStepFileDiffs(
     if (relative) files.set(relative, { path });
   }
   if (!dataDirectory || files.size === 0) return paths.map((path) => ({ path }));
-  // Opening many recorded steps at once must not start a Git process for each of them.
-  if (stepDiffReads >= MAX_STEP_DIFF_READS)
-    await new Promise<void>((resolve) => stepDiffQueue.push(resolve));
-  stepDiffReads += 1;
+  await startStepDiffRead();
   try {
     const deadline = Date.now() + GIT_TIMEOUT_MS;
     const location = {
@@ -790,9 +788,60 @@ export async function readStepFileDiffs(
     );
     return paths.map((path) => ({ path }));
   } finally {
-    stepDiffReads -= 1;
-    stepDiffQueue.shift()?.();
+    finishStepDiffRead();
   }
+}
+
+/**
+ * Returns the net change of the given absolute paths between two snapshots, without the files that
+ * are the same in both. Returns null when the snapshots cannot be read, such as on a remote server.
+ */
+export async function readSnapshotChanges(
+  { projectID, checkout, start, end }: StepSnapshot,
+  paths: readonly string[],
+  dataDirectory: string | null = resolveOpenCodeDataDirectory()
+): Promise<SessionStepFile[] | null> {
+  if (!dataDirectory) return null;
+  const files = new Map<string, { path: string }>();
+  // Snapshots contain only the checkout.
+  const outside: SessionStepFile[] = [];
+  for (const path of paths) {
+    const relative = getPathInside(path, checkout);
+    if (relative) files.set(relative, { path });
+    else outside.push({ path });
+  }
+  if (files.size === 0 || start === end) return outside;
+  await startStepDiffRead();
+  try {
+    const changes = await compareSnapshots(
+      {
+        location: { projectID, directory: checkout, checkout },
+        comparisons: new Map([['', { start, end, files }]]),
+      },
+      dataDirectory,
+      Date.now() + GIT_TIMEOUT_MS
+    );
+    return [...changes, ...outside];
+  } catch (error) {
+    logger.warn(
+      `Step snapshots unavailable; counting recorded paths only: ${error instanceof Error ? error.message : String(error)}`
+    );
+    return null;
+  } finally {
+    finishStepDiffRead();
+  }
+}
+
+/** Opening many recorded steps or listing many chats must not start a Git process for each at once. */
+async function startStepDiffRead() {
+  if (stepDiffReads >= MAX_STEP_DIFF_READS)
+    await new Promise<void>((resolve) => stepDiffQueue.push(resolve));
+  stepDiffReads += 1;
+}
+
+function finishStepDiffRead() {
+  stepDiffReads -= 1;
+  stepDiffQueue.shift()?.();
 }
 
 /** Returns one patch per changed file in tree order, or undefined when they cannot be paired. */

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../types';
 import type { SessionDiffSummary, WebviewMessage } from '../../../shared/protocol';
 import { client } from '../../lib/client';
+import { getProviderIcon } from '../../lib/provider-icons';
 import {
   applyPinnedSessionsSync,
   error,
@@ -2913,6 +2914,55 @@ describe('SessionListView model details', () => {
       expect(container.querySelector('.session-item-provider-name')?.textContent).toBe(
         'Local Gateway'
       );
+    });
+    flushSolid();
+  });
+
+  it('shows the main provider icon first, then the others in the Models view order', async () => {
+    mockEmptyDiffSummary({
+      model: { providerID: 'deepseek', modelID: 'model' },
+      // Without an icon: local-gateway. Same icon: anthropic and claude-agent.
+      models: ['google', 'claude-agent', 'local-gateway', 'deepseek', 'anthropic', 'openai'].map(
+        (providerID) => ({ providerID, modelID: 'model' })
+      ),
+    });
+    applyState(storePath('providerOrder', []));
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+
+    renderSessionList();
+
+    const expectIcons = (ids: string[]) => {
+      const icons = container.querySelectorAll<HTMLElement>('.session-item-provider-icon');
+      expect([...icons].map((icon) => icon.style.getPropertyValue('--provider-icon-mask'))).toEqual(
+        ids.map((id) => `url("${getProviderIcon(id)}")`)
+      );
+    };
+    await vi.waitFor(() => expectIcons(['deepseek', 'openai', 'anthropic', 'google']));
+    flushSolid();
+    expect(container.querySelector('.session-item-provider-name')).toBeNull();
+
+    applyState(storePath('providerOrder', ['google', 'openai']));
+    flushSolid();
+    expectIcons(['deepseek', 'google', 'openai', 'anthropic']);
+    applyState(storePath('providerOrder', []));
+  });
+
+  it('keeps the name of a main provider without an icon before the other icons', async () => {
+    mockEmptyDiffSummary({
+      model: { providerID: 'local-gateway', modelID: 'local-model' },
+      models: [
+        { providerID: 'openai', modelID: 'gpt-5.6-sol' },
+        { providerID: 'local-gateway', modelID: 'local-model' },
+      ],
+    });
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+
+    renderSessionList();
+
+    await vi.waitFor(() => {
+      const icons = container.querySelectorAll('.session-item-provider-icon');
+      expect(icons).toHaveLength(1);
+      expect(icons[0]?.previousElementSibling?.textContent).toBe('local-gateway');
     });
     flushSolid();
   });

@@ -380,4 +380,4 @@ docs/
 
 The OpenCode compatibility commands require a running Docker daemon. See the [compatibility harness guide](../scripts/opencode-compatibility/README.md) for floor checks, release discovery, and report behavior.
 
-AI-driven verification runners, such as the AI/fuzzy, streaming, playback, and native paint controllers, have no npm aliases. Their guides ([AI test workflow](ai-test-workflow.md), [AI/fuzzy verification](ai-fuzzy-verification.md), [streaming verification](ai-streaming-verification.md), and [native paint regressions](native-paint-regressions.md)) invoke the `node scripts/...` commands directly.
+AI-driven verification runners, such as the AI/fuzzy, exploratory harness, streaming, playback, and native paint controllers, have no npm aliases. Their guides ([AI test workflow](ai-test-workflow.md), [AI/fuzzy verification](ai-fuzzy-verification.md), [streaming verification](ai-streaming-verification.md), and [native paint regressions](native-paint-regressions.md)) invoke the `node scripts/...` commands directly.

@@ -20,6 +20,7 @@ import type { RestProxyCallbacks } from './types';
 import { OpenCodeResponseTooLargeError, type OpenCodeRequestOptions } from '../open-code-transport';
 
 import type { SessionStepFiles } from '../../shared/protocol';
+import { STEP_FILES_TOOL } from '../../shared/tool-normalization';
 import { readLocalSessionSummary as readLocalSummary } from '../local-session-summary';
 describe('step files', () => {
   const path = '/varro/session/root/step-files';
@@ -736,6 +737,48 @@ describe('RestProxy session-details', () => {
       data: expect.objectContaining({ durationMs: 10_000, activeStartedAt: null }),
     });
   });
+
+  it.each(['local', 'API'])(
+    'counts files edited by shell commands from %s history',
+    async (source) => {
+      const messages = [
+        {
+          info: { id: 'reply', role: 'assistant', time: { created: 1_000, completed: 4_000 } },
+          parts: [
+            {
+              type: 'tool',
+              tool: STEP_FILES_TOOL,
+              state: {
+                status: 'completed',
+                metadata: {
+                  stepFiles: {
+                    matched: [{ path: '/repo/src/edited.ts' }],
+                    others: [{ path: '/repo/src/other-chat.ts' }],
+                    otherCount: 1,
+                  },
+                },
+                time: { start: 4_000, end: 4_000 },
+              },
+            },
+          ],
+        },
+      ];
+      const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async (_method, path) =>
+        path.endsWith('/message') ? messages : []
+      );
+      const { proxy, callbacks } = createProxy({
+        server: callbackPart('server', { apiVersion: 2, request: serverRequest }),
+        readLocalSessionSummary: vi.fn(async () =>
+          source === 'local' ? { messages, descendants: [] } : null
+        ),
+      });
+      await proxy.handleRequest(makePayload(831, 'GET', '/varro/session/session-1/diff-summary'));
+      expectApiResponse(callbacks, {
+        id: 831,
+        data: expect.objectContaining({ files: 1, additions: 0, deletions: 0 }),
+      });
+    }
+  );
 
   it('preserves v2 API pause metadata when SQLite is unavailable', async () => {
     const serverRequest = vi.fn<RestProxyCallbacks['server']['request']>(async (_method, path) => {

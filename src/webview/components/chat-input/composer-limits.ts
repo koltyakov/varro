@@ -25,6 +25,7 @@ import { getLowQuotaWindows } from './provider-quota-warning';
 import type { createContextUsage } from './context-usage';
 import type { createComposerModel } from './composer-model';
 import { getSessionTreeIdsForSession } from './composer-context';
+import { getRecordedSubagentModel } from '../../hooks/routing-state';
 
 interface QuotaOptions {
   currentModel: ReturnType<typeof createComposerModel>;
@@ -134,13 +135,19 @@ export function createComposerLimits(options: QuotaOptions) {
     const notice = visibleUsageLimit();
     if (!notice) return null;
     const current = currentModel();
-    if (notice.providerID && current.providerID && notice.providerID !== current.providerID) {
-      return notice.modelID || notice.providerID;
+    // A session error names no model, so a failed subagent's notice needs its recorded one.
+    const recorded =
+      !notice.providerID && !notice.modelID && notice.sessionID
+        ? getRecordedSubagentModel(sessionsById().get(notice.sessionID))
+        : null;
+    const { providerID, modelID } = recorded ?? notice;
+    if (providerID && current.providerID && providerID !== current.providerID) {
+      return modelID || providerID;
     }
-    if (notice.modelID && current.modelID && notice.modelID !== current.modelID) {
-      return notice.modelID;
+    if (modelID && current.modelID && modelID !== current.modelID) {
+      return modelID;
     }
-    return current.modelName || notice.modelID || null;
+    return current.modelName || modelID || null;
   });
   const stoppedQuota = () =>
     visibleUsageLimit()?.source !== 'status' && activeUsageLimitPresentation()?.kind === 'quota';

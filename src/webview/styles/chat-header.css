@@ -355,9 +355,15 @@ span.chat-header-location {
   align-items: center;
 }
 
+/* Every pixel around the counter shortens the title, so its own padding provides the spacing. */
 .session-item-subagents-counter.chat-header-subagents {
   gap: 3px;
-  margin-left: 2px;
+  margin-left: -1px;
+  padding: 0 3px;
+}
+
+.chat-header-left:hover .chat-header-subagents + .chat-header-session-duration {
+  margin-left: -1px;
 }
 
 @media (max-width: 1399px) {
