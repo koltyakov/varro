@@ -1,24 +1,12 @@
 import { isSkippedPlanSession, state } from '../../lib/state';
 import { isAssistantMessage } from '../../lib/message-metrics';
+import { PLAN_IMPLEMENTATION_PROMPT } from '../../lib/plan-implementation';
 import type { AssistantMessage, Message, Part } from '../../types';
+
+export { isPlanImplementationMessage } from '../../lib/plan-implementation';
 
 export function isPlanningAssistantMessage(info: AssistantMessage): boolean {
   return info.agent === 'plan';
-}
-
-const PLAN_IMPLEMENTATION_PROMPT =
-  'Implement the plan from your last response in the current workspace. Make the code changes instead of revising the plan.';
-
-export function isPlanImplementationMessage(info: Message, parts: readonly Part[]): boolean {
-  return (
-    info.role === 'user' &&
-    info.agent === 'build' &&
-    parts.length === 1 &&
-    parts[0]?.type === 'text' &&
-    !parts[0].synthetic &&
-    !parts[0].ignored &&
-    parts[0].text === PLAN_IMPLEMENTATION_PROMPT
-  );
 }
 
 export function buildPlanImplementationPrompt(parts: Part[]) {

@@ -7,6 +7,8 @@ for (const width of [480, 1280]) {
   test(`keeps first-send activity from creating empty-space overflow at ${width}px`, async ({
     page,
   }, testInfo) => {
+    // The replay observes 700 real frames, including on slow display servers.
+    test.setTimeout(120_000);
     await page.setViewportSize({ width, height: 1272 });
     const firstSessionID = 'first-send-stream';
     const created = 1_780_000_000_000;
@@ -239,7 +241,8 @@ for (const width of [480, 1280]) {
   test(`keeps a short streaming transcript free of transient overflow at ${width}px`, async ({
     page,
   }) => {
-    test.setTimeout(60_000);
+    // Keep all 2,500 samples when the browser paints below 42 fps.
+    test.setTimeout(180_000);
     await page.setViewportSize({ width, height: 1272 });
     const sessionID = 'short-stream';
     const created = 1_780_000_000_000;

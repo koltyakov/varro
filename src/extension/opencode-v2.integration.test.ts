@@ -1541,8 +1541,14 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     );
     if (!isString(created?.id)) throw new Error('Missing isolated archive fixture');
     const id = created.id;
+    let activeId: string | undefined;
     const beforeEvents = events.length;
     try {
+      const active = asRecord(
+        await transport.request('POST', '/session', { title: 'Active archive control' })
+      );
+      if (!isString(active?.id)) throw new Error('Missing active archive control');
+      activeId = active.id;
       const archived = asRecord(
         await transport.request('PATCH', `/session/${id}`, { time: { archived: 123 } })
       );
@@ -1558,7 +1564,7 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       expect(included).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ id }),
-          expect.objectContaining({ id: sessionID }),
+          expect.objectContaining({ id: activeId }),
         ])
       );
       if (native) {
@@ -1593,12 +1599,23 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
       }
       const restored = asRecord(await transport.request('GET', `/session/${id}`));
       expect(asRecord(restored?.time)?.archived ?? undefined).toBeUndefined();
+      if (native) {
+        await transport.request('PATCH', `/session/${id}`, { time: { archived: 456 } });
+        await transport.request('PATCH', `/session/${id}`, { time: { archived: null } });
+        const reread = asRecord(await transport.request('GET', `/api/session/${id}`));
+        expect(asRecord(reread?.data)?.id).toBe(id);
+        expect(asRecord(asRecord(reread?.data)?.time)?.archived ?? undefined).toBeUndefined();
+      }
       await writeFile(
         join(root, 'archive-parity.json'),
         JSON.stringify({ native, archived, canonical, restored }, null, 2)
       );
     } finally {
-      await transport.request('DELETE', `/session/${id}`);
+      try {
+        await transport.request('DELETE', `/session/${id}`);
+      } finally {
+        if (activeId) await transport.request('DELETE', `/session/${activeId}`);
+      }
     }
   }, 30000);
 

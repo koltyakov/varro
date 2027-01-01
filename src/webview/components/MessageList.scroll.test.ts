@@ -1572,6 +1572,60 @@ describe('MessageList auto-scroll', () => {
     expect(list.scrollTop).toBe(954);
   });
 
+  it.each([
+    { sibling: false, deferred: false },
+    { sibling: true, deferred: false },
+    { sibling: false, deferred: true },
+    { sibling: true, deferred: true },
+  ])(
+    'only advances an active glide at commit for a second visible preview, sibling=$sibling deferred=$deferred',
+    async ({ sibling, deferred: delayed }) => {
+      const frames = installQueuedAnimationFrameMocks();
+      onTestFinished(() => frames.restore());
+      let height = 1200;
+      mockTrackRects(() => height);
+      const messages = promptAndResponse('Prompt', 'Response');
+      openBusySession(messages);
+      const list = mountList();
+      defineLayoutMetrics(list, { clientHeight: 400 }, { scrollHeight: () => height });
+      for (let frame = 0; frame < 6; frame++) {
+        await Promise.resolve();
+        flushFrame(frames);
+      }
+      const messageId = messages.at(-1)!.info.id;
+      const row = list.querySelector<HTMLElement>(`[data-msg-id="${messageId}"]`)!;
+      const mount = (growth = 140) => {
+        const preview = document.createElement('div');
+        preview.className = 'file-change-inline-diffs';
+        row.append(preview);
+        height += growth;
+        notifyInlineDiffMount(preview, messageId);
+        return preview;
+      };
+      const first = mount();
+      await Promise.resolve();
+      const start = performance.now();
+      for (let frame = 1; frame <= 30; frame++) frames.flush(start + frame * 16);
+      expect(height - 400 - list.scrollTop).toBeGreaterThan(2);
+      expect(height - 400 - list.scrollTop).toBeLessThan(20);
+      const finish = delayed ? trackInlineDiffLoad('session-1', messageId) : undefined;
+      if (delayed) {
+        // The summary gets a spring tick of its own before the diff body arrives.
+        height += 45;
+        frames.flush(start + 31 * 16);
+      }
+      const top = list.scrollTop;
+      // Replacing the only preview must not turn ordinary growth into a burst.
+      if (!sibling) first.remove();
+      mount(delayed ? 95 : 140);
+      finish?.();
+      await Promise.resolve();
+      expect(list.scrollTop).toBe(top + (sibling ? 1 : 0));
+      for (let frame = delayed ? 32 : 31; frame <= 90; frame++) frames.flush(start + frame * 16);
+      expect(list.scrollTop).toBe(height - 400);
+    }
+  );
+
   it('pins each sibling preview before the next frame even when a settle frame is pending', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     onTestFinished(() => animationFrames.restore());

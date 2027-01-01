@@ -23,6 +23,10 @@ type ComposerClipboardEvent = ClipboardEvent & {
 };
 
 const CARET_SPACER = '\u200B';
+// U+200B allows a line break. After an inline session title that would move punctuation
+// to the next line, so this spacer joins the title to the text that follows.
+const JOINING_CARET_SPACER = '\u2060';
+const CARET_SPACERS = /[\u200B\u2060]/g;
 const COMMAND_HIGHLIGHT = 'composer-slash-command';
 
 export type RichComposerChip = {
@@ -323,7 +327,11 @@ export function RichComposerArea(props: {
           if (chip.problemDetails) tooltipTargets.push({ element, text: chip.problemDetails });
           if (chip.annotation) annotationTargets.push({ element, annotation: chip.annotation });
           if (chip.type !== 'external-link') {
-            frag.appendChild(document.createTextNode(CARET_SPACER));
+            frag.appendChild(
+              document.createTextNode(
+                chip.type === 'mention-session' ? JOINING_CARET_SPACER : CARET_SPACER
+              )
+            );
           }
         } else {
           appendTextWithLineBreaks(
@@ -602,6 +610,42 @@ export function RichComposerArea(props: {
     return true;
   }
 
+  function moveWordRight(event: KeyboardEvent): boolean {
+    if (
+      event.key !== 'ArrowRight' ||
+      event.altKey !== isMacOS ||
+      event.ctrlKey === isMacOS ||
+      event.metaKey ||
+      event.isComposing ||
+      !props.chips.some((chip) => chip.type === 'mention-session') ||
+      !getSelectionRange()
+    ) {
+      return false;
+    }
+
+    const selection = window.getSelection();
+    if (!selection?.modify || !selection.focusNode || !editorEl) return false;
+    const startNode = selection.focusNode;
+    const moved = document.createRange();
+    moved.setStart(startNode, selection.focusOffset);
+    event.preventDefault();
+    selection.modify(event.shiftKey ? 'extend' : 'move', 'right', 'word');
+    if (!selection.focusNode || !editorEl.contains(selection.focusNode)) return true;
+    moved.setEnd(selection.focusNode, selection.focusOffset);
+
+    for (const reference of editorEl.querySelectorAll('.composer-session-reference')) {
+      // Chromium does not see a word end before the joining spacer and would skip the next word.
+      const spacer = reference.nextSibling;
+      if (!(spacer instanceof Text) || spacer === startNode || !isCaretSpacer(spacer.data[0]))
+        continue;
+      if (moved.comparePoint(spacer, 0) !== 0 || moved.comparePoint(spacer, 1) !== 0) continue;
+      if (event.shiftKey) selection.extend(spacer, 1);
+      else selection.collapse(spacer, 1);
+      break;
+    }
+    return true;
+  }
+
   function moveAcrossAtomicReference(event: KeyboardEvent): boolean {
     if (
       (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||
@@ -636,7 +680,7 @@ export function RichComposerArea(props: {
           if (
             event.key === 'ArrowRight' &&
             target?.node.nodeType === Node.TEXT_NODE &&
-            target.node.textContent === CARET_SPACER &&
+            isCaretSpacer(target.node.textContent) &&
             target.node.parentNode
           ) {
             const range = document.createRange();
@@ -1425,7 +1469,13 @@ export function RichComposerArea(props: {
           const { keyCode }: { keyCode: number } = e;
           if (e.isComposing || keyCode === 229 || e.key === 'Dead') return;
           if (composing) finishComposition();
-          if (moveToDraftBoundary(e) || moveToLineStart(e) || moveAcrossAtomicReference(e)) return;
+          if (
+            moveToDraftBoundary(e) ||
+            moveToLineStart(e) ||
+            moveWordRight(e) ||
+            moveAcrossAtomicReference(e)
+          )
+            return;
           const removedTrailingLineBreak =
             e.key === 'Backspace' &&
             !e.altKey &&
@@ -1597,12 +1647,20 @@ function appendTextWithLineBreaks(parent: Node, text: string, addTrailingPlaceho
   }
 }
 
+function isCaretSpacer(text: string | null | undefined): boolean {
+  return text === CARET_SPACER || text === JOINING_CARET_SPACER;
+}
+
+function stripCaretSpacers(text: string): string {
+  return text.replace(CARET_SPACERS, '');
+}
+
 export function extractText(el: HTMLElement): string {
   const topLevelNodes = Array.from(el.childNodes);
   let result = '';
   for (const [index, node] of topLevelNodes.entries()) {
     if (node.nodeType === Node.TEXT_NODE) {
-      result += (node.textContent || '').split(CARET_SPACER).join('');
+      result += stripCaretSpacers(node.textContent || '');
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       // SAFETY: The surrounding shape or discriminator check establishes the HTMLElement contract used below.
       const element = node as HTMLElement;
@@ -1695,7 +1753,7 @@ export function findNodeAtOffset(
           const nextSibling = root.childNodes[idx + 1];
           if (
             nextSibling?.nodeType === Node.TEXT_NODE &&
-            (nextSibling.textContent || '').startsWith(CARET_SPACER)
+            isCaretSpacer(nextSibling.textContent?.[0])
           ) {
             return { node: nextSibling, offset: Math.min(1, nextSibling.textContent?.length || 0) };
           }
@@ -1714,17 +1772,17 @@ export function findNodeAtOffset(
 }
 
 function getTextNodeLogicalLength(text: string): number {
-  return text.split(CARET_SPACER).join('').length;
+  return stripCaretSpacers(text).length;
 }
 
 function getTextNodeDomOffset(text: string, logicalOffset: number): number {
   if (logicalOffset <= 0) {
-    return text.startsWith(CARET_SPACER) ? 1 : 0;
+    return isCaretSpacer(text[0]) ? 1 : 0;
   }
 
   let visibleCount = 0;
   for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === CARET_SPACER) continue;
+    if (isCaretSpacer(text[index])) continue;
     visibleCount += 1;
     if (visibleCount === logicalOffset) return index + 1;
   }
@@ -1738,7 +1796,7 @@ function isEditorEmpty(el: HTMLElement): boolean {
 
 function getNodeTextLength(node: Node): number {
   if (node.nodeType === Node.TEXT_NODE) {
-    return (node.textContent || '').split(CARET_SPACER).join('').length;
+    return getTextNodeLogicalLength(node.textContent || '');
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return 0;
   // SAFETY: The surrounding shape or discriminator check establishes the HTMLElement contract used below.

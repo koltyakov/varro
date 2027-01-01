@@ -62,6 +62,23 @@ export function getSubagentSessionIds(messages: readonly { info: Message }[]): R
   return result;
 }
 
+/** Whether this row starts a turn, rather than continuing one that an earlier prompt owns. */
+export function ownsStickyPreview(
+  { info, parts }: MessageEntry,
+  subagentSessionIds: ReadonlySet<string>,
+  steeringMessageIds: ReadonlySet<string>
+): boolean {
+  return (
+    isDeliveredLocalPrompt(info) &&
+    !steeringMessageIds.has(info.id) &&
+    !isSessionResumeMessage(parts) &&
+    !isPlanImplementationMessage(info, parts) &&
+    getFollowupActionTitle(info, parts) === null &&
+    !subagentSessionIds.has(info.sessionID) &&
+    getUserMessagePreviewText(parts) !== EMPTY_USER_MESSAGE_PREVIEW
+  );
+}
+
 export function getStickyUserMessagePreview(
   messages: MessageEntry[],
   firstVisibleMessageIndex: number | null,
@@ -71,17 +88,7 @@ export function getStickyUserMessagePreview(
   if (firstVisibleMessageIndex === null || firstVisibleMessageIndex < 0) return null;
   const firstVisibleEntry = messages[firstVisibleMessageIndex];
   if (!firstVisibleEntry) return null;
-  if (
-    isDeliveredLocalPrompt(firstVisibleEntry.info) &&
-    !steeringMessageIds.has(firstVisibleEntry.info.id) &&
-    !isSessionResumeMessage(firstVisibleEntry.parts) &&
-    !isPlanImplementationMessage(firstVisibleEntry.info, firstVisibleEntry.parts) &&
-    getFollowupActionTitle(firstVisibleEntry.info, firstVisibleEntry.parts) === null &&
-    !subagentSessionIds.has(firstVisibleEntry.info.sessionID) &&
-    getUserMessagePreviewText(firstVisibleEntry.parts) !== EMPTY_USER_MESSAGE_PREVIEW
-  ) {
-    return null;
-  }
+  if (ownsStickyPreview(firstVisibleEntry, subagentSessionIds, steeringMessageIds)) return null;
   const parentUserMessageId =
     firstVisibleEntry.info.role === 'assistant' ? firstVisibleEntry.info.parentID : undefined;
   let fallback: StickyUserMessagePreview | null = null;

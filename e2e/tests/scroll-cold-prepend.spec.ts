@@ -62,6 +62,8 @@ async function openColdHistory(page: Page, messagePageSize = 60, listHeight?: nu
     await expect.poll(() => list.evaluate((element) => element.clientHeight)).toBe(listHeight);
     await waitForAnimationFrames(page, 8);
   }
+  // The virtual track can reach bottom while hydration still hides the native thumb.
+  await expect(list).toBeVisible();
   await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
   const thumb = await list.evaluate((element) => {
     const rect = element.getBoundingClientRect();

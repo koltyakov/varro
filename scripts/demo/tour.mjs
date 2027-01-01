@@ -609,6 +609,28 @@ export async function playTour({
   await page.keyboard.type('You can queue messages. ');
   await pasteImage();
   await mention(' ', '&Brow', 'Browser quickstart notes', 'mention-session');
+  // Accepting a mention adds a space. Remove it so the punctuation follows the title.
+  await composer().press('Backspace');
   await mention('; reference context easily ', '@comp', 'compose.yaml', 'mention-file');
-  await still('chat', { locator: view.locator('body'), height: edition.window.height + 340 });
+  const thumbnails = view.locator('.user-message-image-tile .chat-image-img');
+  await still('chat', {
+    locator: view.locator('body'),
+    height: edition.window.height + 340,
+    prepare: async () => {
+      await expect(thumbnails).toHaveCount(2);
+      await expect
+        .poll(() =>
+          thumbnails.evaluateAll((images) =>
+            images.every(
+              (image) =>
+                // Deferred thumbnails show an SVG placeholder first.
+                !image.src.startsWith('data:image/svg+xml') &&
+                image.complete &&
+                image.naturalWidth > 0
+            )
+          )
+        )
+        .toBe(true);
+    },
+  });
 }

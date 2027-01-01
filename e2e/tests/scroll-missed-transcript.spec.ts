@@ -85,7 +85,7 @@ for (const connection of ['kept', 'restored'] as const) {
           await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(100);
           await waitForAnimationFrames(page, 20);
         }
-        const frames = await page.evaluate(
+        const { frames, partialWrites: incompleteReplyTargets } = await page.evaluate(
           async ({ sessionID, messageID, partID, reconnects, finishes, text }) => {
             const { harness, setHidden, hold } = window.missedTranscript;
             const samples: Frame[] = [];
@@ -154,10 +154,25 @@ for (const connection of ['kept', 'restored'] as const) {
               harness.replayServerEvent({ type: 'server.connected', properties: {} });
               await wait(400);
             }
+            // Frame sampling can miss two writes in a single frame. The follower must
+            // never target the new ending while the mounted first part is still stale.
+            const partialWrites: number[] = [];
+            const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop')!;
+            Object.defineProperty(list, 'scrollTop', {
+              configurable: true,
+              get: () => scrollTop.get!.call(list),
+              set: (top: number) => {
+                scrollTop.set!.call(list, top);
+                const body = list.querySelector(`[data-msg-id="${messageID}"]`)?.textContent;
+                if (body?.includes('Starting...') && body.includes('The missed ending.'))
+                  partialWrites.push(top);
+              },
+            });
             reply.deliver();
             await wait(1_500);
+            Reflect.deleteProperty(list, 'scrollTop');
             sampling = false;
-            return samples;
+            return { frames: samples, partialWrites };
           },
           {
             sessionID: SESSION,
@@ -190,6 +205,7 @@ for (const connection of ['kept', 'restored'] as const) {
           (frame) => Math.abs(frame.top - start) > 1 && Math.abs(frame.top - last.top) > 1
         );
         expect(between.length, evidence).toBe(0);
+        expect(incompleteReplyTargets, evidence).toEqual([]);
       });
     }
   }

@@ -3107,9 +3107,7 @@ describe('state helpers', () => {
     const stateModule = await loadState();
 
     expect(stateModule.composerFocusKey()).toBe(0);
-    expect(stateModule.openAttentionSessionsKey()).toBe(0);
-    flushSolid();
-    expect(stateModule.openCompletedSessionsKey()).toBe(0);
+    expect(stateModule.pendingSessionFilter()).toBeNull();
     flushSolid();
     expect(stateModule.messageListScrollRequestKey()).toBe(0);
     expect(stateModule.showThinking()).toBe(true);
@@ -3118,6 +3116,8 @@ describe('state helpers', () => {
 
     stateModule.requestComposerFocus();
     stateModule.requestOpenAttentionSessions();
+    flushSolid();
+    expect(stateModule.pendingSessionFilter()).toBe('attention');
     stateModule.requestOpenCompletedSessions();
     stateModule.requestMessageListScrollToBottom('message-new-turn');
     stateModule.toggleThinking();
@@ -3126,9 +3126,7 @@ describe('state helpers', () => {
     flushSolid();
 
     expect(stateModule.composerFocusKey()).toBe(1);
-    expect(stateModule.openAttentionSessionsKey()).toBe(1);
-    flushSolid();
-    expect(stateModule.openCompletedSessionsKey()).toBe(1);
+    expect(stateModule.pendingSessionFilter()).toBe('completed');
     flushSolid();
     expect(stateModule.messageListScrollRequestKey()).toBe(1);
     expect(stateModule.messageListScrollTargetMessageId()).toBe('message-new-turn');

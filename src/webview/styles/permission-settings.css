@@ -412,7 +412,7 @@
 .permission-name-scrollbar-thumb {
   width: 100%;
   border-radius: 999px;
-  background: var(--color-vscode-chat-scrollbar-thumb-desktop);
+  background: var(--color-vscode-chat-scrollbar-thumb);
 }
 
 .permission-name-details {

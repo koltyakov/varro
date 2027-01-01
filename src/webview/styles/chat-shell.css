@@ -234,7 +234,6 @@ html[data-composer-max-width='wide'] {
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
   padding: 0 0 8px 0;
-  --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb-desktop);
 }
 
 /* Keep the native gutter and drag target fixed as the pointer approaches. */
@@ -334,10 +333,6 @@ html[data-composer-max-width='wide'] {
 }
 
 @media (min-width: 960px) {
-  :root {
-    --color-vscode-chat-scrollbar-thumb: var(--color-vscode-chat-scrollbar-thumb-desktop);
-  }
-
   .chat-main-column-shell {
     width: 100%;
     max-width: none;

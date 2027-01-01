@@ -3,7 +3,7 @@
 const SETTLE_MS = 700;
 
 /**
- * @param {{frames: Array<{t: number, st: number, g: number, none?: boolean}>,
+ * @param {{frames: Array<{t: number, st: number, g: number, none?: boolean, finalUpdateRendered?: boolean}>,
  *   events: Array<{t: number, k: string, et?: string}>, dropped?: number}} probe
  */
 export function scoreBurstFollow({ frames, events, dropped = 0 }) {
@@ -40,7 +40,9 @@ export function scoreBurstFollow({ frames, events, dropped = 0 }) {
       if (frame.g > 64 && frame.st <= previous.st) stalls.push(frame.t);
       if (frame.st < previous.st - 1) reversals.push(frame.t);
     }
-    if (frame.t > last && frame.g <= 1) arrival = frame;
+    // Delivery can precede the final preview by several paints. Keep the
+    // deadline at delivery, but don't mistake the old bottom for arrival.
+    if (frame.t > last && frame.finalUpdateRendered !== false && frame.g <= 1) arrival = frame;
   }
   const settleAfterLastUpdateMs = arrival ? Math.round((arrival.t - last) * 10) / 10 : null;
   const incomplete =

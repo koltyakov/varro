@@ -670,8 +670,9 @@ test(
     // Replace the function rather than proxying it: execFile's non-configurable
     // promisify implementation otherwise keeps invoking the original command.
     childProcess.execFile = (_command, _args, options, callback) => {
-      // The Windows process inventory has a longer deadline.
-      assert.equal(options.timeout, process.platform === 'win32' ? 15_000 : 5_000);
+      // Both PowerShell and macOS ps can take longer under load.
+      const slowInventory = process.platform === 'win32' || process.platform === 'darwin';
+      assert.equal(options.timeout, slowInventory ? 15_000 : 5_000);
       return setTimeout(() => callback(new Error('cleanup deadline expired')), 20);
     };
     syncBuiltinESMExports();

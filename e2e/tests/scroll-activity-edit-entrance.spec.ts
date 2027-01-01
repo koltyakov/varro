@@ -77,9 +77,14 @@ for (const handoff of ['collapsed-tray', 'retained-tray', 'retained-tray-early-e
       },
       initialMessages: messages,
     });
+    const retainTray = handoff !== 'collapsed-tray';
+    if (retainTray) await page.clock.install();
     await page.goto('/e2e/harness/index.html?scenario=session-playback');
     const markerId = `tray-edit-context-${CONTEXT_MESSAGES - 1}`;
     await expect(page.locator(`[data-msg-id="${markerId}"]`)).toBeVisible();
+    // The preview deadline starts when reasoning becomes visible. Slow frame delivery during
+    // setup can exhaust it before the edit arrives. Use real frames for the edit entrance below.
+    if (retainTray) await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500));
 
     const messageID = 'tray-edit-step';
     const reasoning = (text: string, ended: boolean): Part => ({
@@ -126,6 +131,7 @@ for (const handoff of ['collapsed-tray', 'retained-tray', 'retained-tray-early-e
       },
       { type: 'message.part.updated', properties: { part: reasoning(text, false) } },
     ]);
+    if (retainTray) await page.clock.runFor(300);
     await expect(page.locator('.assistant-active-activity-tray')).toBeVisible();
     // Stream the reasoning as the provider does, then end it.
     for (let step = 0; step < 6; step++) {
@@ -133,13 +139,15 @@ for (const handoff of ['collapsed-tray', 'retained-tray', 'retained-tray-early-e
       await replay([
         { type: 'message.part.updated', properties: { part: reasoning(text, false) } },
       ]);
-      await waitForAnimationFrames(page, 3);
+      if (retainTray) await page.clock.runFor(48);
+      else await waitForAnimationFrames(page, 3);
     }
     await replay([{ type: 'message.part.updated', properties: { part: reasoning(text, true) } }]);
-    if (handoff !== 'collapsed-tray') {
+    if (retainTray) {
       // The edit arrives inside the completed reasoning's preview window.
-      await waitForAnimationFrames(page, 4);
+      await page.clock.runFor(64);
       await expect(page.locator('.assistant-active-activity-tray')).toBeVisible();
+      await page.clock.resume();
     } else {
       // The preview window ends first, so Thinking owns the slot when the edit arrives.
       await expect(page.locator('.assistant-active-activity-tray')).toHaveCount(0);

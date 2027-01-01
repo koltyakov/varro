@@ -3629,7 +3629,6 @@ test.describe('auto-scroll', () => {
     }) => {
       await page.setViewportSize({ width: 486, height: 800 });
       type WheelProbe = Window & {
-        __varroE2E?: { pendingHistoryRequestCount(): number };
         coldWheel?: Promise<{ hidden: boolean; drift: number[]; heightLost: number }>;
       };
       // Start in the page: a round trip to Playwright can miss the entire hidden phase.
@@ -3648,8 +3647,7 @@ test.describe('auto-scroll', () => {
               const list = document.querySelector<HTMLElement>('.interactive-list');
               if (
                 !list?.querySelector('.interactive-list-track.virtualized') ||
-                list.scrollHeight - list.clientHeight - list.scrollTop > 1 ||
-                probe.__varroE2E?.pendingHistoryRequestCount() !== 1
+                list.scrollHeight - list.clientHeight - list.scrollTop > 1
               )
                 continue;
               const visible = () => list.checkVisibility({ visibilityProperty: true });
@@ -3692,7 +3690,7 @@ test.describe('auto-scroll', () => {
               if (!visible()) throw new Error('Cold transcript was never revealed');
               return { hidden, drift, heightLost: oldHeight - list.scrollHeight };
             }
-            throw new Error('Missing cold transcript at bottom with deferred history');
+            throw new Error('Missing cold transcript at bottom');
           })();
         },
         { phase: timing, height: rowHeight }
@@ -3717,7 +3715,7 @@ test.describe('auto-scroll', () => {
     ['jumps near the start', 'assistant-heavy-history', 300, false],
     ['jumps near the start between prompts', 'cold-large-history', 300, false],
     ['overshoots the start of a short page', 'assistant-heavy-history', -900, true],
-    ['takes one step', 'cold-large-history', -96, false],
+    ['takes one step', 'assistant-heavy-history', -96, false],
   ] as const) {
     test(`keeps the reading position when an older page arrives after the first wheel ${gesture}`, async ({
       page,
@@ -3729,7 +3727,7 @@ test.describe('auto-scroll', () => {
       };
       // Start in the page: the opening is over before a round trip to Playwright.
       await page.addInitScript(
-        ({ target, clipRows }) => {
+        ({ target, clipRows, pendingPages }) => {
           const probe = window as OpeningProbe;
           probe.openingWheel = (async () => {
             await new Promise((resolve) => addEventListener('DOMContentLoaded', resolve));
@@ -3749,7 +3747,7 @@ test.describe('auto-scroll', () => {
               if (
                 !list?.querySelector('.interactive-list-track.virtualized [data-msg-id]') ||
                 list.scrollHeight - list.clientHeight - list.scrollTop > 1 ||
-                probe.__varroE2E?.pendingHistoryRequestCount() !== 1
+                probe.__varroE2E?.pendingHistoryRequestCount() !== pendingPages
               )
                 continue;
               const scrollTop = target < 0 ? list.scrollTop + target : target;
@@ -3782,7 +3780,12 @@ test.describe('auto-scroll', () => {
             throw new Error('Missing cold transcript at bottom with deferred history');
           })();
         },
-        { target: destination, clipRows: shortPage }
+        {
+          target: destination,
+          clipRows: shortPage,
+          // A page with its own prompt leaves older history alone until the wheel needs it.
+          pendingPages: scenario === 'cold-large-history' ? 0 : 1,
+        }
       );
       await page.goto(
         `/e2e/harness/index.html?scenario=${scenario}&windowed=1&deferHistory=1&omitReopenedLatestCursor=1${shortPage ? '&messagePageSize=55' : ''}`
@@ -3838,7 +3841,7 @@ test.describe('auto-scroll', () => {
           return harness.__varroE2E?.pendingHistoryRequestCount?.() ?? 0;
         })
       )
-      .toBe(1);
+      .toBe(0);
 
     const result = await list.evaluate(async (element) => {
       const harness = window as typeof window & {
@@ -4145,7 +4148,8 @@ test.describe('auto-scroll', () => {
   }) => {
     // Multiple large page reconciliations plus painted-frame checks can exceed
     // the default 30s budget on Windows, especially with retained failure traces.
-    test.setTimeout(60_000);
+    // After both prepends, traverse the entire transcript in 32 px steps, one per frame.
+    test.setTimeout(240_000);
     await page.setViewportSize({ width: 486, height: 800 });
     await page.goto(
       '/e2e/harness/index.html?scenario=assistant-heavy-history&windowed=1&deferHistory=1'
@@ -4403,7 +4407,8 @@ test.describe('auto-scroll', () => {
         .locator('.chat-image-img')
         .evaluate((image: HTMLImageElement) => image.naturalWidth)
     ).toBe(0);
-    await expect.poll(pendingHistoryRequestCount).toBe(1);
+    // Nothing older loads until the reader scrolls toward it.
+    expect(await pendingHistoryRequestCount()).toBe(0);
 
     const loadDeferredHistoryPage = async () => {
       await list.evaluate((element) => {
@@ -4412,6 +4417,7 @@ test.describe('auto-scroll', () => {
         element.dispatchEvent(new Event('scroll'));
       });
       await expect(historyBanner).toHaveClass(/is-loading/);
+      await expect.poll(pendingHistoryRequestCount).toBe(1);
       const anchor = await list.evaluate((element) => {
         const containerRect = element.getBoundingClientRect();
         const row = [...element.querySelectorAll<HTMLElement>('[data-msg-id]')].find(

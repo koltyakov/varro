@@ -157,7 +157,6 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb);
 }
 
 .models-body-inner {
@@ -446,7 +445,7 @@
 
 .provider-connect-scrollbar-thumb {
   width: 100%;
-  background: var(--color-vscode-chat-scrollbar-thumb-desktop);
+  background: var(--color-vscode-chat-scrollbar-thumb);
   border-radius: 999px;
 }
 
@@ -1352,6 +1351,7 @@
   border-radius: var(--radius-card);
   border: 1px solid var(--service-line);
   scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb-color) transparent;
   overscroll-behavior: contain;
 }
 

@@ -361,10 +361,8 @@ export interface AppStateInstance {
   setShowMcpSettings: Setter<boolean>;
   composerFocusKey: Accessor<number>;
   setComposerFocusKey: Setter<number>;
-  openAttentionSessionsKey: Accessor<number>;
-  setOpenAttentionSessionsKey: Setter<number>;
-  openCompletedSessionsKey: Accessor<number>;
-  setOpenCompletedSessionsKey: Setter<number>;
+  pendingSessionFilter: Accessor<'attention' | 'completed' | null>;
+  setPendingSessionFilter: Setter<'attention' | 'completed' | null>;
   sessionSearchFocusKey: Accessor<number>;
   setSessionSearchFocusKey: Setter<number>;
   messageListScrollRequestKey: Accessor<number>;
@@ -1049,8 +1047,9 @@ export function createAppState(): AppStateInstance {
   const [showSkillSettings, setShowSkillSettings] = createSignal(false);
   const [showMcpSettings, setShowMcpSettings] = createSignal(false);
   const [composerFocusKey, setComposerFocusKey] = createSignal(0);
-  const [openAttentionSessionsKey, setOpenAttentionSessionsKey] = createSignal(0);
-  const [openCompletedSessionsKey, setOpenCompletedSessionsKey] = createSignal(0);
+  const [pendingSessionFilter, setPendingSessionFilter] = createSignal<
+    'attention' | 'completed' | null
+  >(null);
   const [sessionSearchFocusKey, setSessionSearchFocusKey] = createSignal(0);
   const [messageListScrollRequestKey, setMessageListScrollRequestKey] = createSignal(0);
   const [messageListScrollTargetMessageId, setMessageListScrollTargetMessageId] = createSignal<
@@ -1174,10 +1173,8 @@ export function createAppState(): AppStateInstance {
     setShowMcpSettings,
     composerFocusKey,
     setComposerFocusKey,
-    openAttentionSessionsKey,
-    setOpenAttentionSessionsKey,
-    openCompletedSessionsKey,
-    setOpenCompletedSessionsKey,
+    pendingSessionFilter,
+    setPendingSessionFilter,
     sessionSearchFocusKey,
     setSessionSearchFocusKey,
     messageListScrollRequestKey,
@@ -1312,10 +1309,8 @@ export const showMcpSettings = defaultAppState.showMcpSettings;
 export const setShowMcpSettings = defaultAppState.setShowMcpSettings;
 export const composerFocusKey = defaultAppState.composerFocusKey;
 export const setComposerFocusKey = defaultAppState.setComposerFocusKey;
-export const openAttentionSessionsKey = defaultAppState.openAttentionSessionsKey;
-export const setOpenAttentionSessionsKey = defaultAppState.setOpenAttentionSessionsKey;
-export const openCompletedSessionsKey = defaultAppState.openCompletedSessionsKey;
-export const setOpenCompletedSessionsKey = defaultAppState.setOpenCompletedSessionsKey;
+export const pendingSessionFilter = defaultAppState.pendingSessionFilter;
+export const setPendingSessionFilter = defaultAppState.setPendingSessionFilter;
 export const sessionSearchFocusKey = defaultAppState.sessionSearchFocusKey;
 export const setSessionSearchFocusKey = defaultAppState.setSessionSearchFocusKey;
 export const messageListScrollRequestKey = defaultAppState.messageListScrollRequestKey;
@@ -1370,8 +1365,7 @@ export function resetDefaultAppState() {
   setShowSkillSettings(next.showSkillSettings());
   setShowMcpSettings(next.showMcpSettings());
   setComposerFocusKey(next.composerFocusKey());
-  setOpenAttentionSessionsKey(next.openAttentionSessionsKey());
-  setOpenCompletedSessionsKey(next.openCompletedSessionsKey());
+  setPendingSessionFilter(next.pendingSessionFilter());
   setSessionSearchFocusKey(next.sessionSearchFocusKey());
   setMessageListScrollRequestKey(next.messageListScrollRequestKey());
   setMessageListScrollTargetMessageId(next.messageListScrollTargetMessageId());

@@ -51,7 +51,9 @@ export function createInputGeometry(host: InputGeometryOptions) {
       return false;
 
     // The same trackpad fling can put a different message under the pointer.
-    const now = performance.now();
+    // A jump can block event delivery longer than the idle window. Measure
+    // the gap between inputs, excluding the time spent laying out the jump.
+    const now = event.timeStamp;
     if (now - lastJumpWheelAt > ANSWER_WHEEL_IDLE_MS) {
       if (!(event.target instanceof Element) || nestedScrollerWillConsumeWheel(event)) return false;
       const answer = event.target.closest<HTMLElement>('.assistant-message-flow-item');

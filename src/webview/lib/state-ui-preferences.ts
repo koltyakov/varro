@@ -7,8 +7,7 @@ import {
   setLoadingStartedAt,
   setMessageListScrollRequestKey,
   setMessageListScrollTargetMessageId,
-  setOpenAttentionSessionsKey,
-  setOpenCompletedSessionsKey,
+  setPendingSessionFilter,
   setSessionSearchFocusKey,
   setShowThinking,
   showThinking,
@@ -92,14 +91,15 @@ export function requestComposerFocus() {
 }
 
 export function requestOpenAttentionSessions() {
-  setOpenAttentionSessionsKey((value) => value + 1);
+  setPendingSessionFilter('attention');
 }
 
 export function requestOpenCompletedSessions() {
-  setOpenCompletedSessionsKey((value) => value + 1);
+  setPendingSessionFilter('completed');
 }
 
 export function requestSessionSearchFocus() {
+  setPendingSessionFilter(null);
   setSessionSearchFocusKey((value) => value + 1);
 }
 

@@ -1583,7 +1583,13 @@ export function MessageList(
   }
   const inlineDiffHeightHolds = new Map<
     string,
-    { loads: Set<object>; height: number; followEpoch: number | null; generation: number }
+    {
+      loads: Set<object>;
+      height: number;
+      followEpoch: number | null;
+      generation: number;
+      preview?: HTMLElement;
+    }
   >();
   const pendingDiffReleases = new Set<string>();
   function releaseInlineDiffHeights() {
@@ -1603,18 +1609,19 @@ export function MessageList(
         if (inlineDiffHeightHolds.has(messageId)) continue;
         element.style.removeProperty('min-height');
       }
-      // A live edit can hydrate long after its summary settled, without a setting
-      // change owning the bottom. Only replace a settled view: a moving append or
-      // a reader who took over during the request keeps their own destination.
+      // A live edit can hydrate long after its summary settled. An active glide
+      // keeps its momentum when the diff replaces the shorter summary.
       if (
         hold.followEpoch === directScrollInputEpoch &&
         hold.generation === activeSessionGeneration &&
         !inlinePreviewOwnsBottom() &&
-        canPreserveFollowPrefix() &&
-        !bottomFollowMotion.active &&
-        distanceFromBottom() > untrack(appendBottomReserve) + 1
+        canPreserveFollowPrefix()
       ) {
-        startInlinePreviewBottomFollow('live-edit');
+        if (bottomFollowMotion.active) {
+          if (hold.preview) followRepeatedPreview(messageId, hold.preview);
+        } else if (distanceFromBottom() > untrack(appendBottomReserve) + 1) {
+          startInlinePreviewBottomFollow('live-edit');
+        }
       }
       rows.push({ element, messageId });
     }
@@ -1623,12 +1630,26 @@ export function MessageList(
     if (rows.length) measureMountedRows(rows);
     resumeChangedLayoutAnchor?.();
   }
+  function followRepeatedPreview(messageId: string, preview: HTMLElement) {
+    if (
+      appendScrollRafId ||
+      !bottomFollowMotion.canStartPreviewCatchUp(STREAMING_FOLLOW_MAX_LAG_PX)
+    )
+      return;
+    // A lone preview after prose stays on ordinary easing. Require an earlier
+    // preview in this same reply, including when a deferred load remounted it.
+    const row = mountedMessageRows.get(messageId);
+    if (!row?.contains(preview)) return;
+    const first = row.querySelector('.file-change-inline-diffs');
+    if (first && first !== preview) performScroll({ previewCommit: true });
+  }
   let pendingPreviewMount: { element: HTMLElement; messageId: string } | null = null;
   function onInlineDiffMount(element: HTMLElement, messageId: string) {
-    if (!inlineDiffHeightHolds.has(messageId)) {
+    const hold = inlineDiffHeightHolds.get(messageId);
+    if (!hold) {
       // An inline edit can commit before the first paced text tick. Use the idle
       // spring's first step in this layout, before an already queued frame reader.
-      if (followRequested && !bottomFollowMotion.active && !initialPositioningSessionId()) {
+      if (followRequested && !initialPositioningSessionId()) {
         const epoch = directScrollInputEpoch;
         const sessionId = state.activeSessionId;
         queueMicrotask(() => {
@@ -1643,11 +1664,17 @@ export function MessageList(
             inlinePreviewOwnsBottom() ||
             bottomFollowResumePending ||
             pendingNewTurnMessageId ||
-            bottomFollowMotion.active ||
+            (bottomFollowMotion.active &&
+              !bottomFollowMotion.canStartPreviewCatchUp(STREAMING_FOLLOW_MAX_LAG_PX)) ||
             reducedMotion() ||
+            !containerRef ||
             distanceFromBottom() <= STREAMING_FOLLOW_MAX_LAG_PX
           )
             return;
+          if (bottomFollowMotion.active) {
+            followRepeatedPreview(messageId, element);
+            return;
+          }
           // Charge at most one frame of idle time. The queued rAF continues
           // from this timeline tick, not from a second, overlapping interval.
           const frame = Number(document.timeline?.currentTime ?? performance.now());
@@ -1663,6 +1690,7 @@ export function MessageList(
       }
       return;
     }
+    hold.preview = element;
     inlinePreviewBottomFollow?.resume('mount');
     if (!resumeChangedLayoutAnchor) return;
     const queued = pendingPreviewMount !== null;
@@ -3185,7 +3213,18 @@ export function MessageList(
   ) {
     const targetTop =
       element.dataset.msgId === anchor.messageId ? (anchor.messageTop ?? anchor.top) : anchor.top;
-    return element.getBoundingClientRect().top - container.getBoundingClientRect().top - targetTop;
+    const bounds = element.getBoundingClientRect();
+    const delta = bounds.top - container.getBoundingClientRect().top - targetTop;
+    // If previews filled the viewport, the fallback offset can lie beyond the
+    // shortened row. Don't create a blank viewport to preserve a vanished block.
+    if (
+      anchor.diffHideDeficitEpoch === directScrollInputEpoch &&
+      !anchor.element &&
+      targetTop + bounds.height <= 0
+    ) {
+      return Math.min(delta, getDistanceFromBottom(container));
+    }
+    return delta;
   }
 
   function restoreVisibleScrollAnchor(
@@ -4786,6 +4825,7 @@ export function MessageList(
     visibilityRestore?: boolean;
     reconcileReserve?: boolean;
     duringAppend?: boolean;
+    previewCommit?: boolean;
   }) {
     const releasedOnReveal = releaseSuspendedBottomReserve() && options?.visibilityRestore;
     if (releasedOnReveal && trackRef) {
@@ -4859,7 +4899,7 @@ export function MessageList(
     // Reduced motion skips the easing, not the frame boundary. Scrolling here would measure a
     // reserve spacer that this update has not committed yet, then clamp back or overshoot.
     const smooth = followsGrowth && !reducedMotion();
-    if (followsGrowth && options?.elapsedMs === undefined) {
+    if (followsGrowth && options?.elapsedMs === undefined && !options?.previewCommit) {
       const sessionId = state.activeSessionId;
       if (sessionId) startFollowLoop(sessionId);
       return;
@@ -4882,6 +4922,22 @@ export function MessageList(
       }
       // The whole jump lands in this frame, so the spacer must match the reconciled reserve first.
       if (followsGrowth && !smooth) flush();
+    }
+    if (options?.previewCommit) {
+      // Share the normal ownership and reserve checks without charging a second
+      // animation tick between the spring's last step and paint.
+      if (smooth && containerRef && untrack(appendBottomReserve) <= 0) {
+        const top = containerRef.scrollTop;
+        if (
+          bottomFollowMotion.beginPreviewCatchUp(
+            top,
+            bottomScrollTop(),
+            STREAMING_FOLLOW_MAX_LAG_PX
+          )
+        )
+          setPreservedScrollTop(top + 1);
+      }
+      return;
     }
     // Reveal alone should not move painted text to close the follower's last pixel.
     if (
@@ -6763,7 +6819,11 @@ export function MessageList(
         rememberDetachedVisibleAnchor(captureDetachedVisibleScrollAnchor(top));
       }
       untrack(holdTouchReadingText);
-      scheduleDetachedVisibleAnchorRefresh();
+      // The final resize correction can emit a scroll event after the width pin is gone.
+      // Keep the reader's block even if rewrapping has exposed an earlier prompt.
+      if (actualScrollMovement || !lastDetachedVisibleAnchor?.element?.isConnected) {
+        scheduleDetachedVisibleAnchorRefresh();
+      }
       // One scroll event can cover far more than the wheel step that saved this row. Once the
       // row has left the mounted range, it no longer describes the reader's position.
       const savedDestination =
@@ -9877,7 +9937,12 @@ export function MessageList(
     }
     restoreHeldText();
   };
-  onCleanup(registerMissedTranscriptHandler(onMissedTranscript));
+  onCleanup(
+    registerMissedTranscriptHandler(
+      onMissedTranscript,
+      (sessionId) => transcriptMissed && state.activeSessionId === sessionId
+    )
+  );
   onCleanup(registerTranscriptSyncHandler(onTranscriptSync));
   const onMotionChange = () => setReducedMotion(motionQuery?.matches ?? false);
   document.addEventListener('visibilitychange', onVisibilityChange);
@@ -9984,6 +10049,8 @@ export function MessageList(
       }
     }
     return {
+      sessionId,
+      revertBoundary: stagedRevertBoundary(),
       scope: sessionId
         ? `${sessionId}\u0000${getSessionMessageWindowStateVersion(sessionId)}`
         : null,
@@ -10008,10 +10075,23 @@ export function MessageList(
         entries.some((entry) => entry.info.role === 'assistant' && !!entry.info.error),
     };
   });
-  createEffect(presentationSource, (input) => {
+  createEffect(presentationSource, (input, previous) => {
     if (!input || input.immediate) clearTraySpace();
-    if (input) presentation.update(input);
-    else presentation.reset();
+    if (!input) return presentation.reset();
+    // Restore reveals the old boundary. Committing a rewind removes it.
+    const restoring =
+      input.sessionId &&
+      input.sessionId === previous?.sessionId &&
+      !input.revertBoundary &&
+      previous.revertBoundary &&
+      untrack(messageIndexById).has(previous.revertBoundary);
+    presentation.update(restoring ? { ...input, historyItemCount: input.items.length } : input);
+    if (!restoring || !input.sessionId || !followRequested || !untrack(canResumeFollow)) return;
+    // Follow the restored snapshot through virtual row measurement without easing.
+    cancelAppendScrollTransition();
+    bottomFollowResumePending = true;
+    performScroll({ force: true, immediate: true });
+    startFollowLoop(input.sessionId);
   });
 
   const activityGroups = createActivityGroups({

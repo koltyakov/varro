@@ -22,6 +22,7 @@ import {
 import { DEFAULT_PROVIDER_LIMIT_POLL_INTERVAL_SECONDS } from '../../../shared/provider-limit-config';
 import { normalizeModelVariant } from '../../../shared/model-variant';
 import { getFollowupActionTitle } from '../../../shared/followups';
+import { isSessionResumeMessage } from '../../../shared/session-pauses';
 import { isEditorCandidate } from '../../../shared/editor-mcp';
 import { isSessionTitleFallbackCandidate } from '../../../shared/session-title';
 import { isSameWorkspacePath } from '../../../shared/workspace-path';
@@ -58,6 +59,7 @@ import {
 } from '../../lib/message-list-layout';
 import { collectSteeringMessages, isDeliveredLocalPrompt } from '../../lib/message-steering';
 import { isWorkspaceDirectoryText } from '../../lib/part-utils';
+import { isPlanImplementationMessage } from '../../lib/plan-implementation';
 import { parseSkillAttachment } from '../../lib/skill-reference';
 import { resolveTaskSessionId } from '../../lib/task-session';
 import { normalizePermissionEvent } from '../../lib/session-event-reducer';
@@ -944,12 +946,13 @@ async function fetchSessionMessages(
     setSessionHistoryCursor(sessionId, incoming.nextCursor);
     setSessionHistoryPrompts(sessionId, []);
     setSessionHistoryPromptCursor(sessionId, incoming.nextCursor);
-    if (incoming.nextCursor) {
+    if (incoming.nextCursor && !hasLoadedTurnStart(incoming)) {
       void loadSessionBoundaryPrompts(
         sessionId,
         incoming.nextCursor,
         options?.isCurrent,
-        new Set(incoming.map((entry) => entry.info.id))
+        new Set(incoming.map((entry) => entry.info.id)),
+        BOUNDARY_PROMPT_PREFETCH_ROWS
       );
     }
   }
@@ -962,12 +965,19 @@ async function fetchSessionMessages(
       (entry) =>
         !loadedMessageIds.has(entry.info.id) && hasPreviewablePromptContent(entry, steeringIds)
     );
-    if (promptCursor && !hasBoundaryPrompt) {
+    // Earlier syncs count toward the limit, or an active chat would creep through its history.
+    const rowsLeft =
+      BOUNDARY_PROMPT_PREFETCH_ROWS -
+      getSessionHistoryPromptEntries(sessionId).filter(
+        (entry) => !loadedMessageIds.has(entry.info.id)
+      ).length;
+    if (promptCursor && !hasBoundaryPrompt && rowsLeft > 0 && !hasLoadedTurnStart(messages)) {
       void loadSessionBoundaryPrompts(
         sessionId,
         promptCursor,
         options?.isCurrent,
-        loadedMessageIds
+        loadedMessageIds,
+        rowsLeft
       );
     }
   }
@@ -975,19 +985,57 @@ async function fetchSessionMessages(
   return messages;
 }
 
+/**
+ * Syncs look at most this far above the transcript for the prompt that owns it. Turns can span the
+ * whole history, so the reader has to scroll up or ask for older prompts to search further.
+ */
+const BOUNDARY_PROMPT_PREFETCH_ROWS = 2 * MESSAGE_HISTORY_WINDOW;
+
 const promptHistoryLoads = new Map<
   string,
   { revision: number; isCurrent: () => boolean; promise: Promise<boolean> }
 >();
-const promptHistoryPageLoads = new Map<
-  string,
-  { revision: number; cursor: string; promise: ReturnType<typeof client.session.messages> }
->();
+type HistoryPageRequest = {
+  revision: number;
+  /** The transcript consumes this page itself, so prompt discovery must not cache another copy. */
+  forTranscript: boolean;
+  promise: ReturnType<typeof client.session.messages>;
+};
+const historyPageRequests = new Map<string, HistoryPageRequest>();
+
+/** Scrolling and prompt discovery often need the same page. Whichever asks second joins the first. */
+function requestHistoryPage(
+  sessionId: string,
+  cursor: string,
+  forTranscript: boolean
+): HistoryPageRequest {
+  const key = `${sessionId}\u0000${cursor}`;
+  const revision = getSessionMessageWindowRevision(sessionId);
+  const existing = historyPageRequests.get(key);
+  if (existing?.revision === revision) return existing;
+  const request: HistoryPageRequest = {
+    revision,
+    forTranscript,
+    promise: client.session
+      .messages(sessionId, {
+        limit: MESSAGE_HISTORY_WINDOW,
+        before: cursor,
+        directory: getSessionDirectory(sessionId),
+      })
+      .finally(() => {
+        if (historyPageRequests.get(key) === request) historyPageRequests.delete(key);
+      }),
+  };
+  historyPageRequests.set(key, request);
+  return request;
+}
 
 function hasPreviewablePromptContent(entry: MessageEntry, steeringIds: ReadonlySet<string>) {
   if (
     !isDeliveredLocalPrompt(entry.info) ||
     steeringIds.has(entry.info.id) ||
+    isSessionResumeMessage(entry.parts) ||
+    isPlanImplementationMessage(entry.info, entry.parts) ||
     getFollowupActionTitle(entry.info, entry.parts) !== null
   ) {
     return false;
@@ -1007,6 +1055,18 @@ function hasPreviewablePromptContent(entry: MessageEntry, steeringIds: ReadonlyS
   );
 }
 
+/**
+ * A window that already holds its latest turn's prompt needs nothing older until the reader scrolls
+ * above it. Sticky selection then asks for the earlier prompt. Its first row is not enough, since
+ * that can be steering for a turn that starts on an older page.
+ */
+function hasLoadedTurnStart(messages: readonly MessageEntry[]) {
+  const steeringIds = collectSteeringMessages(messages).ids;
+  return messages.some(
+    (entry, index) => index > 0 && hasPreviewablePromptContent(entry, steeringIds)
+  );
+}
+
 function mergeSessionHistoryPromptPage(sessionId: string, page: MessageEntry[]) {
   const merged = mergeOlderHistory(
     getSessionHistoryPromptEntries(sessionId),
@@ -1021,7 +1081,8 @@ function loadOlderSessionPrompts(
   initialCursor?: string,
   isCurrent: () => boolean = () => true,
   knownLoadedMessageIds: ReadonlySet<string> = new Set(),
-  shareTraversal = true
+  shareTraversal = true,
+  maxRows = Number.POSITIVE_INFINITY
 ): Promise<boolean> {
   const revision = getSessionMessageWindowRevision(sessionId);
   const existing = promptHistoryLoads.get(sessionId);
@@ -1031,31 +1092,15 @@ function loadOlderSessionPrompts(
 
   const load = (async () => {
     let cursor = initialCursor ?? getSessionHistoryPromptCursor(sessionId);
-    while (cursor) {
-      const existingPageLoad = promptHistoryPageLoads.get(sessionId);
-      const pageLoad =
-        existingPageLoad?.revision === revision && existingPageLoad.cursor === cursor
-          ? existingPageLoad.promise
-          : client.session.messages(sessionId, {
-              limit: MESSAGE_HISTORY_WINDOW,
-              before: cursor,
-              directory: getSessionDirectory(sessionId),
-            });
-      if (pageLoad !== existingPageLoad?.promise) {
-        promptHistoryPageLoads.set(sessionId, { revision, cursor, promise: pageLoad });
-      }
-      let page: Awaited<typeof pageLoad>;
-      try {
-        page = await pageLoad;
-      } finally {
-        if (promptHistoryPageLoads.get(sessionId)?.promise === pageLoad) {
-          promptHistoryPageLoads.delete(sessionId);
-        }
-      }
+    let rows = 0;
+    while (cursor && rows < maxRows) {
+      const request = requestHistoryPage(sessionId, cursor, false);
+      const page = await request.promise;
       if (!isCurrent() || getSessionMessageWindowRevision(sessionId) !== revision) {
         return false;
       }
-      cacheSessionHistoryPage(sessionId, cursor, page);
+      rows += page.length;
+      if (!request.forTranscript) cacheSessionHistoryPage(sessionId, cursor, page);
       const prompts = page.filter((entry) => entry.info.role === 'user');
       const mergedPrompts = mergeSessionHistoryPromptPage(sessionId, page);
       const promptCursor = getSessionHistoryPromptCursor(sessionId);
@@ -1064,8 +1109,8 @@ function loadOlderSessionPrompts(
           ? advanceSessionHistoryPromptCursor(sessionId, cursor, page.nextCursor)
           : promptCursor;
       if (prompts.length > 0) {
-        // Steering, follow-up actions, and automatic notices cannot own the sticky header. Keep walking
-        // older pages until the original prompt is available, even for multi-page turns.
+        // Steering, plan and follow-up actions, resumes and automatic notices cannot own the sticky
+        // header. Keep walking older pages until the original prompt is available, even for multi-page turns.
         const steeringIds = collectSteeringMessages(mergedPrompts).ids;
         const loadedMessageIds = new Set([
           ...knownLoadedMessageIds,
@@ -1104,25 +1149,30 @@ function loadSessionBoundaryPrompts(
   sessionId: string,
   initialCursor: string,
   isCurrent: () => boolean = () => true,
-  knownLoadedMessageIds: ReadonlySet<string> = new Set()
+  knownLoadedMessageIds: ReadonlySet<string> = new Set(),
+  maxRows?: number
 ): Promise<void> {
   // Transcript pagination can trail prompt discovery by several pages.
   if (getSessionHistoryPromptCursor(sessionId) !== initialCursor) return Promise.resolve();
   const revision = getSessionMessageWindowRevision(sessionId);
   const existing = promptHistoryLoads.get(sessionId);
+  const load = () =>
+    loadOlderSessionPrompts(
+      sessionId,
+      initialCursor,
+      isCurrent,
+      knownLoadedMessageIds,
+      // A manual lookup must not join a search that stops early.
+      maxRows === undefined,
+      maxRows
+    ).then(() => {});
   // Reopening a session can reuse the page request, but not a traversal that will
   // stop when it sees the old selection. Initial fill may consume that page meanwhile.
-  if (!existing || existing.revision !== revision || !existing.isCurrent()) {
-    return loadOlderSessionPrompts(sessionId, initialCursor, isCurrent, knownLoadedMessageIds).then(
-      () => {}
-    );
-  }
+  if (!existing || existing.revision !== revision || !existing.isCurrent()) return load();
   return existing.promise.then(() => {
     if (!isCurrent()) return;
     if (getSessionHistoryPromptCursor(sessionId) !== initialCursor) return;
-    return loadOlderSessionPrompts(sessionId, initialCursor, isCurrent, knownLoadedMessageIds).then(
-      () => {}
-    );
+    return load();
   });
 }
 
@@ -2960,7 +3010,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     fullHistoryLoads.clear();
     historyPageLoads.clear();
     promptHistoryLoads.clear();
-    promptHistoryPageLoads.clear();
+    historyPageRequests.clear();
     permissionDecisionReferencesByTree.clear();
     permissionDecisionTurnsBySession.clear();
     for (const attempt of permissionJudgeAttempts.values()) {
@@ -4046,18 +4096,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
       if (!cursor || !isCurrent()) return false;
       try {
         let page = takeCachedSessionHistoryPage(sessionId, cursor);
-        const promptPageLoad = promptHistoryPageLoads.get(sessionId);
-        if (!page && promptPageLoad?.revision === revision && promptPageLoad.cursor === cursor) {
-          const prefetchedPage = await promptPageLoad.promise;
+        if (!page) {
+          const requested = await requestHistoryPage(sessionId, cursor, true).promise;
           if (!isCurrent()) return false;
-          page = takeCachedSessionHistoryPage(sessionId, cursor) ?? prefetchedPage;
+          page = takeCachedSessionHistoryPage(sessionId, cursor) ?? requested;
         }
-        page ??= await client.session.messages(sessionId, {
-          limit: MESSAGE_HISTORY_WINDOW,
-          before: cursor,
-          directory: getSessionDirectory(sessionId),
-        });
-        if (!isCurrent()) return false;
         const current = appStore.state.messages.filter(
           (entry) => entry.info.sessionID === sessionId
         );

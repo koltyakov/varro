@@ -2942,6 +2942,9 @@ kbd {
 .user-message-leading-content .message-file-attachments.message-attachments-leading {
   position: relative;
   inset: auto;
+  /* With the 8px gap this fills the 33px reserved above the card when expanding the prompt
+     removes the strip. Chip height varies with the platform's label line height. */
+  min-height: 25px;
   width: max-content;
   min-width: 100%;
   max-width: 100%;

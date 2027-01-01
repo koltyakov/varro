@@ -2,7 +2,8 @@ import { flush as flushSolid, createEffect, createRoot } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { describe, expect, it, vi } from 'vitest';
 import type { ServerEventPropertiesByName } from '../../shared/opencode-types';
-import type { MessageEntry, Part, Session } from '../types';
+import { SESSION_RESUME_PROMPT } from '../../shared/session-pauses';
+import type { MessageEntry, Part, Session, UserMessage } from '../types';
 import {
   assistantMessage,
   captureBridgeHandler,
@@ -16,7 +17,8 @@ import {
   userMessage,
   waitFor,
 } from './useOpenCode.test-support';
-import { deferred } from '../test-fixtures';
+import { deferred, fixture } from '../test-fixtures';
+import { PLAN_IMPLEMENTATION_PROMPT } from '../lib/plan-implementation';
 
 const clientMocks = getClientMocks();
 
@@ -2333,6 +2335,241 @@ describe('useOpenCode session state flows', () => {
       expect(clientMocks.sessionMessages).toHaveBeenCalledTimes(3);
     }
   );
+
+  /** 1,298 messages with four user rows. Only the newest and the oldest start a turn. */
+  function sparsePromptHistory() {
+    const text = (messageID: string, value: string) => ({
+      id: `${messageID}-text`,
+      sessionID: 'session-1',
+      messageID,
+      type: 'text' as const,
+      text: value,
+    });
+    const users = new Map<number, Partial<UserMessage>>([
+      [1295, {}],
+      [1222, { delivery: 'steer' }],
+      [773, { followupTitle: 'Run the tests' }],
+      [23, {}],
+    ]);
+    return Array.from({ length: 1298 }, (_, index): MessageEntry => {
+      const fromEnd = 1298 - index;
+      const id = `message-${fromEnd}`;
+      const user = users.get(fromEnd);
+      if (user) {
+        return {
+          info: fixture<UserMessage>({ ...userMessage(id), ...user, time: { created: index } }),
+          parts: [text(id, `Prompt ${fromEnd} from the end`)],
+        };
+      }
+      const info = assistantMessage(id, 'message-1295');
+      info.time = { created: index, completed: index };
+      // Both original prompts follow a finished reply. Otherwise they would count as steering.
+      const finished = fromEnd === 24 || fromEnd === 1296;
+      if (info.role === 'assistant') info.finish = finished ? 'stop' : 'tool-calls';
+      return { info, parts: [text(id, 'Output '.repeat(100))] };
+    });
+  }
+
+  function serveHistory(history: MessageEntry[], firstPageSize: number) {
+    const requests: Array<string | undefined> = [];
+    const traffic = { requests, bytes: 0 };
+    clientMocks.sessionGet.mockResolvedValue(session('session-1'));
+    clientMocks.sessionStatus.mockResolvedValue({});
+    clientMocks.questionList.mockResolvedValue([]);
+    clientMocks.sessionMessages.mockImplementation(async (_id, options) => {
+      const end = options?.before ? Number(options.before) : history.length;
+      const start = Math.max(0, end - (options?.before ? 200 : firstPageSize));
+      const page = history.slice(start, end);
+      traffic.requests.push(options?.before);
+      traffic.bytes += JSON.stringify(page).length;
+      return Object.assign(page, { nextCursor: start > 0 ? String(start) : undefined });
+    });
+    return traffic;
+  }
+
+  it.each([50, 100, 200])(
+    'opens a sparse-prompt chat with one page of %i when it holds the latest prompt',
+    async (firstPageSize) => {
+      const history = sparsePromptHistory();
+      const traffic = serveHistory(history, firstPageSize);
+      const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
+      await hookModule.selectSession('session-1');
+      flushSolid();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      flushSolid();
+
+      const opened = JSON.stringify(history.slice(-firstPageSize)).length;
+      expect(traffic).toEqual({ requests: [undefined], bytes: opened });
+      expect(stateModule.state.messages).toHaveLength(firstPageSize);
+
+      // An explicit request still walks to the original prompt without moving the transcript.
+      const boundary = String(history.length - firstPageSize);
+      await expect(hookModule.loadOlderSessionPrompts('session-1')).resolves.toBe(true);
+      flushSolid();
+      expect(traffic.requests).toHaveLength(firstPageSize === 50 ? 8 : 7);
+      expect(traffic.bytes).toBeGreaterThan(opened * 6);
+      expect(
+        messageWindow.getSessionHistoryPrompts('session-1').map((entry) => entry.info.id)
+      ).toEqual(['message-1295', 'message-1222', 'message-773']);
+      expect(messageWindow.getSessionHistoryCursor('session-1')).toBe(boundary);
+      expect(stateModule.state.messages).toHaveLength(firstPageSize);
+    }
+  );
+
+  it.each([
+    'steer',
+    'inferred-steer',
+    'notice',
+    'followup',
+    'incoming',
+    'resume',
+    'plan',
+    'none',
+  ] as const)(
+    'stops two pages above a sparse-prompt chat whose opening page only holds %s',
+    async (kind) => {
+      const handlers = captureServerEventHandlers();
+      mockRuntimeBootstrap();
+      const history = sparsePromptHistory();
+      const newest = history.at(-23)!;
+      if (newest.info.role !== 'user' || newest.parts[0]?.type !== 'text') {
+        throw new Error('Expected the newest prompt');
+      }
+      if (kind === 'steer') newest.info.delivery = 'steer';
+      if (kind === 'followup') newest.info.followupTitle = 'Review the change';
+      if (kind === 'incoming') newest.info.originSessionID = 'session-sender';
+      if (kind === 'notice') newest.parts[0].synthetic = true;
+      if (kind === 'resume') newest.parts[0].text = SESSION_RESUME_PROMPT;
+      if (kind === 'plan') {
+        newest.info.agent = 'build';
+        newest.parts[0].text = PLAN_IMPLEMENTATION_PROMPT;
+      }
+      if (kind === 'none') {
+        newest.info = assistantMessage('message-23', 'message-1295');
+      }
+      if (kind === 'inferred-steer') {
+        const previous = history.at(-24)!.info;
+        if (previous.role === 'assistant') previous.finish = 'tool-calls';
+      }
+      const traffic = serveHistory(history, 100);
+      const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
+      const dispose = mountUseOpenCode(hookModule);
+      flushSolid();
+      try {
+        await waitFor(() => expect(handlers.has('session.error')).toBe(true));
+        await hookModule.selectSession('session-1');
+        await waitFor(() => expect(traffic.requests).toEqual([undefined, '1198', '998']));
+        flushSolid();
+
+        // A later sync refreshes the newest page without searching any further.
+        handlers.get('session.error')?.({
+          properties: { sessionID: 'session-1', error: { name: 'UnexpectedFailure' } },
+        });
+        await waitFor(() => expect(traffic.requests.length).toBeGreaterThan(3));
+        await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        flushSolid();
+        expect(traffic.requests.filter((before) => before !== undefined)).toEqual(['1198', '998']);
+
+        // Scrolling reuses the prefetched page. An explicit lookup finds the original prompt.
+        await hookModule.loadOlderSessionHistoryPage('session-1', {
+          prefetchBoundaryPrompts: false,
+        });
+        expect(traffic.requests.filter((before) => before === '1198')).toHaveLength(1);
+        await expect(hookModule.loadOlderSessionPrompts('session-1')).resolves.toBe(true);
+        flushSolid();
+        expect(messageWindow.getSessionHistoryPrompts('session-1')[0]?.info.id).toBe(
+          'message-1295'
+        );
+        expect(traffic.requests.filter((before) => before !== undefined)).toHaveLength(6);
+      } finally {
+        dispose();
+        flushSolid();
+      }
+    }
+  );
+
+  it.each(['plan', 'resume'] as const)(
+    'searches past a %s action on an older page to the prompt that owns the turn',
+    async (kind) => {
+      const history = sparsePromptHistory();
+      // Prompts at 23 and 250 from the end are actions. The one at 450 starts the turn.
+      const setPrompt = (fromEnd: number, text: string) => {
+        const id = `message-${fromEnd}`;
+        const info = userMessage(id);
+        if (info.role === 'user') info.agent = 'build';
+        history[history.length - fromEnd] = {
+          info,
+          parts: [{ id: `${id}-text`, sessionID: 'session-1', messageID: id, type: 'text', text }],
+        };
+      };
+      const action = kind === 'plan' ? PLAN_IMPLEMENTATION_PROMPT : SESSION_RESUME_PROMPT;
+      for (const fromEnd of [23, 250, 450]) {
+        const previous = history.at(-fromEnd - 1)!.info;
+        if (previous.role === 'assistant') previous.finish = 'stop';
+        setPrompt(fromEnd, fromEnd === 450 ? 'Plan the change' : action);
+      }
+      const traffic = serveHistory(history, 100);
+      const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
+      await hookModule.selectSession('session-1');
+      await waitFor(() =>
+        expect(
+          messageWindow.getSessionHistoryPrompts('session-1').map((entry) => entry.info.id)
+        ).toEqual(['message-450', 'message-250'])
+      );
+      expect(traffic.requests).toEqual([undefined, '1198', '998']);
+    }
+  );
+
+  it('lets a manual lookup continue past a limited search that is still loading', async () => {
+    const history = sparsePromptHistory();
+    const newest = history.at(-23)!.info;
+    if (newest.role === 'user') newest.delivery = 'steer';
+    const traffic = serveHistory(history, 100);
+    const { hookModule, messageWindow } = await loadModulesWithMessageWindow();
+    const serve = clientMocks.sessionMessages.getMockImplementation()!;
+    const gate = deferred<void>();
+    clientMocks.sessionMessages.mockImplementation(async (id, options) => {
+      const page = await serve(id, options);
+      if (options?.before === '1198') await gate.promise;
+      return page;
+    });
+    await hookModule.selectSession('session-1');
+    await waitFor(() => expect(traffic.requests).toEqual([undefined, '1198']));
+    const lookup = hookModule.loadOlderSessionPrompts('session-1');
+    gate.resolve();
+    await expect(lookup).resolves.toBe(true);
+    flushSolid();
+    expect(messageWindow.getSessionHistoryPrompts('session-1')[0]?.info.id).toBe('message-1295');
+    expect(traffic.requests).toHaveLength(7);
+    expect(new Set(traffic.requests).size).toBe(7);
+  });
+
+  it('joins a page that scrolling already requested instead of fetching it again', async () => {
+    const traffic = serveHistory(sparsePromptHistory(), 100);
+    const { stateModule, hookModule, messageWindow } = await loadModulesWithMessageWindow();
+    await hookModule.selectSession('session-1');
+    flushSolid();
+    const page = hookModule.loadOlderSessionHistoryPage('session-1', {
+      prefetchBoundaryPrompts: false,
+    });
+    const lookup = hookModule.loadOlderSessionPrompts('session-1');
+    await expect(Promise.all([page, lookup])).resolves.toEqual([true, true]);
+    flushSolid();
+    expect(stateModule.state.messages).toHaveLength(300);
+    expect(traffic.requests).toHaveLength(7);
+    expect(new Set(traffic.requests).size).toBe(7);
+    // The transcript owns the shared page. Only the pages above it stay cached.
+    expect(messageWindow.takeCachedSessionHistoryPage('session-1', '1198')).toBeUndefined();
+    expect(messageWindow.takeCachedSessionHistoryPage('session-1', '998')).toHaveLength(200);
+  });
+
+  it('prefetches when the only prompt is the first row and can be steering', async () => {
+    const history = sparsePromptHistory();
+    const traffic = serveHistory(history, 23);
+    const { hookModule } = await loadModulesWithMessageWindow();
+    await hookModule.selectSession('session-1');
+    await waitFor(() => expect(traffic.requests.length).toBeGreaterThan(1));
+  });
 
   it('restarts boundary prefetch after an active message invalidates its revision', async () => {
     const handlers = captureServerEventHandlers();

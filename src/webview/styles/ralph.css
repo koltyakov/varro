@@ -373,7 +373,6 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb);
   padding: 0 0 14px;
 }
 

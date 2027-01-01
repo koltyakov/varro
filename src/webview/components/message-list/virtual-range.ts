@@ -310,7 +310,9 @@ export function createVirtualWindow(host: VirtualWindowOptions) {
         : limitPrependedRows(bufferedRange, ids, metrics);
       if (anchorIndex === undefined) {
         const jump = fastThumbJump();
-        if (jump && range.end < msgs.length) {
+        // A jump can land above the tail while normal overscan already reaches
+        // it. Keep the probe compact until the viewport itself needs the tail.
+        if (jump && range.coreEnd < msgs.length) {
           const compact = calculateVirtualRangeFromMetrics({ ...viewport, overscan: 1 });
           // Keep the head mounted through a cached prepend. The old head may be
           // replaced on the next task, so do not materialize a full page below it.

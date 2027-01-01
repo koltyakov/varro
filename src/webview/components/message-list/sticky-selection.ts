@@ -1,10 +1,18 @@
-import { createMemo, untrack, type Accessor } from 'solid-js';
+import { createEffect, createMemo, untrack, type Accessor } from 'solid-js';
 
 import type { MessageEntry } from '../../types';
+import { loadOlderSessionPrompts } from '../../hooks/useOpenCode';
 import { isDeliveredLocalPrompt } from '../../lib/message-steering';
+import {
+  getSessionHistoryPromptCursor,
+  getSessionMessageWindowStateVersion,
+  isSessionMessageWindowResetPending,
+} from '../../lib/message-window';
+import { state } from '../../lib/state';
 import {
   getStickyUserMessagePreview,
   isMessageHiddenBehindStickyPreview,
+  ownsStickyPreview,
   STICKY_PREVIEW_MIN_VIEWPORT_HEIGHT_PX,
   shouldShowStickyUserMessagePreview,
   type StickyUserMessagePreview,
@@ -21,6 +29,7 @@ import type { createTurnPreviews } from './turn-previews';
 import type { createSegments } from './transcript-segments';
 
 const STICKY_PREVIEW_COLLISION_BUFFER_PX = 8;
+const BOUNDARY_PROMPT_LOAD_ATTEMPTS = 3;
 interface StickySelectionOptions {
   segments: Pick<ReturnType<typeof createSegments>, 'messageIndexById' | 'subagentSessionIds'>;
   turnPreviews: Pick<
@@ -118,7 +127,8 @@ export function createStickySelection(host: StickySelectionOptions) {
       break;
     }
 
-    if (firstVisibleMessageIndex === null && virtualized) {
+    const painted = firstVisibleMessageIndex !== null;
+    if (!painted && virtualized) {
       const metrics = untrack(virtualMetrics);
       firstVisibleMessageIndex = getFirstVisibleMessageIndexFromVirtualMetrics({
         metrics,
@@ -128,6 +138,7 @@ export function createStickySelection(host: StickySelectionOptions) {
 
     return {
       firstVisibleMessageIndex,
+      painted,
       virtualized,
       currentVisibleRange,
       containerRect,
@@ -174,6 +185,70 @@ export function createStickySelection(host: StickySelectionOptions) {
       }
     }
     return preview ? { preview, usesBoundaryPrompt } : null;
+  });
+  // Opening a chat searches only a little way above its own window. Look further once the reader
+  // scrolls up to rows that belong to a turn starting before the prompts found so far.
+  let scrolledUpWindow: string | null = null;
+  function readerScrolledUp(window: string) {
+    const list = host.containerRef;
+    if (
+      list &&
+      userScrollRecentlyActive() &&
+      list.scrollHeight - list.clientHeight - list.scrollTop > 1
+    )
+      scrolledUpWindow = window;
+    return scrolledUpWindow === window;
+  }
+  const boundaryPromptRequest = createMemo(
+    () => {
+      const sessionId = state.activeSessionId;
+      // Metrics alone can name the head while an opening chat is still moving to its tail.
+      const index = stickyPreviewGeometry()?.painted ? stickyFirstVisibleMessageIndex() : null;
+      if (
+        !sessionId ||
+        index === null ||
+        state.messagesLoading ||
+        isSessionMessageWindowResetPending(sessionId)
+      )
+        return null;
+      const cursor = getSessionHistoryPromptCursor(sessionId);
+      const entry = messageSnapshots()[index];
+      if (!cursor || !entry) return null;
+
+      const selection = stickyPreviewSelection();
+      if (selection?.usesBoundaryPrompt) return null;
+      const ownerIndex =
+        selection?.preview.index ??
+        (ownsStickyPreview(entry, subagentSessionIds(), steeringMessageIds()) ? index : -1);
+      // Without older rows, steering at the head looks like the start of a turn.
+      if (ownerIndex > 0 || (ownerIndex === 0 && olderPromptsOutsideTranscript())) return null;
+      const windowVersion = getSessionMessageWindowStateVersion(sessionId);
+      if (!readerScrolledUp(`${sessionId}\u0000${windowVersion}`)) return null;
+      return { sessionId, cursor, windowVersion };
+    },
+    {
+      equals: (previous, next) =>
+        previous === next ||
+        (!!previous &&
+          !!next &&
+          previous.sessionId === next.sessionId &&
+          previous.cursor === next.cursor &&
+          previous.windowVersion === next.windowVersion),
+    }
+  );
+  createEffect(boundaryPromptRequest, (request) => {
+    if (!request) return;
+    let current = true;
+    void (async () => {
+      // A live message can discard a page in flight. Each new cursor starts its own request.
+      for (let attempt = 0; attempt < BOUNDARY_PROMPT_LOAD_ATTEMPTS; attempt += 1) {
+        if (await untrack(() => loadOlderSessionPrompts(request.sessionId, () => current))) return;
+        if (!current || getSessionHistoryPromptCursor(request.sessionId) !== request.cursor) return;
+      }
+    })();
+    return () => {
+      current = false;
+    };
   });
   const stickyUserMessagePreviewCandidate = createMemo(() => {
     const geometry = stickyPreviewGeometry();

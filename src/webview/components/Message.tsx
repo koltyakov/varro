@@ -807,11 +807,7 @@ export function Message(props: {
                       <UserMessageContent
                         parts={normalizedParts()}
                         attachmentOnly={isWrapperlessUserMessage()}
-                        promptId={
-                          isWrapperlessUserMessage() || isSteeringMessage()
-                            ? undefined
-                            : props.info.id
-                        }
+                        promptId={isWrapperlessUserMessage() ? undefined : props.info.id}
                         leadingAgent={
                           props.info.role === 'user' && props.info.agent === 'plan'
                             ? 'plan'

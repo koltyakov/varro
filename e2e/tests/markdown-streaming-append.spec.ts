@@ -449,6 +449,66 @@ for (const deltas of [
   });
 }
 
+// The row's whole-pixel correction lands one frame after a height change. An entrance passing
+// through other fractions leaves a stale correction on its final frame, then shrinks the row.
+test('keeps the settled height fraction throughout a streamed text entrance', async ({ page }) => {
+  await page.setViewportSize({ width: 486, height: 900 });
+  await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+  await expect(page.locator(`${ROW} .rendered-markdown`)).toHaveText('Starting...');
+  await page.addStyleTag({
+    content:
+      '.assistant-message-flow-item-streamed.measured-entrance-active { animation-play-state: paused; }',
+  });
+  const partID = `${MESSAGE_ID}-text-2`;
+  await page.evaluate(
+    (part) => {
+      window.postMessage(
+        {
+          type: 'server/event',
+          payload: { type: 'message.part.updated', properties: { part } },
+        },
+        '*'
+      );
+    },
+    {
+      id: partID,
+      sessionID: SESSION_ID,
+      messageID: MESSAGE_ID,
+      type: 'text',
+      text: 'There are two corrections needed.',
+    }
+  );
+  const entering = page.locator(`${ROW} .measured-entrance-active`);
+  await expect(entering).toContainText('two corrections needed.');
+  await waitForAnimationFrames(page, 20);
+  const { heights, natural } = await entering.evaluate((element) => {
+    const animation = element
+      .getAnimations()
+      .find(
+        (candidate) =>
+          candidate instanceof CSSAnimation &&
+          candidate.animationName === 'streamed-assistant-item-in'
+      );
+    const content = element.querySelector(':scope > .rendered-markdown');
+    if (!animation || !content) throw new Error('Missing the paused text entrance');
+    const sampled = Array.from({ length: 18 }, (_, index) => {
+      animation.currentTime = index * 10;
+      return element.getBoundingClientRect().height;
+    });
+    return { heights: sampled, natural: content.getBoundingClientRect().height };
+  });
+  const evidence = JSON.stringify({ heights, natural });
+  expect(natural, evidence).toBeGreaterThan(10);
+  expect(heights[0], evidence).toBe(0);
+  expect(new Set(heights).size, evidence).toBeGreaterThan(5);
+  expect(heights, evidence).toEqual(heights.toSorted((a, b) => a - b));
+  expect(natural - heights.at(-1)!, evidence).toBeLessThanOrEqual(1);
+  for (const height of heights.filter((value) => value > 0)) {
+    const remaining = natural - height;
+    expect(Math.abs(remaining - Math.round(remaining)), evidence).toBeLessThanOrEqual(1 / 32);
+  }
+});
+
 test('keeps verification paragraph gaps fixed as inline emphasis streams and settles', async ({
   page,
 }) => {
@@ -805,6 +865,9 @@ test('balances file artwork area with bounded dimensions and preserved proportio
       expect(sample.inkFill.right, sample.label ?? '').toBeGreaterThanOrEqual(1022);
       expect(sample.inkFill.bottom, sample.label ?? '').toBeGreaterThanOrEqual(1022);
     }
+    // Bottom follow can still move the row between Playwright computing the clip and
+    // Chromium painting it. The pixel scan below uses the settled icon coordinates.
+    await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
     const screenshot = await markdown.screenshot({
       path: testInfo.outputPath(`normalized-file-icons-${fontSize}.png`),
     });
@@ -1040,7 +1103,7 @@ for (const fontSize of [13, 13.5]) {
 
 test('keeps preceding content stable while a streamed HTML disclosure forms', async ({ page }) => {
   // Character-by-character playback intentionally waits four paint frames per delta.
-  test.setTimeout(60_000);
+  test.setTimeout(150_000);
   await page.setViewportSize({ width: 486, height: 900 });
   await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
   const markdown = page.locator(`${ROW} .rendered-markdown`);

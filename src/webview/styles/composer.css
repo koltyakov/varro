@@ -1628,6 +1628,7 @@
   overflow: hidden auto;
   padding: 0 5px 5px;
   scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb-color) transparent;
 }
 
 .agent-picker-group-header {

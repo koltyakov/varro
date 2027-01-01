@@ -2,6 +2,50 @@ import { expect, test } from '@playwright/test';
 import type { AssistantMessage, MessageEntry, UserMessage } from '../../src/webview/types';
 import { installPlaybackCapture, waitForAnimationFrames } from './helpers';
 
+test('long steering text expands without an inner scroll area or an editor', async ({ page }) => {
+  const sessionID = 'long-steer';
+  const text = 'Please check the behavior again.\n'.repeat(30);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await installPlaybackCapture(page, {
+    session: {
+      id: sessionID,
+      projectID: 'test',
+      directory: '/workspace',
+      title: 'Steering preview',
+      version: '1',
+      time: { created: 1, updated: 1 },
+    },
+    initialMessages: [
+      {
+        info: {
+          id: 'steer',
+          sessionID,
+          role: 'user',
+          delivery: 'steer',
+          time: { created: 1 },
+          agent: 'build',
+          model: { providerID: 'openai', modelID: 'test' },
+        },
+        parts: [{ id: 'steer-text', messageID: 'steer', sessionID, type: 'text', text }],
+      },
+    ],
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback');
+  const card = page.locator('.user-message-steering');
+  const body = card.locator('.user-message-text-scroll');
+  await expect(card).toBeVisible();
+  await expect(body).toHaveCSS('overflow-y', 'clip');
+  const toggle = card.getByRole('button', { name: 'Show more' });
+  await toggle.press('Enter');
+  await expect(body).toHaveCSS('overflow-y', 'visible');
+  await expect(body).toHaveText(text);
+  await expect(page.locator('.inline-edit-composer-slot')).toHaveCount(0);
+  await page.setViewportSize({ width: 720, height: 740 });
+  await card.getByRole('button', { name: 'Show less' }).click();
+  await expect(toggle).toBeVisible();
+  await expect(body).toHaveCSS('overflow-y', 'clip');
+});
+
 for (const theme of ['dark', 'light']) {
   test(`resume steering uses a compact themed control (${theme})`, async ({ page }) => {
     const sessionID = 'pending-steering';

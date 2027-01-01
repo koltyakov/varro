@@ -84,7 +84,8 @@ for (const virtualized of [false, true]) {
         let appended = false;
         let streamed = false;
         try {
-          while (performance.now() - start < 4200) {
+          // Observe the entire transition and at least 101 paints, even below 24 fps.
+          while (performance.now() - start < 4200 || samples.length <= 100) {
             const elapsed = performance.now() - start;
             if (!streamed && elapsed >= 1200) {
               streamed = true;

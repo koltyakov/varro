@@ -24,8 +24,8 @@ import {
   setPersistentShowSessionPicker as setShowSessionPicker,
   setSessionListCovered,
   showModels,
-  openAttentionSessionsKey,
-  openCompletedSessionsKey,
+  pendingSessionFilter,
+  setPendingSessionFilter,
   sessionSearchFocusKey,
   setSessionSearchFocusKey,
   isLoading,
@@ -894,22 +894,6 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
     }
   });
 
-  createEffect(
-    openAttentionSessionsKey,
-    () => {
-      untrack(openAttentionSessionsFromCommand);
-    },
-    { defer: true }
-  );
-
-  createEffect(
-    openCompletedSessionsKey,
-    () => {
-      untrack(openCompletedSessions);
-    },
-    { defer: true }
-  );
-
   const openAllSessions = async () => {
     setSessionFilter(null);
     setSubagentParentId(null);
@@ -1200,6 +1184,17 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
   const openCompletedSessions = () => {
     void openSessionFilter('completed');
   };
+
+  // The host can post a command before Chat mounts or while the catalog is
+  // reconnecting. Apply the latest request once, after view restoration.
+  createEffect(
+    () => (connectionInitialized() ? pendingSessionFilter() : null),
+    (filter) => {
+      if (!filter) return;
+      setPendingSessionFilter(null);
+      untrack(filter === 'attention' ? openAttentionSessionsFromCommand : openCompletedSessions);
+    }
+  );
 
   const openSubagentSessions = (parentSessionId: string) => {
     setSessionFilter(null);

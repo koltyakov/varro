@@ -14,14 +14,15 @@ describe('uiStore', () => {
 
   it('persists UI preferences and request counters', () => {
     const composerFocusKey = uiStore.composerFocusKey();
-    const openAttentionSessionsKey = uiStore.openAttentionSessionsKey();
-    const openCompletedSessionsKey = uiStore.openCompletedSessionsKey();
+    expect(uiStore.pendingSessionFilter()).toBeNull();
     const messageListScrollRequestKey = uiStore.messageListScrollRequestKey();
 
     uiStore.toggleThinking();
     flushSolid();
     uiStore.requestComposerFocus();
     uiStore.requestOpenAttentionSessions();
+    flushSolid();
+    expect(uiStore.pendingSessionFilter()).toBe('attention');
     uiStore.requestOpenCompletedSessions();
     uiStore.requestMessageListScrollToBottom();
     flushSolid();
@@ -29,8 +30,7 @@ describe('uiStore', () => {
     expect(uiStore.showThinking()).toBe(false);
     expect(window.localStorage.getItem(STORAGE_KEYS.showThinking)).toBe('false');
     expect(uiStore.composerFocusKey()).toBe(composerFocusKey + 1);
-    expect(uiStore.openAttentionSessionsKey()).toBe(openAttentionSessionsKey + 1);
-    expect(uiStore.openCompletedSessionsKey()).toBe(openCompletedSessionsKey + 1);
+    expect(uiStore.pendingSessionFilter()).toBe('completed');
     expect(uiStore.messageListScrollRequestKey()).toBe(messageListScrollRequestKey + 1);
   });
 

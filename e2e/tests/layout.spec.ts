@@ -2935,6 +2935,8 @@ test('turn navigation marks the user prompt it navigates to as active', async ({
 test('virtualized sticky preview remains visible through active tool layout changes', async ({
   page,
 }) => {
+  // The 720-frame observation alone exceeds 30 seconds below 24 fps.
+  test.setTimeout(90_000);
   await page.setViewportSize({ width: 482, height: 1006 });
   await page.goto(
     '/e2e/harness/index.html?scenario=sticky-preview-large-transcript&longActiveTurn=1'
@@ -4077,6 +4079,9 @@ test('loaded sticky navigation takes ownership from a pending history request', 
     '[data-msg-id="message-sticky-terminal-user"] .user-message-card'
   );
   await expect(page.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+  await expect(sticky).toContainText('Terminal: zsh');
+  await expect(list).toBeVisible();
+  await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
 
   await list.focus();
   const box = await list.boundingBox();
@@ -4095,7 +4100,11 @@ test('loaded sticky navigation takes ownership from a pending history request', 
   }
   await expect.poll(pendingHistoryRequestCount).toBe(1);
 
-  await page.keyboard.press('End');
+  // Prefetch may already be pending before Chromium applies the last wheel delta.
+  // Wait for the transcript to move so End takes ownership of a real destination.
+  await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(0);
+  await list.press('End');
+  await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
   await expect(sticky).toContainText('Terminal: zsh');
   const before = await list.evaluate((element) => element.scrollTop);
   await sticky.click();

@@ -1751,13 +1751,13 @@ describe('sendMessage', () => {
     const { stateModule, dispose } = await loadAndMountUseOpenCode();
 
     try {
-      expect(stateModule.openAttentionSessionsKey()).toBe(0);
+      expect(stateModule.pendingSessionFilter()).toBeNull();
       flushSolid();
 
       bridge.send({ type: 'command/open-attention-sessions' });
       flushSolid();
 
-      expect(stateModule.openAttentionSessionsKey()).toBe(1);
+      expect(stateModule.pendingSessionFilter()).toBe('attention');
       flushSolid();
     } finally {
       dispose();

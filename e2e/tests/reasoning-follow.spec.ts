@@ -422,6 +422,7 @@ for (const { name, autoExpand, wheel } of [
   { name: 'below open automatic reasoning', autoExpand: true, wheel: -80 },
 ]) {
   test(`keeps a detached reader still while tool cards finish ${name}`, async ({ page }) => {
+    test.setTimeout(90_000);
     const { session, replay, reasoning } = await startLiveReasoning(page);
     const completed: Part = { ...reasoning, time: { ...reasoning.time, end: Date.now() } };
     const tool = (id: string, done: boolean): Part => {

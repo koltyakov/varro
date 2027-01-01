@@ -71,10 +71,10 @@ export function findDictatedRange(before: Draft, text: string) {
 export function joinDictation(before: string, words: string, after: string) {
   // Preserve existing punctuation and avoid adding spaces between CJK words.
   const separator =
-    /[^\s([{\u200b\u3000-\u9fff\uff00-\uffef]$/u.test(before) && !/^[.,;:!?)]/u.test(words)
+    /[^\s([{\u200b\u2060\u3000-\u9fff\uff00-\uffef]$/u.test(before) && !/^[.,;:!?)]/u.test(words)
       ? ' '
       : '';
-  const suffix = /^[^\s\u200b.,;:!?)\u3000-\u9fff\uff00-\uffef]/u.test(after) ? ' ' : '';
+  const suffix = /^[^\s\u200b\u2060.,;:!?)\u3000-\u9fff\uff00-\uffef]/u.test(after) ? ' ' : '';
   const inserted = before + separator + words;
   return { text: inserted + suffix + after, caret: inserted.length };
 }

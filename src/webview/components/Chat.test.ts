@@ -4422,6 +4422,7 @@ describe('header status badges', () => {
   });
 
   it('removes only the reply read in another window from the open Completed filter', async () => {
+    setConnectionInitialized(true);
     sessionStore.setSessions([
       session('folder-read', 200, { directory: '/repo' }),
       session('workspace-unread', 100, { directory: '/other' }),
@@ -4469,6 +4470,7 @@ describe('header status badges', () => {
     'marks only filtered completed sessions as read with desktop layout %s',
     async (desktopLayout) => {
       const warn = vi.spyOn(console, 'warn');
+      setConnectionInitialized(true);
       desktopMediaQueryMatches = desktopLayout;
       const future = Date.now() + 10_000;
       const send = vi.fn<(message: WebviewMessage) => void>();
@@ -4900,7 +4902,65 @@ describe('header status badges', () => {
     expect(container?.querySelector('.session-list-view')).toBeInstanceOf(HTMLDivElement);
   });
 
+  it.each(['attention', 'completed'] as const)(
+    'opens the last pending %s command once after startup',
+    (filter) => {
+      const select = vi.spyOn(openCodeModule, 'selectSession').mockResolvedValue(undefined);
+      const requests = [requestOpenAttentionSessions, requestOpenCompletedSessions];
+      if (filter === 'attention') requests.reverse();
+      for (const request of requests) request();
+      flushSolid();
+      applyState(storePath('sessions', [session('attention', 400), session('completed', 300)]));
+      applyState(storePath('questions', [{ id: 'q', sessionID: 'attention', questions: [] }]));
+      applyState(storePath('completedSessionResponses', { completed: 300 }));
+      setConnectionInitialized(true);
+      renderChat();
+      expect(select).toHaveBeenCalledExactlyOnceWith(filter);
+
+      setConnectionInitialized(false);
+      flushSolid();
+      setConnectionInitialized(true);
+      flushSolid();
+      expect(select).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('keeps a newer search open when a pending attention session is restored', async () => {
+    const select = vi.spyOn(openCodeModule, 'selectSession').mockResolvedValue(undefined);
+    renderChat();
+    requestOpenAttentionSessions();
+    flushSolid();
+    requestSessionSearchFocus();
+    await Promise.resolve();
+    flushSolid();
+    await runNextFrame();
+    const search = container?.querySelector('[aria-label="Search sessions"]');
+    expect(search).toBeInstanceOf(HTMLInputElement);
+    applyState(storePath('sessions', [session('attention', 400)]));
+    applyState(storePath('questions', [{ id: 'q', sessionID: 'attention', questions: [] }]));
+    flushSolid();
+    setConnectionInitialized(true);
+    flushSolid();
+    expect(select).not.toHaveBeenCalled();
+    expect(container?.querySelector('[aria-label="Search sessions"]')).toBe(search);
+  });
+
+  it('waits for restored sessions when an attention command arrives during reconnect', () => {
+    const select = vi.spyOn(openCodeModule, 'selectSession').mockResolvedValue(undefined);
+    renderChat();
+    requestOpenAttentionSessions();
+    flushSolid();
+    applyState(storePath('sessions', [session('attention', 400)]));
+    applyState(storePath('questions', [{ id: 'q', sessionID: 'attention', questions: [] }]));
+    flushSolid();
+    expect(select).not.toHaveBeenCalled();
+    setConnectionInitialized(true);
+    flushSolid();
+    expect(select).toHaveBeenCalledExactlyOnceWith('attention');
+  });
+
   it('opens attention sessions from state and auto-selects a single match', async () => {
+    setConnectionInitialized(true);
     // SAFETY: The fixture provides the never fields read by this statement.
     const selectSessionSpy = vi
       .spyOn(openCodeModule, 'selectSession')
@@ -4965,6 +5025,7 @@ describe('header status badges', () => {
   );
 
   it('opens a failed session when the attention command has no pending prompts', async () => {
+    setConnectionInitialized(true);
     // SAFETY: The fixture provides the never fields read by this statement.
     const selectSessionSpy = vi
       .spyOn(openCodeModule, 'selectSession')
@@ -4985,6 +5046,7 @@ describe('header status badges', () => {
   });
 
   it('opens completed sessions from state and keeps multiple matches filtered', async () => {
+    setConnectionInitialized(true);
     applyState(
       storePath('sessions', [
         session('active', 500),

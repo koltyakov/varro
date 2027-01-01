@@ -287,11 +287,13 @@ test('keeps the caret after text typed before a pasted URL that wraps', async ({
   });
   const hidden = await composer.screenshot({
     caret: 'hide',
+    animations: 'disabled',
     scale: 'css',
     path: testInfo.outputPath('caret-hidden.png'),
   });
   const visible = await composer.screenshot({
     caret: 'initial',
+    animations: 'disabled',
     scale: 'css',
     path: testInfo.outputPath('caret-before-url.png'),
   });
@@ -598,6 +600,70 @@ test('paints reference icons when selection starts at the first visible characte
   }
 });
 
+test('keeps punctuation beside a session reference at line breaks', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=session-search');
+
+  const composer = page.locator('.rich-composer').first();
+  await composer.fill('You can queue messages. session:session-search-beta; reference context');
+  await expect(composer.locator('.composer-session-reference')).toHaveText('Beta rollout notes');
+  await page.evaluate(() => document.fonts.ready);
+
+  const { lineCounts, misplaced } = await composer.evaluate((editor) => {
+    const reference = editor.querySelector('.composer-session-reference')!;
+    const title = reference.querySelector('.inline-chip-label')!.firstChild as Text;
+    const after = reference.nextSibling as Text;
+    const mark = after.data.indexOf(';');
+    const box = (node: Text, start: number) => {
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + 1);
+      return range.getBoundingClientRect();
+    };
+    const heights = new Set<number>();
+    const failures: number[] = [];
+    // Sweep every width so the title lands exactly at the edge whatever the platform font.
+    for (let width = 120; width <= 460; width++) {
+      editor.style.width = `${width}px`;
+      heights.add(
+        Math.round(box(after, after.length - 1).top - editor.getBoundingClientRect().top)
+      );
+      if (Math.abs(box(title, title.length - 1).top - box(after, mark).top) > 2)
+        failures.push(width);
+    }
+    return { lineCounts: heights.size, misplaced: failures };
+  });
+  expect(lineCounts).toBeGreaterThan(2);
+  expect(misplaced).toEqual([]);
+});
+
+test('stops word navigation at the end of a session reference', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=session-search');
+
+  const composer = page.locator('.rich-composer').first();
+  await composer.fill('session:session-search-beta after');
+  const reference = composer.locator('.composer-session-reference');
+  await expect(reference).toHaveText('Beta rollout notes');
+  const wordRight = process.platform === 'darwin' ? 'Alt+ArrowRight' : 'Control+ArrowRight';
+
+  for (const [shortcut, selected] of [
+    [wordRight, ''],
+    [`Shift+${wordRight}`, 'notes'],
+  ] as const) {
+    await reference.locator('.inline-chip-label').evaluate((label) => {
+      window.getSelection()?.collapse(label.firstChild, 'Beta rollout '.length);
+    });
+    await composer.press(shortcut);
+    const position = await reference.evaluate((element) => {
+      const selection = window.getSelection()!;
+      return {
+        afterReference: selection.focusNode === element.nextSibling && selection.focusOffset === 1,
+        selected: selection.toString().replace(/\u2060/g, ''),
+      };
+    });
+    expect(position).toEqual({ afterReference: true, selected });
+  }
+});
+
 test('replaces a selected session reference when pasting', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=session-search');
 
@@ -629,9 +695,15 @@ test('turns a terminal paste into a chip without painting the raw output first',
   page,
 }) => {
   await page.goto('/e2e/harness/index.html?scenario=blank');
+  await waitForHarnessStartup(page);
   const composer = page.locator('.rich-composer').first();
   await composer.fill('Explain ');
-  const samples = await composer.evaluate(async (editor) => {
+  // Deliver the match after three frames, before the 150 ms plain-text fallback
+  // even when the host takes longer than that to schedule the frames.
+  const now = new Date();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
+  const sampling = composer.evaluate(async (editor) => {
     const harness = window as Window & {
       __sendToExtension?: (message: unknown) => void | Promise<void>;
     };
@@ -687,6 +759,12 @@ test('turns a terminal paste into a chip without painting the raw output first',
       harness.__sendToExtension = originalSend;
     }
   });
+  const [samples] = await Promise.all([
+    sampling,
+    expect(composer.locator('[data-pending-paste]'))
+      .toBeAttached()
+      .then(() => page.clock.runFor(80)),
+  ]);
   await expect(composer.locator('[data-chip-type="mention-terminal"]')).toContainText('40 lines');
   expect(samples.every((sample) => !sample.text.includes('terminal output'))).toBe(true);
   expect(Math.max(...samples.map((sample) => sample.height)) - samples[0]!.height).toBeLessThan(8);
@@ -794,7 +872,8 @@ test('undoes deleted decorated composer text without duplication', async ({ page
 
   await expect(composer.locator('.composer-session-reference')).toHaveCount(2);
   await expect(composer.locator('.composer-external-link')).toHaveCount(1);
-  await expect(composer).toContainText('Beta rollout notes Beta rollout notes');
+  // Playwright ignores U+200B in text matches, but not the joining spacer after a title.
+  await expect(composer).toContainText(/Beta rollout notes\u2060 Beta rollout notes/);
   await expect(composer).toContainText('https://iconoir.com');
 });
 

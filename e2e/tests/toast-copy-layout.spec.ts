@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { waitForHarnessStartup, waitForNoticeEntrance } from './helpers';
+import { readClipboardText, waitForHarnessStartup, waitForNoticeEntrance } from './helpers';
 
 async function openBlankChat(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
@@ -78,7 +78,8 @@ test('a sidebar error shows its whole title on one line, with the reason in the 
   page,
 }) => {
   await openBlankChat(page, 300);
-  const message = 'Failed to restore OpenCode session: Failed to load restored conversation history';
+  const message =
+    'Failed to restore OpenCode session: Failed to load restored conversation history';
   await showError(page, message);
   const notice = page.locator('.chat-transport-notice.is-error');
   const title = notice.locator('.chat-transport-title');
@@ -112,7 +113,7 @@ for (const width of [280, 320, 1280]) {
     await notice.hover();
     await notice.getByRole('button', { name: 'Copy error' }).click();
     await expect(notice.getByRole('button', { name: 'Copied' })).toBeVisible();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(message);
+    expect(await readClipboardText(page)).toBe(message);
 
     await notice.getByRole('button', { name: 'Show details' }).focus();
     await page.keyboard.press('Enter');

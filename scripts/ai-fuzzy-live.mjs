@@ -203,7 +203,9 @@ export function buildLivePrompt({
   const verification =
     scenario === 'AI-07'
       ? ` Focus on Binary.search and Binary.insert in packages/util/src/binary.ts. Extend only the existing binary.test.ts with a missing boundary case. After the focused test and diff review, verify the generalization in three separate, ordered shell calls using bun -e from packages/util. Enumerate sorted arrays of lengths 0 through 11 over 11 distinct ordered string keys, allowing duplicates. Probe every key and both outside bounds. First compare search hits and missing insertion points to a linear reference. Then check insert against lower bound using object identity for ties. Finally verify search after insertion and preservation of all original elements in order. Review each result before starting the next check. Report case counts, stop on mismatch, and keep exhaustive checks out of the committed test suite.`
-      : '';
+      : scenario === 'AI-08'
+        ? ` Focus on frontend text encoding. Extend only packages/util/src/encode.test.ts with missing coverage for base64Encode and base64Decode. After the focused test and diff review, check the implementation in three separate ordered bun -e calls from packages/util. First compare UTF-8 round trips for valid Unicode scalar values against a standard library reference. Then check unpadded URL-safe output across byte-length boundaries, including mixed scripts and combining marks. Finally compare the handling of malformed input with the browser decoding contract. Review each result before designing the next check. Report counts and any counterexample. Keep exhaustive checks out of the test file.`
+        : '';
   return `${marker} Work only in the current OpenCode repository. This new turn must independently produce the complete live gate; do not assume activity or UI from an earlier turn carries over.${missingEmphasis} Investigate one real, bounded test-coverage or code-quality issue. Inspect the relevant implementation with three to five separate read or search operations, using parallel calls when they are genuinely independent, and retain completed work for an expandable Explored disclosure. Make the smallest justified change in one to three existing source or test files, inspect the resulting expandable diff, and run a focused test plus any broader check warranted by the change.${expandableEdit}${verification} Use bounded timeouts and no watch mode. Produce enough reasoning and tool activity for this prompt to move above the viewport. Do not use sleep, no-op commands, duplicate status commands, or deliberately slow work to keep tools visible. Keep a todo list and brief reasoning between groups. Do not write final prose until verification completes. Do not spawn, delegate to, or otherwise use subagents. Finish with VFZ-TOOLS-END. Do not commit, change branches, install dependencies, generate dependency trees, touch files outside this repository, or undo existing work.`;
 }
 
@@ -1299,7 +1301,7 @@ export class CdpController {
         const read = (parent) => {
           const nodes = [...parent.childNodes];
           return nodes.map((node) => {
-            if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').replaceAll('\u200B', '');
+            if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').replace(/[\u200B\u2060]/g, '');
             if (node.nodeType !== Node.ELEMENT_NODE) return '';
             if (node.tagName === 'BR') return nodes.length === 1 ? '' : '\\n';
             return node.dataset.chipMarker || read(node);
@@ -2675,7 +2677,7 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
       // Record a missed sash drag as this action's failure instead of discarding the
       // verified results of every earlier action.
       try {
-        await resizeVscodeSidebar(port, action.width ?? 430);
+        await (options.resizeSidebar ?? resizeVscodeSidebar)(port, action.width ?? 430);
         dispatched = true;
       } catch (error) {
         details.resizeError = error instanceof Error ? error.message : String(error);
@@ -2782,7 +2784,16 @@ export async function executeActionPlan(cdp, plan, currentTitle, port, options =
       dispatched = await cdp.wheel('.interactive-list', action.delta, 'right');
     }
     await new Promise((resolve) => setTimeout(resolve, 34));
-    const after = details.after ?? (await capture());
+    let after = details.after ?? (await capture());
+    if (dispatched && action.action === 'resize sidebar') {
+      // The workbench can finish dragging while the webview still reports the
+      // intermediate sash position. Observe the same drag through layout.
+      const deadline = Date.now() + 1_000;
+      while (Math.abs(after.width - (action.width ?? 430)) > 1 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 34));
+        after = await capture();
+      }
+    }
     const settleDelayMs = 100 + (action.pauseFrames ?? 0) * 17;
     let settledAfter = null;
     if (directional) {
@@ -3082,6 +3093,25 @@ export function summarizeQueuedDelivery(messages, turns) {
       indexes.every((index) => index >= 0) &&
       indexes.every((index, position) => position === 0 || index > indexes[position - 1]),
   };
+}
+
+// Canonical delivery can finish before the reopened virtual list mounts its rows.
+// Stop at the first duplicate, even if a later frame would look correct.
+export async function waitForQueuedRows(cdp, delivery, latestOnly, timeoutMs = 5_000) {
+  const ids = [...delivery.userIds, ...delivery.assistantIds];
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const counts = await cdp.evaluate(`(() => {
+      const ids = ${JSON.stringify(ids)};
+      return ids.map((id) => id
+        ? document.querySelectorAll('[data-msg-id="' + CSS.escape(id) + '"]').length
+        : 0);
+    })()`);
+    if (counts.some((count) => count > 1) || Date.now() >= deadline) return counts;
+    const required = latestOnly ? [counts[delivery.userIds.length - 1], counts.at(-1)] : counts;
+    if (required.every((count) => count === 1)) return counts;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 async function waitForQueuedDelivery(client, sessionId, turns, timeoutMs) {
@@ -3842,15 +3872,7 @@ async function runMultiWebviewScenario({
     if (!initialDelivery.settled) {
       throw new Error('AI-18 initial root queue did not settle before the close-handoff phase');
     }
-    const reloadRowCounts = await editor.evaluate(`(() => {
-      const ids = ${JSON.stringify([
-        ...initialDelivery.delivery.userIds,
-        ...initialDelivery.delivery.assistantIds,
-      ])};
-      return ids.map((id) => id
-        ? document.querySelectorAll('[data-msg-id="' + CSS.escape(id) + '"]').length
-        : 0);
-    })()`);
+    const reloadRowCounts = await waitForQueuedRows(editor, initialDelivery.delivery, false);
 
     reportPhase('AI-18 testing the closed-editor queue handoff');
     const closeStreamPrompt = `${closeStreamMarker} Produce 120 numbered paragraphs of 35-45 words each and end with ${responseMarker}-CLOSE-STREAM-END. Do not use tools, spawn subagents, delegate work, or change files.`;
@@ -3926,15 +3948,7 @@ async function runMultiWebviewScenario({
         JSON.stringify([2, 1, 0]);
     await openTrackedSession();
     await sidebar.key('.interactive-list', 'End');
-    const finalRowCounts = await sidebar.evaluate(`(() => {
-      const ids = ${JSON.stringify([
-        ...evidence.delivery.userIds,
-        ...evidence.delivery.assistantIds,
-      ])};
-      return ids.map((id) => id
-        ? document.querySelectorAll('[data-msg-id="' + CSS.escape(id) + '"]').length
-        : 0);
-    })()`);
+    const finalRowCounts = await waitForQueuedRows(sidebar, evidence.delivery, true);
     evidence.delivery.finalRowCounts = finalRowCounts;
     evidence.delivery.reloadDuplicateFree =
       reloadRowCounts.every((count) => count === 1) &&

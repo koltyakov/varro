@@ -7,7 +7,12 @@ import type {
   PermissionRule,
 } from '../../src/shared/opencode-types';
 import type { WebviewMessage } from '../../src/shared/protocol';
-import { getE2EState, getListDistanceFromBottom, postWebviewMessage } from './helpers';
+import {
+  getE2EState,
+  getListDistanceFromBottom,
+  postWebviewMessage,
+  readClipboardText,
+} from './helpers';
 
 async function showCommandPermission(page: Page, command: string) {
   await page.goto('/e2e/harness/index.html?scenario=restored-session');
@@ -113,7 +118,7 @@ for (const width of [320, 380]) {
       expect(await lines()).toBe(3);
       expect(await preview.evaluate((el) => el.scrollTop)).toBe(0);
       await copy.click();
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+      await expect.poll(() => readClipboardText(page)).toBe(command);
       await toggle.click();
       await expect(toggle).toHaveText('Collapse command');
       expect(await preview.evaluate((el) => el.scrollTop)).toBe(0);

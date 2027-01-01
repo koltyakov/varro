@@ -9,6 +9,7 @@ let queuedMessageRemovalHandler: QueuedMessageRemovalHandler | null = null;
 let permissionRemovalHandler: PermissionRemovalHandler | null = null;
 let presentationFlushHandler: ((sessionId: string) => void) | null = null;
 let missedTranscriptHandler: ((sessionId: string, pending: boolean) => void) | null = null;
+let missedTranscriptPending: ((sessionId: string) => boolean) | undefined;
 let transcriptSyncHandler: ((sessionId: string) => void) | null = null;
 let todoCollapseHandler: ((element: HTMLElement) => void) | null = null;
 let composerCollapseHandler: ((element: HTMLElement, height: number) => void) | null = null;
@@ -89,12 +90,20 @@ export function flushMessagePresentation(sessionId: string) {
 }
 
 export function registerMissedTranscriptHandler(
-  handler: (sessionId: string, pending: boolean) => void
+  handler: (sessionId: string, pending: boolean) => void,
+  isPending?: (sessionId: string) => boolean
 ) {
   missedTranscriptHandler = handler;
+  missedTranscriptPending = isPending;
   return () => {
-    if (missedTranscriptHandler === handler) missedTranscriptHandler = null;
+    if (missedTranscriptHandler !== handler) return;
+    missedTranscriptHandler = null;
+    missedTranscriptPending = undefined;
   };
+}
+
+export function isMissedTranscriptPending(sessionId: string | undefined) {
+  return sessionId !== undefined && missedTranscriptPending?.(sessionId) === true;
 }
 
 /** Output missed while hidden or disconnected can still arrive until this is called with `false`. */

@@ -139,7 +139,11 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.exitCode = await runE2E([], ${JSON.stringify({ lockPath, command })});
   `,
         ],
-        { stdio: ['ignore', 'pipe', 'inherit'] }
+        {
+          stdio: ['ignore', 'pipe', 'inherit'],
+          // Exercise the lock even when the outer suite allows parallel browser runs.
+          env: { ...process.env, VARRO_E2E_ALLOW_CONCURRENT: '0', VARRO_E2E_MODE: '' },
+        }
       );
       const closed = once(wrapper, 'close');
       try {
@@ -160,7 +164,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   );
 }
 
-test('E2E startup avoids an occupied default port and preserves explicit and playback ports', async (t) => {
+async function occupyDefaultPort(t) {
   const occupied = createServer();
   try {
     occupied.listen(4174, '127.0.0.1');
@@ -175,67 +179,71 @@ test('E2E startup avoids an occupied default port and preserves explicit and pla
     // An existing development server also reproduces the collision.
     if (error.code !== 'EADDRINUSE') throw error;
   }
+}
 
-  const cases = ['', 'raster', 'diagnostics', 'playback'].flatMap((mode) =>
-    [undefined, '4174'].map((explicitPort) => ({ mode, explicitPort }))
-  );
-  for (const { mode, explicitPort } of cases) {
-    const env = {
-      ...process.env,
-      VARRO_E2E_MODE: mode,
-      VARRO_PLAYBACK_ID: '92',
-      VARRO_PLAYBACK_FILE: 'nonexistent-playback-capture.json',
-    };
-    delete env.VARRO_E2E_PORT;
-    if (explicitPort !== undefined) env.VARRO_E2E_PORT = explicitPort;
-    const { stdout, stderr } = await exec(
-      process.execPath,
-      ['scripts/run-e2e.mjs', '--list', '--reporter=json'],
-      {
-        cwd,
-        env,
-        timeout: 30_000,
-        maxBuffer: 10 * 1024 * 1024,
-      }
-    );
-    const report = JSON.parse(stdout);
-    const server = [report.config.webServer].flat()[0];
-    const baseURL = new URL(server.url).origin;
-    assert.equal(server.url, `${baseURL}/e2e/harness/index.html`);
-    assert.equal(server.reuseExistingServer, mode === 'playback');
-    if (explicitPort !== undefined || mode === 'playback') {
-      assert.equal(baseURL, 'http://127.0.0.1:4174');
-      assert.doesNotMatch(stderr, /is occupied/);
-    } else {
-      assert.notEqual(new URL(baseURL).port, '4174');
-      assert.match(server.command, new RegExp(`--port ${new URL(baseURL).port} --strictPort$`));
-      assert.match(stderr, /E2E port 4174 is occupied; using \d+\./);
-    }
-    assert.ok(report.suites.length > 0);
-    const titles = [];
-    const collectTitles = (suite) => {
-      for (const spec of suite.specs ?? []) titles.push(spec.title);
-      for (const child of suite.suites ?? []) collectTitles(child);
-    };
-    for (const suite of report.suites) collectTitles(suite);
-    assert.equal(titles.includes('reported short transcript geometry'), mode === 'diagnostics');
-    assert.equal(
-      titles.includes('static native wheel raster diagnostic'),
-      mode === 'raster' || mode === 'diagnostics'
-    );
-    assert.equal(
-      titles.includes(
-        'slowly scrolls a cold large session through every history page without jumps'
-      ),
-      mode === ''
-    );
-    if (mode === 'diagnostics') {
-      assert.equal(report.config.workers, 1);
-      assert.equal(report.config.projects[0].retries, 0);
-      assert.match(
-        report.config.outputDir ?? report.config.projects[0].outputDir,
-        /playwright-diagnostics$/
+// Each --list invocation loads a full Playwright project. Give each pair its
+// own test deadline so startup time doesn't accumulate across all eight runs.
+for (const mode of ['', 'raster', 'diagnostics', 'playback']) {
+  test(`E2E startup with occupied default and explicit ports: ${mode || 'standard'}`, async (t) => {
+    await occupyDefaultPort(t);
+    for (const explicitPort of [undefined, '4174']) {
+      const env = {
+        ...process.env,
+        VARRO_E2E_MODE: mode,
+        VARRO_PLAYBACK_ID: '92',
+        VARRO_PLAYBACK_FILE: 'nonexistent-playback-capture.json',
+      };
+      delete env.VARRO_E2E_PORT;
+      if (explicitPort !== undefined) env.VARRO_E2E_PORT = explicitPort;
+      const { stdout, stderr } = await exec(
+        process.execPath,
+        ['scripts/run-e2e.mjs', '--list', '--reporter=json'],
+        {
+          cwd,
+          env,
+          timeout: 30_000,
+          maxBuffer: 10 * 1024 * 1024,
+        }
       );
+      const report = JSON.parse(stdout);
+      const server = [report.config.webServer].flat()[0];
+      const baseURL = new URL(server.url).origin;
+      assert.equal(server.url, `${baseURL}/e2e/harness/index.html`);
+      assert.equal(server.reuseExistingServer, mode === 'playback');
+      if (explicitPort !== undefined || mode === 'playback') {
+        assert.equal(baseURL, 'http://127.0.0.1:4174');
+        assert.doesNotMatch(stderr, /is occupied/);
+      } else {
+        assert.notEqual(new URL(baseURL).port, '4174');
+        assert.match(server.command, new RegExp(`--port ${new URL(baseURL).port} --strictPort$`));
+        assert.match(stderr, /E2E port 4174 is occupied; using \d+\./);
+      }
+      assert.ok(report.suites.length > 0);
+      const titles = [];
+      const collectTitles = (suite) => {
+        for (const spec of suite.specs ?? []) titles.push(spec.title);
+        for (const child of suite.suites ?? []) collectTitles(child);
+      };
+      for (const suite of report.suites) collectTitles(suite);
+      assert.equal(titles.includes('reported short transcript geometry'), mode === 'diagnostics');
+      assert.equal(
+        titles.includes('static native wheel raster diagnostic'),
+        mode === 'raster' || mode === 'diagnostics'
+      );
+      assert.equal(
+        titles.includes(
+          'slowly scrolls a cold large session through every history page without jumps'
+        ),
+        mode === ''
+      );
+      if (mode === 'diagnostics') {
+        assert.equal(report.config.workers, 1);
+        assert.equal(report.config.projects[0].retries, 0);
+        assert.match(
+          report.config.outputDir ?? report.config.projects[0].outputDir,
+          /playwright-diagnostics$/
+        );
+      }
     }
-  }
-});
+  });
+}

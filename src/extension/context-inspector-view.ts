@@ -11,7 +11,9 @@ export function inspectorHtml() {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'">
 <style nonce="${nonce}">
 /* Match the chat webview's scrollbar and inset prompt thumb. */
-:root{--thumb:color-mix(in srgb,var(--vscode-editor-foreground) 10%,transparent)}
+:root{--thumb:var(--vscode-scrollbarSlider-hoverBackground,color-mix(in srgb,var(--vscode-editor-foreground) 35%,var(--vscode-editor-background)))}
+:root:has(body:is(.vscode-high-contrast,.vscode-high-contrast-light)){--thumb:var(--vscode-editor-foreground)}
+pre{--thumb:color-mix(in srgb,var(--vscode-editor-foreground) 10%,transparent)}
 pre:hover{--thumb:color-mix(in srgb,var(--vscode-editor-foreground) 16%,transparent)}
 html,body,pre{scrollbar-width:thin;scrollbar-color:var(--thumb) transparent}
 @supports selector(::-webkit-scrollbar){

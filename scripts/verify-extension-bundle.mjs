@@ -103,7 +103,10 @@ export async function smokeThumbnailWorker(extensionDirectory) {
   const directory = await mkdtemp(join(tmpdir(), 'varro-thumbnail-smoke-'));
   const servicePath = join(extensionDirectory, 'thumbnail-service.js');
   const { SharedThumbnailClient } = createRequire(servicePath)(servicePath);
-  const client = new SharedThumbnailClient({ servicePath, stateDirectory: directory, idleMs: 100 });
+  // The helper's idle clock starts at listen, before the probe and conversion
+  // can run. Allow the client to be descheduled between those two requests.
+  const idleMs = 1_000;
+  const client = new SharedThumbnailClient({ servicePath, stateDirectory: directory, idleMs });
   try {
     const result = await client.convert(
       'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
@@ -114,7 +117,7 @@ export async function smokeThumbnailWorker(extensionDirectory) {
       throw new Error('Packaged shared service did not generate a thumbnail');
   } finally {
     client.dispose();
-    await sleep(250);
+    await sleep(idleMs + 150);
     await rm(directory, { recursive: true, force: true });
   }
 }

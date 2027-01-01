@@ -375,11 +375,6 @@ body:not(.vscode-light):not(.vscode-high-contrast):not(.vscode-high-contrast-lig
   overflow-y: auto;
 }
 
-.session-list-scroll,
-.session-list-scrollbar-thumb {
-  --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb);
-}
-
 /* Keep wheel events on the list without adding the track to its content height. */
 .session-list-scroll-overlay {
   --session-scroll-shadow: rgb(0 0 0 / 24%);
@@ -504,13 +499,6 @@ body:is(.vscode-light, .vscode-high-contrast-light) .session-list-scroll-overlay
 
 .session-list-section-scroll {
   flex: 1 1 0;
-}
-
-@media (max-width: 959px) {
-  .session-list-scroll,
-  .session-list-scrollbar-thumb {
-    --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb-desktop);
-  }
 }
 
 .session-list-section:first-child .session-list-section-header {

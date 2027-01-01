@@ -28,6 +28,7 @@ import {
 } from '../lib/markdown-cache';
 import type { MarkdownStringCache } from '../lib/markdown-cache';
 import { state, theme } from '../lib/state';
+import { isMissedTranscriptPending } from '../lib/message-list-layout';
 import { getLeafPathName, normalizePath } from '../lib/path-display';
 import { formatCommandDisplay } from '../lib/command-display';
 import { getSessionReferenceContextKey, splitSessionReferenceText } from '../lib/session-reference';
@@ -3161,6 +3162,7 @@ export function MarkdownRenderer(props: MarkdownProps) {
   createEffect(
     () => ({
       content: props.content || '',
+      sessionID: props.sessionID,
       cacheByContent: !!props.cacheByContent,
       forceStreaming: !!props.forceStreaming,
       lightweight: lw(),
@@ -3170,13 +3172,16 @@ export function MarkdownRenderer(props: MarkdownProps) {
       directory: sessionDirectory(),
       sessionContextKey: getSessionReferenceContextKey(props.content || ''),
     }),
-    ({ content }) => {
-      if (rafId !== null) {
-        pendingContent = content;
-        return;
-      }
+    ({ content, sessionID }) => {
       pendingContent = content;
-      rafId = requestAnimationFrame(flushPending);
+      // A newly mounted part already has its full text. Update retained parts in
+      // the same commit so the follower never measures a half-restored reply.
+      if (untrack(() => isMissedTranscriptPending(sessionID))) {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        untrack(flushPending);
+      } else if (rafId === null) {
+        rafId = requestAnimationFrame(flushPending);
+      }
     }
   );
 

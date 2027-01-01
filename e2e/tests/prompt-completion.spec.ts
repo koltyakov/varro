@@ -3,25 +3,25 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { WebviewMessage } from '../../src/shared/protocol';
 
-async function enableCompletion(page: Page, failFirst = false) {
+async function enableCompletion(page: Page, failFirst = false, holdResponses = false) {
   await page.goto('/e2e/harness/index.html?scenario=blank');
   await expect(page.getByRole('textbox', { name: 'Message composer' }).first()).toBeVisible();
-  await page.evaluate((shouldFail) => {
-    const harness = window as {
-      __sendToExtension?: (message: WebviewMessage) => void;
-    };
-    const send = harness.__sendToExtension;
-    let requests = 0;
-    harness.__sendToExtension = (message) => {
-      if (
-        message.type === 'api/request' &&
-        new URL(message.payload.path, 'http://localhost').pathname === '/varro/prompt-completion'
-      ) {
-        requests += 1;
-        document.documentElement.dataset.completionRequests = String(requests);
-        const fail = shouldFail && requests === 1;
-        setTimeout(
-          () =>
+  await page.evaluate(
+    ({ shouldFail, hold }) => {
+      const harness = window as {
+        __sendToExtension?: (message: WebviewMessage) => void;
+      };
+      const send = harness.__sendToExtension;
+      let requests = 0;
+      harness.__sendToExtension = (message) => {
+        if (
+          message.type === 'api/request' &&
+          new URL(message.payload.path, 'http://localhost').pathname === '/varro/prompt-completion'
+        ) {
+          requests += 1;
+          document.documentElement.dataset.completionRequests = String(requests);
+          const fail = shouldFail && requests === 1;
+          const reply = () =>
             window.dispatchEvent(
               new MessageEvent('message', {
                 data: {
@@ -37,41 +37,45 @@ async function enableCompletion(page: Page, failFirst = false) {
                   },
                 },
               })
-            ),
-          shouldFail ? 500 : 0
-        );
-        return;
-      }
-      send?.(message);
-    };
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: 'config/update',
-          payload: {
-            promptCompletionModel: 'test/fast',
-            desktopSessionPaneSide: 'right',
-            defaultPermissionMode: 'default',
-            chatFontSize: 13,
-            chatEditorFontSize: 12,
-            chatFontFamily: 'default',
+            );
+          if (hold) window.addEventListener('release-completion', reply, { once: true });
+          else setTimeout(reply, shouldFail ? 500 : 0);
+          return;
+        }
+        send?.(message);
+      };
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: {
+            type: 'config/update',
+            payload: {
+              promptCompletionModel: 'test/fast',
+              desktopSessionPaneSide: 'right',
+              defaultPermissionMode: 'default',
+              chatFontSize: 13,
+              chatEditorFontSize: 12,
+              chatFontFamily: 'default',
+            },
           },
-        },
-      })
-    );
-  }, failFirst);
+        })
+      );
+    },
+    { shouldFail: failFirst, hold: holdResponses }
+  );
 }
 
 test('uses the model-selection warning slot, keeps failures through typing and pending retries, and clears on success', async ({
   page,
 }) => {
-  await enableCompletion(page, true);
+  await enableCompletion(page, true, true);
+  const release = () => page.evaluate(() => window.dispatchEvent(new Event('release-completion')));
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   const warning = page.locator('.toolbar-main .toolbar-left .prompt-completion-warning');
   await composer.fill('Add a feature');
   await composer.press('End');
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '1');
   await expect(warning).toHaveCount(0);
+  await release();
   await expect(warning).toBeVisible();
   await expect(warning).toHaveClass(/model-selection-cost-warning/);
   await expect(warning.locator('.ui-icon')).toHaveCSS('width', '16px');
@@ -90,6 +94,7 @@ test('uses the model-selection warning slot, keeps failures through typing and p
   await expect(warning).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '2');
   await expect(warning).toBeVisible();
+  await release();
   await expect(composer).toHaveAttribute('data-prompt-suggestion', ' with tests');
   await expect(warning).toHaveCount(0);
   await expect(page.locator('.prompt-completion-loading, .prompt-completion-spinner')).toHaveCount(
@@ -103,7 +108,7 @@ test('tints the text caret only during a completion request and restores it afte
   await enableCompletion(page, true);
   const now = new Date();
   await page.clock.install({ time: now });
-  await page.clock.pauseAt(now);
+  await page.clock.pauseAt(new Date(now.getTime() + 1_000));
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   await composer.fill('Add a feature');
   await composer.press('End');
@@ -131,9 +136,11 @@ test('keeps the native caret pixel footprint identical when the pending color is
   await composer.press('End');
   // Keep the native caret visible in both captures without changing its dimensions.
   await composer.evaluate((element) => element.style.setProperty('caret-animation', 'manual'));
-  const hidden = await composer.screenshot({ caret: 'hide' });
+  // Finish the focus transition before comparing pixels behind the native caret.
+  const hidden = await composer.screenshot({ caret: 'hide', animations: 'disabled' });
   const normal = await composer.screenshot({
     caret: 'initial',
+    animations: 'disabled',
     path: testInfo.outputPath('caret-normal.png'),
   });
   await composer.evaluate((element) =>
@@ -141,6 +148,7 @@ test('keeps the native caret pixel footprint identical when the pending color is
   );
   const pending = await composer.screenshot({
     caret: 'initial',
+    animations: 'disabled',
     path: testInfo.outputPath('caret-pending.png'),
   });
   const footprints = await page.evaluate(

@@ -80,6 +80,23 @@ test('D1 rejects a stall, a reversal near bottom, and loss of settlement', () =>
   }
 });
 
+test('D1 waits for the final rendered preview but charges its delay to the deadline', () => {
+  for (const t of [450, 700]) {
+    const result = scoreBurstFollow({
+      events,
+      frames: [
+        { t: -100, st: 400, g: 0 },
+        { t: 10, st: 400, g: 0, finalUpdateRendered: false },
+        { t: 40, st: 401, g: 139, finalUpdateRendered: true },
+        { t, st: 540, g: 0, finalUpdateRendered: true },
+        { t: 900, st: 540, g: 0, finalUpdateRendered: true },
+      ],
+    });
+    assert.equal(result.status, t === 450 ? 'pass' : 'fail');
+    assert.equal(result.detail.settleAfterLastUpdateMs, t);
+  }
+});
+
 test('D1 requires arrival strictly before 700 ms and enough evidence to judge it', () => {
   const pending = frames.slice(0, -2);
   for (const [t, status] of [

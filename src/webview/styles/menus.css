@@ -995,8 +995,7 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light) .mcp-picker-item .dr
   width: 100%;
   border: 2px solid transparent;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--color-vscode-fg) 18%, var(--color-vscode-surface-raised))
-    padding-box;
+  background: var(--color-vscode-chat-scrollbar-thumb) padding-box;
 }
 
 .model-picker-item.selected {

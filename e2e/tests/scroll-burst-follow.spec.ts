@@ -11,22 +11,12 @@ type BurstFrame = { at: number; sampledAt: number; top: number; gap: number };
 type AppWrite = { frameAt: number; writtenAt: number; top: number };
 type LongTask = { startedAt: number; duration: number };
 
-/**
- * Steps that outran the follower's bounded catch-up speed. The sampler's callback runs before the
- * follower's in each frame, so a frame's movement appears in the next sample. Bound each step by
- * the interval of the frame that made it, not by the interval in which it was observed.
- */
-function findExcessiveSteps(
-  frames: Pick<BurstFrame, 'at' | 'top'>[],
-  followed: Pick<BurstFrame, 'at' | 'top'>[]
-) {
-  const start = frames.indexOf(followed[0]!);
+// Pre-paint samples include the movement made by this frame's animation callbacks.
+function findExcessiveSteps(followed: Pick<BurstFrame, 'at' | 'top'>[]) {
   return followed.slice(1).flatMap((frame, index) => {
-    const moved = followed[index]!;
-    const beforeMove = frames[start + index - 1];
-    // Without an earlier sample, allow only one ordinary 60 Hz frame.
-    const elapsed = beforeMove ? moved.at - beforeMove.at : 1_000 / 60;
-    const step = frame.top - moved.top;
+    const previous = followed[index]!;
+    const elapsed = frame.at - previous.at;
+    const step = frame.top - previous.top;
     const limit = 2.2 * Math.min(32, elapsed) + 2;
     return step > limit ? [{ at: frame.at, step, limit }] : [];
   });
@@ -74,17 +64,27 @@ function runFollowedEditBurst(page: Page, startWithPreview: boolean) {
     };
     const longTaskObserver = new PerformanceObserver((list) => recordLongTasks(list.getEntries()));
     longTaskObserver.observe({ type: 'longtask' });
-    let sampling = true;
-    const sample = (at: number) => {
+    // The follower can restart between updates, changing its order relative to a sampling rAF.
+    // Read once after all animation callbacks, before paint, even on a dropped frame.
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.style.cssText = 'position: fixed; width: 1px; height: 1px; visibility: hidden';
+    let at = 0;
+    const observer = new ResizeObserver(() => {
+      if (!at || frames.at(-1)?.at === at) return;
       frames.push({
         at,
         sampledAt: performance.now(),
         top: element.scrollTop,
         gap: element.scrollHeight - element.clientHeight - element.scrollTop,
       });
-      if (sampling) requestAnimationFrame(sample);
+    });
+    observer.observe(probe);
+    const sample = (timestamp: number) => {
+      at = timestamp;
+      probe.style.width = probe.style.width === '1px' ? '2px' : '1px';
+      sampling = requestAnimationFrame(sample);
     };
-    requestAnimationFrame(sample);
+    let sampling = requestAnimationFrame(sample);
 
     const info = {
       ...harness.getSessionMessages(sessionID).at(-1)!.info,
@@ -161,7 +161,9 @@ function runFollowedEditBurst(page: Page, startWithPreview: boolean) {
       const tail = frames.slice(-6);
       if (tail.length === 6 && tail.every((frame) => frame.gap <= 1)) break;
     }
-    sampling = false;
+    cancelAnimationFrame(sampling);
+    observer.disconnect();
+    probe.remove();
     recordLongTasks(longTaskObserver.takeRecords());
     longTaskObserver.disconnect();
     Reflect.deleteProperty(element, 'scrollTop');
@@ -213,15 +215,12 @@ for (const { name, moves, excessive } of [
   },
 ] satisfies { name: string; moves: [number, number][]; excessive: number[] }[]) {
   test(`bottom follow step bound ${name}`, () => {
-    let at = 0;
-    let top = 0;
-    const frames = moves.map(([elapsed, move]) => {
-      at += elapsed;
-      const frame = { at, top };
-      top += move;
-      return frame;
-    });
-    expect(findExcessiveSteps(frames, frames).map(({ step }) => step)).toEqual(excessive);
+    const frames = [{ at: 0, top: 0 }];
+    for (const [elapsed, move] of moves) {
+      const previous = frames.at(-1)!;
+      frames.push({ at: previous.at + elapsed, top: previous.top + move });
+    }
+    expect(findExcessiveSteps(frames).map(({ step }) => step)).toEqual(excessive);
   });
 }
 
@@ -271,7 +270,7 @@ for (const previewFirst of [false, true]) {
         followed[index - 1]!.top - 1
       );
     }
-    expect(findExcessiveSteps(frames, followed), JSON.stringify(summary)).toEqual([]);
+    expect(findExcessiveSteps(followed), JSON.stringify(summary)).toEqual([]);
     // Ordinary easing stays at 1,100 px/s after paced text, which needed over a second here.
     expect(summary.landedAfterMs, JSON.stringify(summary)).toBeLessThan(700);
   });

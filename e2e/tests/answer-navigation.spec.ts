@@ -85,9 +85,9 @@ test('modified wheel stays in the hovered historical answer, including momentum'
   const { first, last, row } = await openAnswer(page, 'history');
   await last.hover();
   await page.keyboard.down('ControlOrMeta');
-  await page.mouse.wheel(0, -100);
-  await page.mouse.wheel(0, -75);
-  await page.mouse.wheel(0, -42);
+  // Queue the fling together. Waiting for a browser round trip between deltas
+  // can turn momentum into three separate gestures on a slow renderer.
+  await Promise.all([-100, -75, -42].map((delta) => page.mouse.wheel(0, delta)));
   await page.keyboard.up('ControlOrMeta');
   await expectStart(first);
   await first.hover();
@@ -115,6 +115,30 @@ test.describe('Ctrl scrolling on Windows', () => {
       return event.defaultPrevented;
     }, distance);
   }
+
+  test('a delayed momentum event still belongs to the original wheel gesture', async ({ page }) => {
+    const { first, last } = await openAnswer(page, 'history');
+    await last.hover();
+    await page.keyboard.down('Control');
+    const consumed = await last.evaluate(async (paragraph) => {
+      const list = paragraph.closest('.interactive-list')!;
+      const wheel = (deltaY: number) =>
+        new WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY });
+      // Both events were generated together, but layout delayed delivery of the
+      // second until after the idle window and moved the answer out from under it.
+      const start = wheel(-100);
+      const momentum = wheel(-75);
+      paragraph.dispatchEvent(start);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      list.dispatchEvent(momentum);
+      const newGesture = wheel(-75);
+      list.dispatchEvent(newGesture);
+      return [start.defaultPrevented, momentum.defaultPrevented, newGesture.defaultPrevented];
+    });
+    await page.keyboard.up('Control');
+    expect(consumed).toEqual([true, true, false]);
+    await expectStart(first);
+  });
 
   test('leaves visible answers and preceding progress alone', async ({ page }) => {
     const { last, row } = await openAnswer(page, 'short');

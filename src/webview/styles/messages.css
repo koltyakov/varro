@@ -159,6 +159,7 @@
 }
 
 .interactive-item-entering .assistant-message-flow-item-streamed.measured-entrance-active {
+  height: auto;
   animation: none;
 }
 
@@ -880,7 +881,20 @@
   background: var(--color-vscode-surface-subtle-alt);
 }
 
+@property --streamed-assistant-item-remaining {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Grow in whole pixels so every step keeps the settled height's fraction. The row's
+   whole-pixel correction lands a frame late, and a changing fraction would leave a stale
+   one on the last frame that then shrinks the row. */
 .assistant-message-flow-item-streamed.measured-entrance-active {
+  height: max(
+    0px,
+    var(--streamed-assistant-item-height) - round(up, var(--streamed-assistant-item-remaining), 1px)
+  );
   min-height: 0;
   overflow: clip;
   animation: streamed-assistant-item-in 0.18s cubic-bezier(0.2, 0.75, 0.25, 1);
@@ -888,11 +902,11 @@
 
 @keyframes streamed-assistant-item-in {
   from {
-    height: 0;
+    --streamed-assistant-item-remaining: var(--streamed-assistant-item-height);
   }
 
   to {
-    height: var(--streamed-assistant-item-height);
+    --streamed-assistant-item-remaining: 0px;
   }
 }
 

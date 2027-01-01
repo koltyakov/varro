@@ -33,6 +33,8 @@ describe('joinDictation', () => {
     ['Earlier ', 'new ones', 'later', 'Earlier new ones later'],
     ['Earlier', ', then this', '. Later', 'Earlier, then this. Later'],
     ['\u4f60\u597d', '\u4e16\u754c', '', '\u4f60\u597d\u4e16\u754c'],
+    ['Earlier\u200b', 'new ones', '\u200blater', 'Earlier\u200bnew ones\u200blater'],
+    ['Earlier\u2060', 'new ones', '\u2060later', 'Earlier\u2060new ones\u2060later'],
   ])('puts the needed spaces around words after "%s"', (before, words, after, text) => {
     const joined = joinDictation(before, words, after);
     expect(joined.text).toBe(text);

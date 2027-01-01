@@ -134,6 +134,32 @@ export class BottomFollowMotion {
     if (this.target !== null) this.target += offset;
   }
 
+  canStartPreviewCatchUp(lagPx: number): boolean {
+    return (
+      !this.burst &&
+      this.target !== null &&
+      this.position !== null &&
+      this.target - this.position <= lagPx
+    );
+  }
+
+  /** A preview can commit after the spring's tick but before paint. Give the
+   * first new pixel to that frame and keep bounded catch-up until settlement. */
+  beginPreviewCatchUp(top: number, target: number, lagPx: number): boolean {
+    if (
+      this.position === null ||
+      this.target === null ||
+      !this.canStartPreviewCatchUp(lagPx) ||
+      Math.abs(top - this.position) > 1.5 ||
+      target - this.target <= lagPx
+    )
+      return false;
+    this.burst = true;
+    this.position = Math.max(this.position, top + 1);
+    this.target = target;
+    return true;
+  }
+
   /**
    * `maxLagPx` is the preferred lag for paced text. Catch-up bounds speed and upward
    * acceleration, allowing temporary extra lag rather than snapping after a burst.
@@ -177,8 +203,14 @@ export class BottomFollowMotion {
       this.burst = true;
     }
     this.target = target;
-    const lagPx = maxLagPx ?? (this.burst ? burstLagPx : undefined);
-    const elapsed = Math.min(32, Math.max(1, elapsedMs));
+    // Paced text can trail by a line or two. An edit burst has already fallen
+    // behind, so keep braking toward the bottom instead of a point 64 px above it.
+    const lagPx = this.burst && burstLagPx !== undefined ? 0 : maxLagPx;
+    // At low refresh rates the spring needs the time between frames to settle.
+    // Keep the first step gentle and retain the 32 ms displacement cap on every frame.
+    const maxStepMs = 32;
+    const elapsed = Math.min(this.frameSpeed > 0 ? 96 : maxStepMs, Math.max(1, elapsedMs));
+    const stepMs = Math.min(maxStepMs, elapsed);
     const omega = 2 / smoothTimeMs;
     const offset = -Math.min(distance, maxSpeedPxPerMs * smoothTimeMs);
     const destination = this.position - offset;
@@ -199,22 +231,28 @@ export class BottomFollowMotion {
       // Limit the actual frame speed, not the spring's end velocity. Apply this across
       // both branches so crossing the lag threshold cannot restart at catch-up speed.
       const maxAccelerationPxPerMs2 = 0.006;
-      // Brake before a burst ends. v² = 2ad gives the stopping speed at
-      // this distance; use the average speed over the frame.
+      // v² = 2ad gives the stopping speed at this distance. Average braking
+      // over the capped travel step so a dropped frame doesn't brake twice.
       const braking = 0.014;
-      const stoppingSpeed = Math.sqrt(2 * braking * distance) - (braking * elapsed) / 2;
+      const brakeFrom = Math.sqrt(2 * braking * distance);
+      const stoppingSpeed =
+        brakeFrom <= braking * elapsed ? distance / elapsed : brakeFrom - (braking * stepMs) / 2;
       const speedLimit = Math.min(
         maxCatchupSpeedPxPerMs,
         stoppingSpeed,
         this.frameSpeed + maxAccelerationPxPerMs2 * elapsed
       );
-      const limited = start + speedLimit * elapsed;
+      const limited = start + Math.min(maxCatchupSpeedPxPerMs * stepMs, speedLimit * elapsed);
       if (this.position > limited) {
         this.position = Math.max(top, limited);
         this.velocity = (this.position - start) / elapsed;
       }
+    } else if (elapsed > maxStepMs) {
+      this.position = Math.min(this.position, start + maxSpeedPxPerMs * maxStepMs);
     }
-    this.frameSpeed = Math.max(0, (this.position - start) / elapsed);
+    // The first step and long frames can use less spring time than real time.
+    // Bound the next acceleration from the speed the reader actually saw.
+    this.frameSpeed = Math.max(0, (this.position - start) / Math.max(1, elapsedMs));
     if (target - this.position <= 1) {
       this.reset();
       return target;

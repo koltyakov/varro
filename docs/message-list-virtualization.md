@@ -348,14 +348,20 @@ the unchanged boundary.
   Steering belongs to its original turn across intervening activity, segments and prefetched pages.
   Option/Alt shows `1`, `1.1`, `1.2`, then `2` for the next prompt. Reset steering ordinals per turn.
   Keep steering colors neutral and badges muted, including image captions.
+  Long delivered steers share the prompt's six-line preview and Show more control. Keep
+  them read-only and let the transcript own vertical scrolling when expanded.
 - Automatic notices, generated follow-up actions and child handoffs never split or number a turn.
   Skip `originSessionID` messages even in queue mode for numbering, collision, navigation and boundary
   prefetch. Keep the preceding local prompt sticky through these rows. Exclude prompts at or after
   staged rewind, including unloaded ones, and cancel their jumps.
-- Search cached prompts in order. Prefetch past empty and ineligible entries until a previewable
-  original or history start, without moving the transcript cursor or inserting rows. Share matching
-  in-flight pages without delaying scroll pagination. A new selection owns its search even when
-  reusing a page. This must work on cold open without input.
+- Search cached prompts in order, past empty and ineligible entries, without moving the transcript
+  cursor or inserting rows. Share matching in-flight pages without delaying scroll pagination. A new
+  selection owns its search even when reusing a page.
+- Opening or syncing a chat prefetches nothing older if its window contains a previewable original
+  after the first row. The first row can be steering whose turn starts earlier. Otherwise search
+  at most 400 rows above the transcript without input, counted across syncs. Once the reader scrolls
+  up to rows whose original is still unknown, continue until it is found or history starts. Manual
+  lookups never join the limited search.
 - Show absolute numbers only after the current window's prompt cursor is exhausted. Until then use
   rail previews. Keep rail and badge numbers identical and select by ID. Failure or invalidation
   hides counters until a later modifier hold retries. Reset readiness immediately on window reset,
@@ -491,12 +497,16 @@ Ease measured growth, including standalone blocks and delayed layout. An append 
 its original destination. Hand later growth to ordinary follow from the current position. A newer
 downward gesture sets a floor. Preserve velocity and fractional progress across arrivals, publish
 steps that round to a new pixel and reset momentum on interruption. Use animation-frame timestamps.
+On slow displays let a moving spring integrate up to 96 ms between frames. Limit its first tick
+and each frame's travel to 32 ms at the applicable speed. Brake a burst toward the bottom through
+its last 64 px.
 
 | Case | Motion |
 | --- | --- |
 | Ordinary growth, including one tall block | Critically damped, 220 ms smoothing, up to 1,100 px/s. |
 | Paced text | Target at most 64 px lag, catch up to 2,200 px/s. Limit speed increases across both branches to 6,000 px/s². Allow temporary excess lag without snapping. |
 | Sustained burst | If already over 64 px behind and growth over 1 px takes the gap beyond `1,100 px/s × 220 ms`, retain bounded catch-up through completion. Count coalesced growth even if pacing just expired. |
+| Repeated edit previews | When a later preview in the same reply adds over 64 px while the previous glide is within 64 px of its target, advance one pixel before paint and retain bounded catch-up. Respect scroll ownership and bottom reserves. A lone preview stays on ordinary easing. |
 | Preview before prose | At preview commit hand a nearly empty append to the spring. Count at most one idle step. Preserve input, history and pending-preview ownership. |
 | Final step | Land immediately within 2 px. Finish the spring even at a rounded 1 px before declaring settlement. |
 | Reduced motion | Land in one step on the next animation frame after spacers commit. Initial placement and clamp corrections remain immediate. |

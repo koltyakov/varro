@@ -127,6 +127,7 @@ const SCENARIO_NAMES = [
   'diff-preview-large-transcript',
   'assistant-heavy-history',
   'cold-large-history',
+  'sparse-prompt-history',
   'compact-pagination-anchor',
   'incident-delayed-image-history',
   'mixed-small-transcript',
@@ -4535,6 +4536,42 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     return state;
   }
 
+  if (name === 'sparse-prompt-history') {
+    const session = makeSession(
+      'session-sparse-prompt-history',
+      'Long turn with few prompts',
+      BASE_TIME - 500
+    );
+    const latest = new URLSearchParams(window.location.search).get('latestPrompt');
+    const prompts = latest === 'none' ? [773, 1222, 1295] : [23, 773, 1222, 1295];
+    const total = 1_298;
+    const messages = Array.from({ length: total }, (_, index) => {
+      const fromEnd = total - index;
+      const id = `message-sparse-${fromEnd}`;
+      const createdAt = BASE_TIME - fromEnd * 1_000;
+      if (prompts.includes(fromEnd)) {
+        const user = makeUserMessage(session.id, id, [`Prompt ${fromEnd} from the end`], createdAt);
+        // The prompts between the oldest and the newest never start a turn.
+        if (user.info.role === 'user') {
+          if (fromEnd === 1222 || (fromEnd === 23 && latest === 'steer'))
+            user.info.delivery = 'steer';
+          if (fromEnd === 773 || (fromEnd === 23 && latest === 'followup'))
+            user.info.followupTitle = 'Run the tests';
+        }
+        return user;
+      }
+      return makeAssistantMessage(
+        session.id,
+        id,
+        `message-sparse-${fromEnd < 23 ? 23 : 1295}`,
+        `Step ${fromEnd} from the end. ${'The same row has to stay in place. '.repeat(fromEnd % 9)}`,
+        createdAt
+      );
+    });
+    openOnlySession(state, session, messages);
+    return state;
+  }
+
   if (name === 'cold-large-history') {
     const session = makeSession(
       'session-cold-large-history',
@@ -6917,11 +6954,12 @@ async function handleApiRequest(
       }));
     }
 
-    const configuredPageSize = Number(
-      new URLSearchParams(window.location.search).get('messagePageSize')
-    );
-    const limit = Math.max(1, configuredPageSize || Number(url.searchParams.get('limit')) || 50);
     const before = url.searchParams.get('before');
+    const options = new URLSearchParams(window.location.search);
+    const configuredPageSize =
+      (before === null && Number(options.get('firstMessagePageSize'))) ||
+      Number(options.get('messagePageSize'));
+    const limit = Math.max(1, configuredPageSize || Number(url.searchParams.get('limit')) || 50);
     if (before === null) {
       state.latestMessageRequestCounts[sessionId] =
         (state.latestMessageRequestCounts[sessionId] ?? 0) + 1;

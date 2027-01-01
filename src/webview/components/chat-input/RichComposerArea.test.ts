@@ -1186,35 +1186,101 @@ describe('RichComposerArea', () => {
     expect(onRemoveChip).toHaveBeenCalledWith('session:ses_auth');
   });
 
-  it('maps chip-end offsets onto the invisible caret spacer after the chip', () => {
-    const editor = document.createElement('div');
-    const chip = document.createElement('span');
-    chip.dataset.chipMarker = '@README.md';
-    const spacer = document.createTextNode('\u200B');
+  describe.each([
+    ['U+200B', '\u200B'],
+    ['U+2060', '\u2060'],
+  ])('with a %s caret spacer', (_name, spacerText) => {
+    it('maps chip-end offsets onto the invisible caret spacer after the chip', () => {
+      const editor = document.createElement('div');
+      const chip = document.createElement('span');
+      chip.dataset.chipMarker = '@README.md';
+      const spacer = document.createTextNode(spacerText);
 
-    editor.appendChild(chip);
-    editor.appendChild(spacer);
+      editor.appendChild(chip);
+      editor.appendChild(spacer);
 
-    expect(findNodeAtOffset(editor, '@README.md'.length)).toEqual({ node: spacer, offset: 1 });
+      expect(findNodeAtOffset(editor, '@README.md'.length)).toEqual({ node: spacer, offset: 1 });
+      expect(extractText(editor)).toBe('@README.md');
+    });
+
+    it('maps offsets after a chip spacer onto following typed text', () => {
+      const editor = document.createElement('div');
+      const chip = document.createElement('span');
+      chip.dataset.chipMarker = '[Image]';
+      const spacerAndText = document.createTextNode(`${spacerText} hello`);
+
+      editor.appendChild(chip);
+      editor.appendChild(spacerAndText);
+
+      expect(findNodeAtOffset(editor, '[Image]'.length + 1)).toEqual({
+        node: spacerAndText,
+        offset: 2,
+      });
+      expect(findNodeAtOffset(editor, '[Image]'.length + 6)).toEqual({
+        node: spacerAndText,
+        offset: 7,
+      });
+      expect(extractText(editor)).toBe('[Image] hello');
+    });
+
+    it('skips the spacer when mapping offsets inside nested editable text', () => {
+      const editor = document.createElement('div');
+      const nested = document.createElement('span');
+      const nestedText = document.createTextNode(`${spacerText}ab`);
+      const trailingText = document.createTextNode(`c${spacerText}d`);
+      nested.append(nestedText);
+      editor.append(nested, trailingText);
+
+      expect(findNodeAtOffset(editor, 0)).toEqual({ node: nestedText, offset: 1 });
+      expect(findNodeAtOffset(editor, 4)).toEqual({ node: trailingText, offset: 3 });
+      expect(extractText(editor)).toBe('abcd');
+    });
   });
 
-  it('maps offsets after a chip spacer onto following typed text', () => {
-    const editor = document.createElement('div');
-    const chip = document.createElement('span');
-    chip.dataset.chipMarker = '[Image]';
-    const spacerAndText = document.createTextNode('\u200B hello');
-
-    editor.appendChild(chip);
-    editor.appendChild(spacerAndText);
-
-    expect(findNodeAtOffset(editor, '[Image]'.length + 1)).toEqual({
-      node: spacerAndText,
-      offset: 2,
+  it('joins text to a session reference but keeps a breakable spacer after a file chip', () => {
+    const session = 'session:ses_auth';
+    const file = '@README.md';
+    const value = `${session}; ${file}; end`;
+    renderComposer({
+      value,
+      cursorOffset: value.length,
+      chips: [
+        authSessionChip(session),
+        { id: file, type: 'mention-file', label: 'README.md', icon: 'file', textMarker: file },
+      ],
     });
-    expect(findNodeAtOffset(editor, '[Image]'.length + 6)).toEqual({
-      node: spacerAndText,
-      offset: 7,
+
+    const editor = container!.querySelector<HTMLElement>('.rich-composer')!;
+    expect(editor.querySelector('.composer-session-reference')?.nextSibling?.textContent).toBe(
+      '\u2060; '
+    );
+    expect(editor.querySelector('.inline-chip')?.nextSibling?.textContent).toBe('\u200B; end');
+    expect(extractText(editor)).toBe(value);
+  });
+
+  it('crosses an atomic chip that directly follows a session reference', () => {
+    const session = 'session:ses_auth';
+    const file = '@README.md';
+    renderComposer({
+      value: `${session}${file}`,
+      cursorOffset: `${session}${file}`.length,
+      chips: [
+        authSessionChip(session),
+        { id: file, type: 'mention-file', label: 'README.md', icon: 'file', textMarker: file },
+      ],
     });
+
+    const editor = container!.querySelector<HTMLElement>('.rich-composer')!;
+    const sessionSpacer = editor.querySelector('.composer-session-reference')!.nextSibling;
+    const end = findNodeAtOffset(editor, `${session}${file}`.length)!;
+    setCollapsedSelection(end.node, end.offset);
+    flushSolid();
+    pressKey(editor, { key: 'ArrowLeft' });
+    flushSolid();
+
+    expect(sessionSpacer?.textContent).toBe('\u2060');
+    expect(window.getSelection()?.focusNode).toBe(sessionSpacer);
+    expect(window.getSelection()?.focusOffset).toBe(1);
   });
 
   it('maps offsets beyond a nested editable span onto following text', () => {

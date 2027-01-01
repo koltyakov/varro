@@ -5,6 +5,12 @@ import { expect } from '@playwright/test';
 // Keep the normal assertion timeout and tolerances; only sample settlement more often.
 export const STREAMING_SCROLL_POLL_OPTIONS = { intervals: [16, 32, 50] };
 
+export async function readClipboardText(page: Page): Promise<string> {
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  // Windows converts LF to CRLF on the way through the system clipboard.
+  return process.platform === 'win32' ? text.replaceAll('\r\n', '\n') : text;
+}
+
 export async function waitForHarnessStartup(page: Page): Promise<void> {
   await expect
     .poll(() =>

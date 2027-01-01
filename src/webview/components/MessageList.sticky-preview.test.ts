@@ -628,6 +628,42 @@ describe('shouldShowStickyUserMessagePreview', () => {
     flushSolid();
   });
 
+  it('looks for an older prompt once the reader scrolls up and bounds its retries', async () => {
+    const animationFrames = installQueuedAnimationFrameMocks();
+    setState(storePath('activeSessionId', 'session-1'));
+    setSessionHistoryPromptCursor('session-1', 'cursor-root');
+    replaceMessages([
+      { info: assistantMessage('answer'), parts: [textPart('answer-text', 'Visible response')] },
+    ]);
+    flushSolid();
+    const messagesSpy = vi
+      .spyOn(client.session, 'messages')
+      .mockRejectedValue(new Error('Connection lost'));
+    mockElementRects(() => new DOMRect(0, 0, 500, 500));
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 500, scrollHeight: 900 });
+    const settle = async () => {
+      for (let turn = 0; turn < 40; turn += 1) {
+        flushFrame(animationFrames);
+        await Promise.resolve();
+      }
+    };
+    await settle();
+    expect(messagesSpy).not.toHaveBeenCalled();
+
+    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100 }));
+    list.scrollTop = 200;
+    list.dispatchEvent(new Event('scroll'));
+    await settle();
+    expect(messagesSpy.mock.calls.map(([, options]) => options?.before)).toEqual([
+      'cursor-root',
+      'cursor-root',
+      'cursor-root',
+    ]);
+    animationFrames.restore();
+    flushSolid();
+  });
+
   it('loads and scrolls to a sticky prompt behind a truncated history boundary', async () => {
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();

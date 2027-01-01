@@ -11,6 +11,56 @@ import {
 } from './scrolling';
 
 describe('bottom follow motion', () => {
+  it.each([50, 64, 83, 96, 125])('bounds acceleration after a slow first frame of %i ms', (dt) => {
+    const motion = new BottomFollowMotion();
+    const first = motion.next(0, 1300, dt, 64);
+    const second = motion.next(first, 1300, dt, 64);
+    expect((second - first) / dt - first / dt).toBeLessThanOrEqual(0.006 * dt + 1e-9);
+  });
+
+  it.each([64, 83, 100, 125])('settles the trailing glide after slow %i ms frames', (elapsed) => {
+    const motion = new BottomFollowMotion();
+    let top = motion.next(0, 180, 16);
+    for (let time = elapsed; time <= 1_500; time += elapsed) {
+      const next = motion.next(top, 180, elapsed);
+      expect(next).toBeGreaterThanOrEqual(top);
+      expect(next - top).toBeLessThanOrEqual(1.1 * 32 + 1);
+      top = Math.round(next);
+    }
+    expect(top).toBe(180);
+  });
+
+  it.each([800, 810, 850])('brakes through the final 64 px of a %i px burst at 20 Hz', (target) => {
+    const motion = new BottomFollowMotion();
+    let top = Math.round(motion.next(0, 200, 50, undefined, 64));
+    for (let time = 0; time < 700; time += 50) {
+      const next = Math.round(motion.next(top, target, 50, undefined, 64));
+      expect(next - top).toBeLessThanOrEqual(71);
+      if (top < target) expect(next).toBeGreaterThan(top);
+      top = next;
+    }
+    expect(top).toBe(target);
+  });
+
+  it('keeps a slow edit burst within the follow deadline after the last update', () => {
+    const motion = new BottomFollowMotion();
+    let top = 0;
+    let target = 0;
+    for (let frame = 0; frame < 12; frame++) {
+      target += 75;
+      const next = motion.next(top, target, 80, undefined, 64);
+      expect(next - top).toBeLessThanOrEqual(2.2 * 32 + 1);
+      top = next;
+    }
+    for (let frame = 0; frame < 8; frame++) {
+      const next = motion.next(top, target, 80, undefined, 64);
+      expect(next).toBeGreaterThanOrEqual(top);
+      expect(next - top).toBeLessThanOrEqual(2.2 * 32 + 1);
+      top = next;
+    }
+    expect(top).toBe(target);
+  });
+
   it('starts gently, bounds speed, and settles without reversing', () => {
     const motion = new BottomFollowMotion();
     let top = 0;
@@ -347,6 +397,46 @@ describe('bottom follow motion', () => {
       return positions;
     });
     expect(steady[1]).toEqual(steady[0]);
+  });
+
+  it.each([60, 120])('follows another preview during the last pixels of a glide at %i Hz', (hz) => {
+    const motion = new BottomFollowMotion();
+    const elapsed = 1000 / hz;
+    let top = 0;
+    // Each preview adds 140 px. The next arrives about 510 ms later, while
+    // the first is still easing through its last 8 px.
+    for (let frame = 0; frame < Math.round(510 / elapsed); frame++) {
+      top = Math.round(motion.next(top, 140, elapsed, undefined, 64));
+    }
+    expect(140 - top).toBeGreaterThan(2);
+    expect(140 - top).toBeLessThan(12);
+    const before = top;
+    if (motion.beginPreviewCatchUp(top, 280, 64)) top++;
+    expect(top).toBe(before + 1);
+    expect(motion.beginPreviewCatchUp(top, 280, 64)).toBe(false);
+    let time = 0;
+    while (top < 280 && time < 700) {
+      const next = Math.round(motion.next(top, 280, elapsed, undefined, 64));
+      expect(next).toBeGreaterThanOrEqual(top);
+      expect(next - top).toBeLessThanOrEqual(Math.ceil(2.2 * elapsed));
+      if (280 - next > 64) expect(next).toBeGreaterThan(top);
+      top = next;
+      time += elapsed;
+    }
+    expect(top).toBe(280);
+    expect(time).toBeLessThan(700);
+  });
+
+  it('leaves idle, small, already lagging and interrupted motion to their owners', () => {
+    const motion = new BottomFollowMotion();
+    expect(motion.beginPreviewCatchUp(0, 140, 64)).toBe(false);
+    let top = motion.next(0, 140, 16);
+    expect(motion.beginPreviewCatchUp(top, 280, 64)).toBe(false);
+    for (let i = 0; i < 28; i++) top = motion.next(top, 140, 16);
+    expect(motion.beginPreviewCatchUp(top, 141, 64)).toBe(false);
+    expect(motion.beginPreviewCatchUp(top - 10, 280, 64)).toBe(false);
+    motion.reset();
+    expect(motion.beginPreviewCatchUp(top, 280, 64)).toBe(false);
   });
 
   it('leaves burst catch-up when another owner moves the viewport', () => {

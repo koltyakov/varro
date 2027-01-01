@@ -120,15 +120,10 @@
     var(--color-vscode-fg) 2%,
     var(--color-vscode-list-bg)
   );
-  --color-vscode-chat-scrollbar-thumb: color-mix(
-    in srgb,
-    var(--color-vscode-fg) 5%,
-    var(--color-vscode-list-bg)
-  );
-  --color-vscode-chat-scrollbar-thumb-desktop: color-mix(
-    in srgb,
-    var(--color-vscode-fg) 10%,
-    var(--color-vscode-list-bg)
+  /* Use the editor's hovered thumb color whenever the scrollbar is visible. */
+  --color-vscode-chat-scrollbar-thumb: var(
+    --vscode-scrollbarSlider-hoverBackground,
+    color-mix(in srgb, var(--color-vscode-fg) 35%, var(--color-vscode-list-bg))
   );
   --color-vscode-input-surface: color-mix(
     in srgb,
@@ -676,12 +671,13 @@ body:is(.vscode-light, .vscode-high-contrast-light)
   background: var(--color-vscode-bg);
 }
 
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) {
+  --color-vscode-chat-scrollbar-thumb: var(--color-vscode-fg);
+}
+
 @layer base {
   * {
-    --scrollbar-thumb-color: var(
-      --vscode-scrollbarSlider-background,
-      color-mix(in srgb, var(--color-vscode-fg) 10%, transparent)
-    );
+    --scrollbar-thumb-color: var(--color-vscode-chat-scrollbar-thumb);
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb-color) transparent;
   }

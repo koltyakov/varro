@@ -349,6 +349,93 @@ async function installPartialDiffTail(
 }
 
 test.describe('diff preview anchoring', () => {
+  test('hiding a viewport full of previews keeps the running patch in view', async ({ page }) => {
+    // The first cold harness load can take over 15 seconds on a busy worker.
+    test.setTimeout(45_000);
+    await page.setViewportSize({ width: 486, height: 808 });
+    await page.goto(
+      '/e2e/harness/index.html?scenario=diff-preview-large-transcript&expandedActivity=1&diffPreviewTurns=110&windowed=1'
+    );
+    const list = page.locator('.interactive-list');
+    await expect(list).toBeVisible({ timeout: 30_000 });
+    await expect(list).not.toHaveClass(/is-session-hydrating/);
+    const id = 'message-diff-preview-assistant-109';
+    const patch = [
+      '*** Begin Patch',
+      ...Array.from({ length: 12 }, (_, file) =>
+        [
+          `*** Add File: src/feature${file}.ts`,
+          ...Array.from(
+            { length: 18 },
+            (_unused, line) => `+export const check${file}_${line} = ${line};`
+          ),
+        ].join('\n')
+      ),
+      '*** End Patch',
+    ].join('\n');
+    await updateDiffPreviewWithPatch(page, id, patch);
+    const row = list.locator(`[data-msg-id="${id}"]`);
+    await expect(row.locator('.diff-view-file')).toHaveCount(12);
+    await list.press('End');
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
+    await list.hover({ position: { x: 6, y: 280 } });
+    await page.mouse.wheel(0, -580);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(570);
+    await waitForAnimationFrames(page, 25);
+    const recording = await list.evaluateHandle((el, messageId) => {
+      const sample = () => {
+        const view = el.getBoundingClientRect();
+        const patchRow = el.querySelector(`[data-msg-id="${messageId}"]`);
+        const rect = patchRow?.getBoundingClientRect();
+        return {
+          previews: patchRow?.querySelectorAll('.diff-view-file').length,
+          top: rect ? rect.top - view.top : null,
+          bottom: rect ? rect.bottom - view.top : null,
+          viewport: el.clientHeight,
+          reserve:
+            el.querySelector('.append-scroll-bottom-reserve')?.getBoundingClientRect().height ?? 0,
+          scrollTop: el.scrollTop,
+          height: el.scrollHeight,
+        };
+      };
+      // Take the baseline before Playwright can post Hide, even on a busy renderer.
+      const samples = [sample()];
+      const record = async () => {
+        let hidden = 0;
+        for (let frame = 0; frame < 120 && hidden < 40; frame++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+          const current = sample();
+          samples.push(current);
+          if (current.previews === 0) hidden++;
+        }
+        return samples;
+      };
+      return { done: record() };
+    }, id);
+    await setShowFileDiffs(page, false);
+    const frames = await recording.evaluate((probe) => probe.done);
+    await recording.dispose();
+    expect(frames[0]?.previews).toBe(12);
+    expect(frames[0]?.top).toBeLessThan(0);
+    expect(frames[0]?.bottom).toBeGreaterThan(frames[0]!.viewport);
+    expect(frames.filter((frame) => frame.previews === 0)).toHaveLength(40);
+    expect(
+      frames.find(
+        (frame) =>
+          frame.top === null ||
+          frame.top >= frame.viewport ||
+          frame.bottom === null ||
+          frame.bottom <= 0
+      )
+    ).toBeUndefined();
+    expect(frames.at(-1)?.reserve).toBe(0);
+    // Clamping to the remaining content must not restore follow.
+    await setShowFileDiffs(page, true);
+    await expect(row.locator('.diff-view-file')).toHaveCount(12);
+    await waitForAnimationFrames(page, 15);
+    expect(await getListDistanceFromBottom(page)).toBeGreaterThan(580);
+  });
+
   test('Show diffs keeps sibling rounding at the bottom when an empty step arrives', async ({
     page,
   }) => {

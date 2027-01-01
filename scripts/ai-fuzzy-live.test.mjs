@@ -42,6 +42,7 @@ import {
   shouldRetryNestedHandoff,
   summarizeCanonicalDelivery,
   summarizeQueuedDelivery,
+  waitForQueuedRows,
   resolveLiveModel,
   validateLiveModel,
   verifyActionEffect,
@@ -175,6 +176,8 @@ test('composer verification preserves line breaks and logical attachment markers
     assert.equal(await controller.readComposerText(), '');
     editor.innerHTML = '<span data-chip-marker="@src/file.ts">file.ts</span>\u200B tail';
     assert.equal(await controller.readComposerText(), '@src/file.ts tail');
+    editor.innerHTML = '<span data-chip-marker="session:ses_auth">Auth</span>\u2060; tail';
+    assert.equal(await controller.readComposerText(), 'session:ses_auth; tail');
   } finally {
     dom.window.close();
   }
@@ -606,6 +609,9 @@ test('AI-08 requests an edit long enough to expose Expand changes', () => {
   });
   assert.match(retry, /especially clear.*expandable diff control/);
   assert.match(retry, /or more contiguous lines/);
+  assert.match(ai08, /only packages\/util\/src\/encode\.test\.ts/);
+  assert.match(ai08, /three separate.*Unicode.*boundaries.*malformed/);
+  assert.match(retry, /only packages\/util\/src\/encode\.test\.ts/);
   assert.doesNotMatch(buildLivePrompt({ seed: 'abc', attempt: 1 }), /contiguous lines/);
 });
 
@@ -2266,6 +2272,21 @@ test('records only verified action effects', () => {
   );
 });
 
+test('waits for the webview to catch up with the sash without repeating the drag', async () => {
+  const widths = [360, 540, 720];
+  const drags = [];
+  const [result] = await executeActionPlan(
+    { captureActionState: () => ({ width: widths.shift() }) },
+    [{ step: 30, action: 'resize sidebar', width: 720 }],
+    '',
+    1234,
+    { resizeSidebar: (port, width) => drags.push([port, width]) }
+  );
+  assert.deepEqual(drags, [[1234, 720]]);
+  assert.equal(result.executed, true);
+  assert.equal(result.after.width, 720);
+});
+
 test('a measured sidebar width must change and reach the requested destination', () => {
   const resize = (before, after) =>
     verifyActionEffect(
@@ -3389,6 +3410,19 @@ test('requires exact queue IDs, owner, session, and displayed count for a handof
   assert.equal(queueHandoffMatches(sample, ['q1', 'q2'], 'sidebar', 2, 'root'), true);
   assert.equal(queueHandoffMatches(sample, ['q1'], 'sidebar', 2, 'root'), false);
   assert.equal(queueHandoffMatches(sample, ['q1', 'q2'], 'editor-1', 2, 'root'), false);
+});
+
+test('waits for queued rows to mount and preserves even a transient duplicate', async () => {
+  const delivery = { userIds: ['u1', 'u2'], assistantIds: ['a1', 'a2'] };
+  const first = [0, 0, 0, 0];
+  const latest = [0, 1, 0, 1];
+  const all = [1, 1, 1, 1];
+  const duplicate = [2, 0, 1, 0];
+  const controller = (...samples) => ({ evaluate: () => samples.shift() });
+  assert.deepEqual(await waitForQueuedRows(controller(first, latest), delivery, true), latest);
+  assert.deepEqual(await waitForQueuedRows(controller(latest, all), delivery, false), all);
+  assert.deepEqual(await waitForQueuedRows(controller(duplicate, all), delivery, true), duplicate);
+  assert.deepEqual(await waitForQueuedRows(controller(first), delivery, false, 0), first);
 });
 
 test('requires clean linked assistants and exact response markers for queued delivery', () => {

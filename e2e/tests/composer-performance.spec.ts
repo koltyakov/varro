@@ -141,9 +141,10 @@ for (const count of [20, 10_000]) {
       const text = 'Typing stays responsive as this conversation grows. '.repeat(2);
       await editor.pressSequentially(text, { delay: 12 });
       await expect(editor).toHaveText(text);
-      await page.waitForTimeout(100);
-      const samples = await recorder.evaluate((inputRecorder) => {
+      const samples = await recorder.evaluate(async (inputRecorder) => {
         inputRecorder.stop();
+        // This callback runs after every pending input sample, even on a slow frame.
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         return inputRecorder.samples;
       });
       await recorder.dispose();

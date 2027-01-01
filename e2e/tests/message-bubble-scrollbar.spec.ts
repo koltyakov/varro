@@ -308,110 +308,116 @@ test('shows chips on their own with an image or whitespace and no user prose', a
   ).toBeVisible();
 });
 
-test('keeps visible mentions inline and clipped attachments above image tiles', async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 440, height: 850 });
-  const text =
-    'Read @notes.txt first.\n' +
-    'Check the reconnect flow.\n'.repeat(12) +
-    'Explain [Terminal selection] and [Image 1].';
-  const message = prompt(1, text);
-  const ids = { sessionID: session.id, messageID: message.info.id };
-  message.parts.push(
-    {
-      ...ids,
-      id: 'terminal',
-      type: 'text',
-      text: '[Selection from terminal zsh]\n```text\nnpm test\nfailed output\n```',
-    },
-    {
-      ...ids,
-      id: 'notes',
-      type: 'file',
-      filename: 'notes.txt',
-      mime: 'text/plain',
-      url: 'data:text/plain;base64,bm90ZXM=',
-    },
-    {
-      ...ids,
-      id: 'image',
-      type: 'file',
-      filename: 'Image 1',
-      mime: 'image/png',
-      url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
-    }
-  );
-  await installPlaybackCapture(page, { session, initialMessages: [message] });
-  await page.goto('/e2e/harness/index.html?scenario=session-playback');
-  const card = page.locator('[data-msg-id="prompt-1"] .user-message-card');
-  const bubble = card.locator('.user-message-image-text-bubble');
-  const rail = card.locator('.message-attachments-leading');
-  const tile = card.locator('.user-message-image-tile');
-  const terminal = rail.getByRole('button', { name: /zsh/ });
-  const notes = bubble.getByRole('button', { name: 'notes.txt', exact: true });
-  const checkOrder = async (expanded = false) => {
-    await expect(notes).toBeVisible();
-    await expect(card).toHaveCSS('padding-bottom', '0px');
-    await expect(bubble).toHaveCSS('padding-bottom', '6px');
-    await expect(bubble.locator('.prompt-actions button')).toHaveCount(1);
-    const image = await tile.boundingBox();
-    expect(image!.y + image!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
-    if (expanded) {
-      await expect(rail).toHaveCount(0);
-      return;
-    }
-    await expect(card.locator('.message-file-attachments')).toHaveCount(1);
-    await expect(rail.locator('.message-attachment-chip')).toHaveCount(1);
-    await expect(terminal).toBeVisible();
-    const strip = await rail.boundingBox();
-    expect(strip!.y + strip!.height).toBeLessThanOrEqual(image!.y);
-  };
-  await checkOrder();
-  const opened: string[] = [];
-  await page.exposeFunction('recordOpen', (value: string) => opened.push(value));
-  await page.evaluate(() => {
-    // SAFETY: The callback is installed in this isolated playback page.
-    const host = window as typeof window & {
-      recordOpen(text: string): Promise<void>;
+// Windows uses normal line height for Segoe UI labels, which makes the chips shorter.
+for (const labelLineHeight of ['inherit', 'normal']) {
+  test(`keeps visible mentions inline and clipped attachments above image tiles with ${labelLineHeight} label line height`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 440, height: 850 });
+    const text =
+      'Read @notes.txt first.\n' +
+      'Check the reconnect flow.\n'.repeat(12) +
+      'Explain [Terminal selection] and [Image 1].';
+    const message = prompt(1, text);
+    const ids = { sessionID: session.id, messageID: message.info.id };
+    message.parts.push(
+      {
+        ...ids,
+        id: 'terminal',
+        type: 'text',
+        text: '[Selection from terminal zsh]\n```text\nnpm test\nfailed output\n```',
+      },
+      {
+        ...ids,
+        id: 'notes',
+        type: 'file',
+        filename: 'notes.txt',
+        mime: 'text/plain',
+        url: 'data:text/plain;base64,bm90ZXM=',
+      },
+      {
+        ...ids,
+        id: 'image',
+        type: 'file',
+        filename: 'Image 1',
+        mime: 'image/png',
+        url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==',
+      }
+    );
+    await installPlaybackCapture(page, { session, initialMessages: [message] });
+    await page.goto('/e2e/harness/index.html?scenario=session-playback');
+    await page.addStyleTag({
+      content: `:root { --varro-attachment-label-line-height: ${labelLineHeight} !important; }`,
+    });
+    const card = page.locator('[data-msg-id="prompt-1"] .user-message-card');
+    const bubble = card.locator('.user-message-image-text-bubble');
+    const rail = card.locator('.message-attachments-leading');
+    const tile = card.locator('.user-message-image-tile');
+    const terminal = rail.getByRole('button', { name: /zsh/ });
+    const notes = bubble.getByRole('button', { name: 'notes.txt', exact: true });
+    const checkOrder = async (expanded = false) => {
+      await expect(notes).toBeVisible();
+      await expect(card).toHaveCSS('padding-bottom', '0px');
+      await expect(bubble).toHaveCSS('padding-bottom', '6px');
+      await expect(bubble.locator('.prompt-actions button')).toHaveCount(1);
+      const image = await tile.boundingBox();
+      expect(image!.y + image!.height).toBeLessThanOrEqual((await bubble.boundingBox())!.y);
+      if (expanded) {
+        await expect(rail).toHaveCount(0);
+        return;
+      }
+      await expect(card.locator('.message-file-attachments')).toHaveCount(1);
+      await expect(rail.locator('.message-attachment-chip')).toHaveCount(1);
+      await expect(terminal).toBeVisible();
+      const strip = await rail.boundingBox();
+      expect(strip!.y + strip!.height).toBeLessThanOrEqual(image!.y);
     };
-    const send = host.__sendToExtension;
-    host.__sendToExtension = (event) => {
-      // SAFETY: The harness accepts typed webview messages.
-      const request = event as WebviewMessage;
-      if (request.type === 'vscode/open-text') void host.recordOpen(request.payload.content);
-      else send?.(event);
-    };
+    await checkOrder();
+    const opened: string[] = [];
+    await page.exposeFunction('recordOpen', (value: string) => opened.push(value));
+    await page.evaluate(() => {
+      // SAFETY: The callback is installed in this isolated playback page.
+      const host = window as typeof window & {
+        recordOpen(text: string): Promise<void>;
+      };
+      const send = host.__sendToExtension;
+      host.__sendToExtension = (event) => {
+        // SAFETY: The harness accepts typed webview messages.
+        const request = event as WebviewMessage;
+        if (request.type === 'vscode/open-text') void host.recordOpen(request.payload.content);
+        else send?.(event);
+      };
+    });
+    await tile.click();
+    await expect(page.locator('.chat-image-preview-overlay')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await notes.click();
+    await terminal.click();
+    await expect.poll(() => opened).toEqual(['notes', 'npm test\nfailed output']);
+    const before = await bubble.boundingBox();
+    await bubble.locator('.prompt-toggle').press('Enter');
+    await waitForAnimationFrames(page, 12);
+    await checkOrder(true);
+    const after = await bubble.boundingBox();
+    expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
+    expect(after!.width).toBeGreaterThan(before!.width);
+    await expect(tile).toBeVisible();
+    await bubble.locator('[data-copy-marker="[Terminal selection]"]').click();
+    await expect
+      .poll(() => opened)
+      .toEqual(['notes', 'npm test\nfailed output', 'npm test\nfailed output']);
+    await bubble.locator('[data-copy-marker="[Image 1]"]').click();
+    await expect(page.locator('.chat-image-preview-overlay')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.inline-edit-composer-slot')).toHaveCount(0);
+    await bubble.locator('.prompt-toggle').click();
+    await checkOrder();
+    await bubble.locator('.user-message-text-scroll').click();
+    const editor = page.locator('.inline-edit-composer-slot');
+    await expect(editor).toBeVisible();
+    await expect(editor).toContainText('Explain');
+    await expect(editor).toContainText('notes.txt');
+    await expect(editor).toContainText('zsh');
+    await expect(editor).toContainText('Image 1');
   });
-  await tile.click();
-  await expect(page.locator('.chat-image-preview-overlay')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await notes.click();
-  await terminal.click();
-  await expect.poll(() => opened).toEqual(['notes', 'npm test\nfailed output']);
-  const before = await bubble.boundingBox();
-  await bubble.locator('.prompt-toggle').press('Enter');
-  await waitForAnimationFrames(page, 12);
-  await checkOrder(true);
-  const after = await bubble.boundingBox();
-  expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
-  expect(after!.width).toBeGreaterThan(before!.width);
-  await expect(tile).toBeVisible();
-  await bubble.locator('[data-copy-marker="[Terminal selection]"]').click();
-  await expect
-    .poll(() => opened)
-    .toEqual(['notes', 'npm test\nfailed output', 'npm test\nfailed output']);
-  await bubble.locator('[data-copy-marker="[Image 1]"]').click();
-  await expect(page.locator('.chat-image-preview-overlay')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.inline-edit-composer-slot')).toHaveCount(0);
-  await bubble.locator('.prompt-toggle').click();
-  await checkOrder();
-  await bubble.locator('.user-message-text-scroll').click();
-  const editor = page.locator('.inline-edit-composer-slot');
-  await expect(editor).toBeVisible();
-  await expect(editor).toContainText('Explain');
-  await expect(editor).toContainText('notes.txt');
-  await expect(editor).toContainText('zsh');
-  await expect(editor).toContainText('Image 1');
-});
+}

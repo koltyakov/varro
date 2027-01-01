@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { AssistantMessage, MessageEntry } from '../../src/webview/types';
 import type { ServerEvent } from '../../src/shared/protocol';
-import { installPlaybackCapture, waitForAnimationFrames } from './helpers';
+import { installPlaybackCapture, readClipboardText, waitForAnimationFrames } from './helpers';
 
 const sessionID = 'code-chat';
 const created = 1_780_000_000_000;
@@ -100,8 +100,8 @@ const uncased = (text: string) => text.toLowerCase();
 async function copiedText(page: Page) {
   await page.evaluate(() => navigator.clipboard.writeText(''));
   await page.keyboard.press('ControlOrMeta+c');
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe('');
-  return page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(() => readClipboardText(page)).not.toBe('');
+  return readClipboardText(page);
 }
 
 async function wheel(page: Page, deltaY: number, steps: number) {
