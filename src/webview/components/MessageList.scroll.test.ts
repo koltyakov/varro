@@ -1105,6 +1105,14 @@ describe('MessageList auto-scroll', () => {
 
     it('keeps following while the range shrinks', async () => {
       const { frame, layout, list, scrollTop, settle } = await mountStream();
+      // Held space is part of the scroll range. Left out, it would grow on every change.
+      const reserve = () =>
+        list.querySelector<HTMLElement>('.append-scroll-bottom-reserve')?.style.height || '0';
+      defineLayoutMetrics(
+        list,
+        {},
+        { scrollHeight: () => layout.scrollHeight + Number.parseFloat(reserve()) }
+      );
       for (let i = 0; i < 6; i++) {
         layout.trackHeight = layout.scrollHeight -= 20;
         scrollTop.value = layout.scrollHeight - 400;

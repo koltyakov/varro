@@ -821,7 +821,7 @@ describe('streaming presentation handoff', () => {
       const initialParts = projectV2Message(native, 'session-1').parts as Part[];
       openChat(initialParts);
       flushSolid();
-      const handle = createProjectedSessionEventHandler({
+      const { handleEvent } = createProjectedSessionEventHandler({
         isSessionInActiveTree: (sessionId) => sessionId === 'session-1',
         getMessages: () => state.messages,
         findAssistantMessage: (_sessionId, id) =>
@@ -843,7 +843,7 @@ describe('streaming presentation handoff', () => {
         })[0]
       );
       if (!event?.properties) throw new Error('Expected a projected v2 text event');
-      expect(handle(event.type, event.properties)).toBe(true);
+      expect(handleEvent(event.type, event.properties)).toBe(true);
       await vi.advanceTimersByTimeAsync(350);
       flushSolid();
       expect(container?.textContent).toContain(answer);

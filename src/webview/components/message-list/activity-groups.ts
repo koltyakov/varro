@@ -134,7 +134,13 @@ export function createActivityGroups(host: ActivityGroupsOptions) {
         presentation.isGroupedActivity(key)
       );
     };
-    const ownerIsTransitioning = (group: AssistantActivityGroupInfo) => {
+    // Within one message the tray carries the summary above its tool. Pinning it to a later part
+    // would put it below the tray and drop the tray by a row once the first part groups.
+    const ownerIsTransitioning = (
+      group: AssistantActivityGroupInfo,
+      previousGroup: AssistantActivityGroupInfo
+    ) => {
+      if (group.ownerMessageId === previousGroup.ownerMessageId) return false;
       const ownerKey = `${group.ownerMessageId}\u0000${group.ownerPartId}`;
       return segment.retained().has(ownerKey) || segment.exiting().has(ownerKey);
     };

@@ -421,7 +421,7 @@ it('acquires the selected completed edit detail while the projected stream is pa
   flushSolid();
   const entry = () => state.messages[0]!;
   const projection = new StreamingToolContent();
-  const handle = createProjectedSessionEventHandler({
+  const { handleEvent } = createProjectedSessionEventHandler({
     isSessionInActiveTree: () => true,
     getMessages: () => state.messages,
     findAssistantMessage: (_, id) => (id ? getMessageById(id) : null),
@@ -439,7 +439,7 @@ it('acquires the selected completed edit detail while the projected stream is pa
         properties: { sessionID: 's1', assistantMessageID: messageID, callID: id, ...fields },
       })
     );
-    expect(handle(projected.type, projected.properties!)).toBe(true);
+    expect(handleEvent(projected.type, projected.properties!)).toBe(true);
   };
   for (const { id } of files) emit('input.started', id, { name: 'edit' });
   flushSolid();

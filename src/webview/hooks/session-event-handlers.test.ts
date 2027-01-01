@@ -4146,6 +4146,85 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSessionMessages).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { loaded: 'running', event: 'session.next.tool.success', status: 'completed' },
+    { loaded: 'running', event: 'session.next.tool.failed', status: 'error' },
+    { loaded: 'missing', event: 'session.next.tool.success', status: 'completed' },
+  ] as const)(
+    'finishes a $loaded tool whose $event arrived before its step message loaded',
+    async ({ loaded, event, status }) => {
+      const handlers = installHandlers();
+      flushSolid();
+      const input = { command: 'npm test' };
+      let finishLoad = () => {};
+      const load = new Promise<void>((resolve) => (finishLoad = resolve));
+      let messages: MessageEntry[] = [createCompletedAssistantEntry(1, 2)];
+      const syncSessionMessages = vi.fn(() => load);
+      const cleanups = registerSessionEventHandlers(
+        createDefaultDeps({
+          getActiveSessionId: () => 'session-1',
+          getMessages: () => messages,
+          syncSessionMessages,
+        })
+      );
+      const properties = { sessionID: 'session-1', assistantMessageID: 'assistant-2' };
+      const tool = { ...properties, callID: 'call-1' };
+      upsertPart.mockClear();
+
+      emitServerEvent(handlers, 'session.next.step.started', {
+        seq: 10,
+        properties: { ...properties, executionContinues: true },
+      });
+      emitServerEvent(handlers, 'session.next.tool.called', {
+        seq: 11,
+        properties: { ...tool, tool: 'bash', input, timestamp: 10 },
+      });
+      emitServerEvent(handlers, event, {
+        seq: 12,
+        properties: { ...tool, content: [{ type: 'text', text: 'ok' }], timestamp: 30 },
+      });
+      expect(upsertPart).not.toHaveBeenCalled();
+
+      // The server answered before the tool finished, so its history is already out of date.
+      messages = [
+        ...messages,
+        {
+          ...createAssistantEntry({ id: 'assistant-2', time: { created: 3 } }),
+          parts:
+            loaded === 'missing'
+              ? []
+              : [
+                  {
+                    id: 'call-1',
+                    sessionID: 'session-1',
+                    messageID: 'assistant-2',
+                    type: 'tool',
+                    callID: 'call-1',
+                    tool: 'bash',
+                    state: { status: 'running', input, time: { start: 10 } },
+                  },
+                ],
+        },
+      ];
+      finishLoad();
+      await load;
+      await Promise.resolve();
+      flushSolid();
+
+      expect(upsertPart).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          id: 'call-1',
+          messageID: 'assistant-2',
+          tool: 'bash',
+          state: expect.objectContaining({ status, input, time: { start: 10, end: 30 } }),
+        })
+      );
+      // The events already say how the tool ended, so its step needs no second load.
+      expect(syncSessionMessages).toHaveBeenCalledOnce();
+      for (const cleanup of cleanups) cleanup();
+    }
+  );
+
   it('loads the next v2 step after a completed tool step and streams its final answer', async () => {
     const handlers = installHandlers();
     flushSolid();

@@ -180,7 +180,7 @@ for (const { fraction, reveal } of [
     expect(samples.connected).toBe(true);
     if (reveal) {
       expect(samples.revealed).toBeDefined();
-      expect(samples.revealed!.height).toBe(0);
+      expect(samples.revealed!.height).toBeLessThanOrEqual(samples.requiredReserve);
       expect(Math.abs(samples.revealed!.bottomGap)).toBeLessThanOrEqual(1);
       expect(Math.abs(samples.revealed!.top - samples.revealed!.previousTop)).toBeLessThanOrEqual(
         1
@@ -197,6 +197,10 @@ for (const { fraction, reveal } of [
       // Thinking stays busy after the reveal, so only the space that holds the transcript remains.
       expect(samples.samples.at(-1)!.reserve).toBeLessThanOrEqual(samples.requiredReserve);
       expect(Math.abs(samples.samples.at(-1)!.bottomGap)).toBeLessThanOrEqual(1);
+      // Grouping the finished thought on return must not move what was already on screen.
+      expect(Math.abs(samples.samples.at(-1)!.top - samples.revealed!.previousTop)).toBeLessThan(
+        1.5
+      );
     } else {
       expect(
         samples.samples

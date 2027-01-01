@@ -4261,7 +4261,7 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
     0 0 0 3px var(--color-vscode-accent);
 }
 
-@container safeguard (min-width: 340px) {
+@container safeguard (min-width: 350px) {
   .chat-safeguard-notice .chat-usage-limit-title {
     grid-column: 1;
   }

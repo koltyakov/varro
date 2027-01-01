@@ -1,6 +1,11 @@
+/* oxlint-disable anti-slop/no-module-mocking -- The v2 adapter's logger needs a VS Code output channel. */
 import { describe, expect, it, vi } from 'vitest';
+import type { IntegrationInfo, ProviderInfo } from '@opencode/client';
 
 import { resolveHelperModel, resolveTextModel } from './helper-model-selection';
+import { OpenCodeV2Adapter } from './opencode/v2/adapter';
+
+vi.mock('./logger', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const providers = {
   providers: [
@@ -82,6 +87,107 @@ describe('resolveHelperModel', () => {
         isOpenAIPro: async () => false,
       })
     ).resolves.toEqual({ providerID: 'github-copilot', modelID: 'gpt-5.6-luna' });
+  });
+});
+
+describe('a configured OpenAI provider', () => {
+  const chat = { providerID: 'zai-coding-plan', modelID: 'glm-5.3-flash' };
+  const luna = { providerID: 'openai', modelID: 'gpt-6-luna' };
+  // Variants as OpenCode 2.6.6 lists them for these models.
+  const chatVariants = ['low', 'high', 'max'].map((id) => ({
+    id,
+    settings: { thinking: { type: 'enabled', clear_thinking: false }, reasoningEffort: id },
+  }));
+  const lunaVariants = ['none', 'low', 'medium', 'high', 'xhigh', 'max'].map((id) => ({
+    id,
+    settings: {
+      reasoningEffort: id,
+      reasoningSummary: 'auto',
+      include: ['reasoning.encrypted_content'],
+    },
+  }));
+  type Connections = IntegrationInfo['connections'];
+  const signIn: Connections[number] = {
+    type: 'credential',
+    id: 'cred_1',
+    label: 'Account',
+    method: 'key',
+  };
+
+  /** Reads the catalog through the v2 adapter with the stream timeout that Varro injects. */
+  async function select(openai: Partial<ProviderInfo> = {}, connections: Connections = []) {
+    const settings = { chunkTimeout: 300_000 };
+    const models = [
+      { ...luna, variants: lunaVariants },
+      { ...chat, variants: chatVariants },
+    ].map(({ providerID, modelID, variants }) => ({
+      id: modelID,
+      modelID,
+      name: modelID,
+      providerID,
+      enabled: true,
+      variants,
+      time: { released: 0 },
+      cost: [],
+    }));
+    const adapter = new OpenCodeV2Adapter(async (_method, path) => {
+      if (path === '/api/provider')
+        return {
+          data: [
+            { id: 'openai', name: 'OpenAI', activation: 'enabled', settings, ...openai },
+            { id: chat.providerID, name: 'Z.ai', activation: 'auto' },
+          ],
+        };
+      if (path === '/api/model') return { data: models };
+      if (path === '/api/integration')
+        return {
+          data: [
+            { id: 'openai', name: 'OpenAI', methods: [], connections },
+            { id: chat.providerID, name: 'Z.ai', methods: [], connections: [signIn] },
+          ],
+        };
+      if (path === '/api/config') return [{ info: { providers: { openai: { settings } } } }];
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    adapter.setServerVersion('2.6.6');
+    const chatModel = { ...chat, variant: 'max' };
+    const shared = {
+      configuredModel: '',
+      loadSmallModel: async () => null,
+      loadProviderConfig: () => adapter.request('GET', '/config/providers', undefined),
+      isOpenAIPro: async () => false,
+    };
+    return {
+      text: await resolveTextModel({ ...shared, chatModel, reasoning: 'low' }),
+      helper: await resolveHelperModel({ ...shared, fallbackModel: chatModel }),
+    };
+  }
+
+  it('is skipped for the Z.ai chat model when only the stream timeout is configured', async () => {
+    expect(await select()).toMatchObject({ text: chat, helper: chat });
+  });
+
+  it('leaves helpers on zai-coding-plan/glm-5.3-flash with low reasoning', async () => {
+    const expected = { providerID: 'zai-coding-plan', modelID: 'glm-5.3-flash', variant: 'low' };
+    expect(await select()).toEqual({ text: expected, helper: expected });
+  });
+
+  it('is skipped when its configured key is empty', async () => {
+    const settings = { chunkTimeout: 300_000, apiKey: '' };
+    expect(await select({ settings })).toMatchObject({ text: chat, helper: chat });
+  });
+
+  it.each<[string, Partial<ProviderInfo>, Connections]>([
+    ['a saved sign-in', {}, [signIn]],
+    ['an environment key', {}, [{ type: 'env', name: 'OPENAI_API_KEY' }]],
+    ['a configured key', { settings: { chunkTimeout: 300_000, apiKey: 'test-key' } }, []],
+    ['a configured header', { headers: { Authorization: 'Bearer test-key' } }, []],
+    ['a configured identity', { experimental: { identity: 'work' } }, []],
+  ])('is used with %s', async (_name, openai, connections) => {
+    expect(await select(openai, connections)).toEqual({
+      text: { ...luna, variant: 'low' },
+      helper: luna,
+    });
   });
 });
 

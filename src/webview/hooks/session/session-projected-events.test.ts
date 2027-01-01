@@ -54,7 +54,7 @@ function createHarness(options: { inActiveTree?: boolean; messages?: MessageEntr
     else entry.parts[index] = part;
   });
 
-  const handle = createProjectedSessionEventHandler({
+  const { handleEvent, applyMissedToolEvents } = createProjectedSessionEventHandler({
     isSessionInActiveTree: () => options.inActiveTree !== false,
     getMessages: () => messages,
     findAssistantMessage: (sessionId, assistantMessageID) =>
@@ -71,7 +71,13 @@ function createHarness(options: { inActiveTree?: boolean; messages?: MessageEntr
     syncTodosFromMessages,
   });
 
-  return { handle, messages, scheduleActiveMessageSync, syncTodosFromMessages };
+  return {
+    handle: handleEvent,
+    applyMissedToolEvents,
+    messages,
+    scheduleActiveMessageSync,
+    syncTodosFromMessages,
+  };
 }
 
 function currentToolPart({ messages }: Harness) {
@@ -752,6 +758,22 @@ describe('projected tool execution', () => {
     });
   });
 
+  it('keeps the input and start of a tool that ends before the store shows its call', () => {
+    const harness = createHarness();
+    const input = { filePath: 'src/main.ts' };
+    // The store commits after a whole batch of events.
+    const writes: Part[] = [];
+    upsertPart.mockImplementation((part: Part) => writes.push(part));
+
+    emit(harness, 'session.next.tool.called', { name: 'read', input, timestamp: 100 });
+    emit(harness, 'session.next.tool.success', { timestamp: 104 });
+
+    expect(writes.at(-1)).toMatchObject({
+      tool: 'read',
+      state: { status: 'completed', input, time: { start: 100, end: 104 } },
+    });
+  });
+
   it('records a zero-length window when success arrives without a prior tool part', () => {
     const harness = createHarness();
     emit(harness, 'session.next.tool.success', {
@@ -813,6 +835,103 @@ describe('projected tool execution', () => {
     expect(currentToolPart(harness).state).toMatchObject({
       status: 'error',
       error: 'Tool execution failed',
+    });
+  });
+});
+
+describe('tool events of a step that has not loaded', () => {
+  const input = { command: 'npm test' };
+  const missTool = () => {
+    const harness = createHarness({ messages: [] });
+    emit(harness, 'session.next.tool.called', { name: 'bash', input, timestamp: 100 });
+    emit(harness, 'session.next.tool.success', {
+      content: [{ type: 'text', text: 'event' }],
+      timestamp: 250,
+    });
+    return harness;
+  };
+  const loadStep = (harness: Harness, state?: Extract<Part, { type: 'tool' }>['state']) => {
+    harness.messages.push({
+      info: assistantInfo(),
+      parts: state
+        ? [
+            {
+              id: CALL_ID,
+              callID: CALL_ID,
+              sessionID: SESSION_ID,
+              messageID: MESSAGE_ID,
+              type: 'tool',
+              tool: 'bash',
+              state,
+            },
+          ]
+        : [],
+    });
+  };
+
+  it('waits for the load that brings the step', () => {
+    const harness = missTool();
+
+    harness.messages.push({ info: assistantInfo('assistant-0'), parts: [] });
+    expect(harness.applyMissedToolEvents(SESSION_ID)).toBe(false);
+    expect(upsertPart).not.toHaveBeenCalled();
+
+    harness.messages.length = 0;
+    loadStep(harness, { status: 'running', input, time: { start: 100 } });
+    expect(harness.applyMissedToolEvents('another-session')).toBe(false);
+    expect(harness.applyMissedToolEvents(SESSION_ID)).toBe(true);
+    expect(currentToolPart(harness).state).toMatchObject({
+      status: 'completed',
+      input,
+      output: 'event',
+      time: { start: 100, end: 250 },
+    });
+    expect(harness.syncTodosFromMessages).toHaveBeenCalledOnce();
+    expect(harness.applyMissedToolEvents(SESSION_ID)).toBe(false);
+  });
+
+  it('keeps a loaded history that is newer than the events', () => {
+    const harness = missTool();
+    loadStep(harness, {
+      status: 'completed',
+      input,
+      output: 'history',
+      title: 'bash',
+      metadata: {},
+      time: { start: 100, end: 250 },
+    });
+
+    expect(harness.applyMissedToolEvents(SESSION_ID)).toBe(false);
+    expect(upsertPart).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a tool that the loaded history already shows running', () => {
+    const harness = createHarness({ messages: [] });
+    emit(harness, 'session.next.tool.called', { name: 'bash', input, timestamp: 100 });
+    loadStep(harness, {
+      status: 'running',
+      input,
+      metadata: { progress: 'half' },
+      time: { start: 100 },
+    });
+
+    expect(harness.applyMissedToolEvents(SESSION_ID)).toBe(false);
+    expect(upsertPart).not.toHaveBeenCalled();
+  });
+
+  it('forgets a missed event once a newer one reaches the loaded step', () => {
+    const harness = createHarness({ messages: [] });
+    emit(harness, 'session.next.tool.called', { name: 'bash', input, timestamp: 100 });
+    loadStep(harness);
+    emit(harness, 'session.next.tool.success', { timestamp: 250 });
+    upsertPart.mockClear();
+
+    expect(harness.applyMissedToolEvents(SESSION_ID)).toBe(false);
+    expect(upsertPart).not.toHaveBeenCalled();
+    expect(currentToolPart(harness).state).toMatchObject({
+      status: 'completed',
+      input,
+      time: { start: 100, end: 250 },
     });
   });
 });

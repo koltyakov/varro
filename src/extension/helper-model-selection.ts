@@ -100,9 +100,10 @@ async function findNewestSmallModel(
   const provider = providers
     .map((item) => asRecord(item))
     .find((item) => getString(item?.id) === providerID);
+  if (!provider || !hasProviderCredentials(provider)) return null;
 
   const candidates: SmallModel[] = [];
-  for (const [modelKey, rawModel] of Object.entries(asRecord(provider?.models) ?? {})) {
+  for (const [modelKey, rawModel] of Object.entries(asRecord(provider.models) ?? {})) {
     const model = asRecord(rawModel);
     if (!model || model.enabled === false) continue;
     if (getString(model.status)?.toLowerCase() === 'deprecated') continue;
@@ -128,6 +129,26 @@ async function findNewestSmallModel(
   const canUseFast = fast && (!standard || compareVersions(fast, standard) <= 0);
   const selected = canUseFast && (await isOpenAIPro().catch(() => false)) ? fast : standard;
   return selected ? { providerID, modelID: selected.modelID } : null;
+}
+
+/**
+ * OpenCode v2 enables every provider named in its config, even without a sign-in, and then sends
+ * requests without a key. Varro's own OpenAI stream timeout is such an entry. Only v2 reports
+ * `activation`. V1 hides the sign-in of a configured provider, so its providers are kept.
+ */
+function hasProviderCredentials(provider: Record<string, unknown>): boolean {
+  if (provider.activation !== 'enabled') return true;
+  if (provider.source === 'api' || provider.source === 'env') return true;
+  if (getString(asRecord(provider.experimental)?.identity)) return true;
+  const options = asRecord(provider.options);
+  return (
+    ['apiKey', 'authToken', 'accessToken', 'gatewayApiKey'].some((key) =>
+      getString(options?.[key])
+    ) ||
+    Object.entries(asRecord(provider.headers) ?? {}).some(
+      ([name, value]) => /^(?:authorization|(?:x-)?api-key)$/i.test(name) && getString(value)
+    )
+  );
 }
 
 /** True for a qualifier other than a version, date or speed, such as `gpt-6-luna-healthcare`. */
@@ -198,7 +219,7 @@ function findGptLunaModels(value: unknown): {
     const provider = asRecord(rawProvider);
     const providerID = getString(provider?.id);
     const models = asRecord(provider?.models);
-    if (!providerID || !models) continue;
+    if (!provider || !providerID || !models || !hasProviderCredentials(provider)) continue;
 
     for (const [modelKey, rawModel] of Object.entries(models)) {
       const model = asRecord(rawModel);

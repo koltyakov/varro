@@ -44,6 +44,27 @@ type PendingToolInput = {
   suspended: boolean;
 };
 
+type ToolPart = Extract<Part, { type: 'tool' }>;
+
+/** What a tool's call event said, for an end that arrives before the store shows the call. */
+type CalledTool = { name: string; input: UnknownRecord; start: number };
+
+/** The newest event of a tool whose step message has not loaded yet. */
+type MissedToolEvent = {
+  eventName: string;
+  props: UnknownRecord;
+  sessionId: string;
+  assistantMessageID: string;
+  callID: string;
+};
+
+/** Events that replace the whole state of a tool, so only the newest one matters. */
+const TOOL_STATE_EVENTS = new Set([
+  'session.next.tool.called',
+  'session.next.tool.success',
+  'session.next.tool.failed',
+]);
+
 function emptyToolInputScanState(): ToolInputScanState {
   return {
     depth: 0,
@@ -104,9 +125,39 @@ function rememberBoundedToolState<T>(
   }
 }
 
+function isOlderToolState(part: ToolPart, eventName: string) {
+  const { status } = part.state;
+  return status === 'pending' || (status === 'running' && eventName !== 'session.next.tool.called');
+}
+
+function getCalledInput(props: UnknownRecord) {
+  return isString(props.input) ? parseToolInput(props.input) : asToolInput(props.input);
+}
+
+/**
+ * The input and start of a tool that just ended. Store writes land after the current batch of
+ * events, so a quick tool can end while its part is still missing or pending.
+ */
+function getEndedToolCall(
+  existing: ToolPart | null,
+  called: CalledTool | undefined,
+  timestamp: number
+): Pick<CalledTool, 'input' | 'start'> {
+  if (existing && existing.state.status !== 'pending') {
+    return { input: getToolStateInput(existing), start: getToolStartTime(existing) };
+  }
+  const hasCalledInput = !!called && Object.keys(called.input).length > 0;
+  return {
+    input: hasCalledInput ? called.input : existing ? getToolStateInput(existing) : {},
+    start: called?.start ?? timestamp,
+  };
+}
+
 export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventContext) {
   const pendingToolInput = new Map<string, PendingToolInput>();
   const runningToolProviders = new Map<string, UnknownRecord>();
+  const calledTools = new Map<string, CalledTool>();
+  const missedToolEvents = new Map<string, MissedToolEvent>();
   const findProjectedAssistant = (sessionId: string, assistantMessageID?: string) =>
     assistantMessageID
       ? ctx.findAssistantMessage(sessionId, assistantMessageID)
@@ -185,19 +236,42 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
     const assistantMessageID = getEventString(props, 'assistantMessageID');
     const callID = getEventString(props, 'callID');
     if (!callID) return false;
+    const executionKey = `${sessionId}\u0000${callID}`;
+    if (eventName === 'session.next.tool.called') {
+      rememberBoundedToolState(calledTools, executionKey, {
+        name: getEventString(props, 'name') || getEventString(props, 'tool') || '',
+        input: getCalledInput(props),
+        start: getEventTimestamp(props),
+      });
+    }
     const message = findProjectedAssistant(sessionId, assistantMessageID);
     if (!message) {
+      // The load may have read the history before this event, so it cannot stand in for it.
+      if (assistantMessageID && TOOL_STATE_EVENTS.has(eventName)) {
+        rememberBoundedToolState(missedToolEvents, executionKey, {
+          eventName,
+          props,
+          sessionId,
+          assistantMessageID,
+          callID,
+        });
+      }
       ctx.scheduleActiveMessageSync(sessionId);
       return false;
     }
+    missedToolEvents.delete(executionKey);
     const messageID = message.info.id;
     const existing = ctx.findPart(messageID, callID);
     const existingTool = existing?.type === 'tool' ? existing : null;
     const timestamp = getEventTimestamp(props);
+    const called = calledTools.get(executionKey);
     const toolName =
-      getEventString(props, 'name') || getEventString(props, 'tool') || existingTool?.tool || '';
+      getEventString(props, 'name') ||
+      getEventString(props, 'tool') ||
+      existingTool?.tool ||
+      called?.name ||
+      '';
     const inputText = getEventString(props, 'text') || getEventString(props, 'input') || '';
-    const executionKey = `${sessionId}\u0000${callID}`;
     const deferred = isString(props.deferred)
       ? props.deferred
       : props.deferred === true
@@ -299,9 +373,7 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
       pendingToolInput.delete(executionKey);
       const provider = asToolMetadata(props.provider);
       rememberBoundedToolState(runningToolProviders, executionKey, provider);
-      const eventInput = isString(props.input)
-        ? parseToolInput(props.input)
-        : asToolInput(props.input);
+      const eventInput = getCalledInput(props);
       const input =
         Object.keys(eventInput).length > 0 || !existingTool
           ? eventInput
@@ -351,8 +423,8 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
 
     if (eventName === 'session.next.tool.success') {
       pendingToolInput.delete(executionKey);
-      const input = existingTool ? getToolStateInput(existingTool) : {};
-      const start = existingTool ? getToolStartTime(existingTool) : timestamp;
+      const { input, start } = getEndedToolCall(existingTool, called, timestamp);
+      calledTools.delete(executionKey);
       sessionStore.upsertPart({
         id: callID,
         sessionID: sessionId,
@@ -381,8 +453,8 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
 
     if (eventName === 'session.next.tool.failed') {
       pendingToolInput.delete(executionKey);
-      const input = existingTool ? getToolStateInput(existingTool) : {};
-      const start = existingTool ? getToolStartTime(existingTool) : timestamp;
+      const { input, start } = getEndedToolCall(existingTool, called, timestamp);
+      calledTools.delete(executionKey);
       sessionStore.upsertPart({
         id: callID,
         sessionID: sessionId,
@@ -410,7 +482,7 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
 
     return false;
   };
-  return (eventName: string, props: UnknownRecord) => {
+  const handleEvent = (eventName: string, props: UnknownRecord) => {
     // SAFETY: The surrounding shape or discriminator check establishes the string contract used below.
     const sessionId = props.sessionID as string | undefined;
     if (!sessionId) return false;
@@ -438,4 +510,22 @@ export function createProjectedSessionEventHandler(ctx: ProjectedSessionEventCon
     }
     return false;
   };
+  /** Applies what tools did while their step message was loading. Returns whether any changed. */
+  const applyMissedToolEvents = (sessionId: string) => {
+    let applied = false;
+    for (const [executionKey, missed] of missedToolEvents) {
+      if (missed.sessionId !== sessionId) continue;
+      const message = ctx.findAssistantMessage(sessionId, missed.assistantMessageID);
+      // An earlier load can finish first. The one that brings this step applies its events.
+      if (!message && ctx.isSessionInActiveTree(sessionId)) continue;
+      missedToolEvents.delete(executionKey);
+      if (!message) continue;
+      const loaded = ctx.findPart(message.info.id, missed.callID);
+      // The history can also be newer than the event.
+      if (loaded?.type === 'tool' && !isOlderToolState(loaded, missed.eventName)) continue;
+      if (handleEvent(missed.eventName, missed.props)) applied = true;
+    }
+    return applied;
+  };
+  return { handleEvent, applyMissedToolEvents };
 }

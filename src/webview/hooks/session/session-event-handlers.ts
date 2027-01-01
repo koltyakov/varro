@@ -491,8 +491,20 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const isStaleProgressAfterFinishedAssistant = (sessionId: string) =>
     isSessionInActiveTree(sessionId) &&
     latestAssistantFinishedBeforeLoading(messagesForSession(sessionId), uiStore.loadingStartedAt());
-  const requestMessages = (sessionId: string, options?: MessageSyncOptions) =>
-    options ? deps.syncSessionMessages(sessionId, options) : deps.syncSessionMessages(sessionId);
+  const requestMessages = (sessionId: string, options?: MessageSyncOptions) => {
+    const request = options
+      ? deps.syncSessionMessages(sessionId, options)
+      : deps.syncSessionMessages(sessionId);
+    void request.then(
+      () => {
+        if (disposed || !projectedSessionEvents.applyMissedToolEvents(sessionId)) return;
+        recordSessionMessageSnapshotMutation(sessionId);
+      },
+      // The caller reports a failed load.
+      () => {}
+    );
+    return request;
+  };
   const syncMessages = (sessionId: string, reason: string, options?: MessageSyncOptions) => {
     deps.noteMessageSyncReason?.(sessionId, reason);
     return requestMessages(sessionId, options);
@@ -1270,7 +1282,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       tokens: part.tokens,
     });
   };
-  const handleProjectedSessionEvent = createProjectedSessionEventHandler({
+  const projectedSessionEvents = createProjectedSessionEventHandler({
     isSessionInActiveTree,
     getMessages: () => deps.getMessages(),
     findAssistantMessage,
@@ -1879,7 +1891,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
             !completedMessage.finish &&
             !completedMessage.error;
           if (locallyCompleted && eventName === 'session.next.text.ended') {
-            if (handleProjectedSessionEvent(eventName, p)) {
+            if (projectedSessionEvents.handleEvent(eventName, p)) {
               recordSessionMessageSnapshotMutation(sessionID);
             }
           }
@@ -1935,7 +1947,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         if (!activeTreeEvent) return;
         if (!compactionEnded) uiStore.markLoadingActivity();
         const projected = PROJECTED_SESSION_EVENTS.has(eventName)
-          ? handleProjectedSessionEvent(eventName, p)
+          ? projectedSessionEvents.handleEvent(eventName, p)
           : false;
         if (PROJECTED_SESSION_EVENTS.has(eventName)) {
           if (projected) {

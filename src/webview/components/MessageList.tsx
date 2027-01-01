@@ -570,6 +570,11 @@ export function MessageList(
   let bottomFollowObservedStreaming = false;
   let bottomFollowPreservesNearBottomOffset = false;
   let bottomFollowResumePending = false;
+  /**
+   * Which reserved space a resumed follower keeps. An explicit jump keeps none. A view coming back
+   * keeps only the space that was on screen, and once frames run again, whatever is added next.
+   */
+  let resumedReserve: 'none' | 'painted' | 'all' = 'none';
   let restoreLayoutObserver: MutationObserver | null = null;
   let lastBottomScrollFrameAt: number | null = null;
   const activeOlderHistoryLoads = new Map<
@@ -1273,6 +1278,17 @@ export function MessageList(
   let lastVirtualContentOrigin = 0;
   let previousResizeMessageIds: readonly string[] | null = null;
   let appendBottomReserveTarget = 0;
+  /** The append reserve in the last painted frame. Space added while frames are suspended is not. */
+  let paintedBottomReserve = 0;
+  let paintedBottomReserveFrame = 0;
+  /** The reserve and position to return to if the host restores its size around the same content. */
+  let hostResizeHold: {
+    sessionId: string | null;
+    inputEpoch: number;
+    contentHeight: number;
+    reserve: number;
+    top: number;
+  } | null = null;
   let editRemovalReserve: {
     edit: NonNullable<ReturnType<typeof editingMessage>>;
     target: number;
@@ -4842,6 +4858,12 @@ export function MessageList(
         ':scope > .append-scroll-bottom-reserve, :scope > .activity-exit-bottom-reserve'
       );
       for (const spacer of spacers) {
+        // A reserve that still holds the painted position already has its final height.
+        if (
+          appendBottomReserveTarget > 0 &&
+          spacer.classList.contains('append-scroll-bottom-reserve')
+        )
+          continue;
         const style = spacer.style;
         const previous = style.maxHeight;
         const priority = style.getPropertyPriority('max-height');
@@ -5283,6 +5305,63 @@ export function MessageList(
     lastAutoScrolledBottomScrollTop = nextBottom;
   }
 
+  /** Resizes the reserve below `contentHeight` and keeps a follower at the bottom it leaves. */
+  function setHeldBottomReserve(contentHeight: number, reserve: number) {
+    if (!containerRef) return;
+    const nextBottom = Math.max(0, contentHeight + reserve - containerRef.clientHeight);
+    appendBottomReserveTarget = reserve > 0 ? nextBottom : 0;
+    if (reserve !== untrack(appendBottomReserve)) setAppendBottomReserve(reserve);
+    // The signal commits after this task. Later measurements in it must already see the new size.
+    const spacer = trackRef?.querySelector<HTMLElement>('.append-scroll-bottom-reserve');
+    if (spacer && reserve > 0) spacer.style.height = `${reserve}px`;
+    else if (reserve > 0) flush();
+    if (!autoScroll() || !pinnedToBottom || stickyNavigationOwnsScroll()) return;
+    if (unheardPanHeld()) {
+      unheardPanHeldFollow = true;
+      return;
+    }
+    setPreservedScrollTop(nextBottom);
+    lastAutoScrolledBottomScrollTop = nextBottom;
+  }
+
+  /** The part of `limit` that still keeps `top` reachable below content of this height. */
+  function neededBottomReserve(contentHeight: number, top: number, limit: number) {
+    // Content that fits has no scroll position to keep.
+    if (!containerRef || contentHeight <= containerRef.clientHeight + 0.5) return 0;
+    const shortfall = Math.ceil(top - (contentHeight - containerRef.clientHeight));
+    return Math.min(limit, Math.max(0, shortfall));
+  }
+
+  // Releasing the reserve here would clamp the transcript backward by its whole height, even for
+  // a one-pixel resize. Keep what the painted position needs and never add space of our own, so a
+  // growing viewport still follows its bottom edge.
+  function holdBottomReserveThroughHostResize() {
+    if (!containerRef) return;
+    const reserve = untrack(appendBottomReserve);
+    const contentHeight = containerRef.scrollHeight - reserve;
+    const sessionId = state.activeSessionId;
+    if (
+      hostResizeHold?.sessionId !== sessionId ||
+      hostResizeHold.inputEpoch !== directScrollInputEpoch ||
+      Math.abs(hostResizeHold.contentHeight - contentHeight) > 0.5
+    ) {
+      const following = autoScroll() && pinnedToBottom && !stickyNavigationOwnsScroll();
+      hostResizeHold = {
+        sessionId,
+        inputEpoch: directScrollInputEpoch,
+        contentHeight,
+        reserve,
+        top: following
+          ? Math.max(appendBottomReserveTarget, containerRef.scrollTop)
+          : containerRef.scrollTop,
+      };
+    }
+    setHeldBottomReserve(
+      contentHeight,
+      neededBottomReserve(contentHeight, hostResizeHold.top, hostResizeHold.reserve)
+    );
+  }
+
   function releaseSuspendedBottomReserve() {
     if (
       !bottomFollowResumePending ||
@@ -5296,20 +5375,33 @@ export function MessageList(
     ) {
       return false;
     }
-    if (
-      activityExitBottomTarget === null &&
-      !activityExitSummaryAnchor &&
-      untrack(activityExitBottomReserve) <= 0.5 &&
-      untrack(appendBottomReserve) <= 0.5
-    ) {
-      return false;
-    }
+    const reserveLimit =
+      resumedReserve === 'painted'
+        ? paintedBottomReserve
+        : resumedReserve === 'all'
+          ? Number.POSITIVE_INFINITY
+          : 0;
+    if (resumedReserve === 'painted') resumedReserve = 'all';
+    const reserve = untrack(appendBottomReserve);
+    const exitReserve = untrack(activityExitBottomReserve);
+    const exitOwnsBottom =
+      activityExitBottomTarget !== null || !!activityExitSummaryAnchor || exitReserve > 0.5;
+    if (!exitOwnsBottom && reserve <= 0.5) return false;
 
-    // Collapse targets preserve an already-painted position, not space accumulated while hidden.
+    // Space that was already on screen stays until new content fills it. Collapse targets preserve
+    // that painted position, not space accumulated while hidden.
+    const contentHeight = containerRef.scrollHeight - reserve - exitReserve;
+    const heldReserve = neededBottomReserve(
+      contentHeight,
+      Math.max(appendBottomReserveTarget, containerRef.scrollTop),
+      reserveLimit
+    );
+    if (!exitOwnsBottom && Math.abs(heldReserve - reserve) <= 0.5) return false;
+
     // Retire the old owner before following; otherwise it can block restore or pin an empty bottom.
     // Keep doing this through late restore measurements until the resumed follower settles.
     clearActivityExitReserve();
-    releaseBottomReserveForViewportReset();
+    setHeldBottomReserve(contentHeight, heldReserve);
     // A trailing row can commit after resize delivery but before the next follow tick.
     // Keep the resumed follower at the physical bottom through that commit.
     if (trackRef && !restoreLayoutObserver && globalThis.MutationObserver !== undefined) {
@@ -5708,6 +5800,7 @@ export function MessageList(
 
   function disengageBottomFollow() {
     bottomFollowResumePending = false;
+    resumedReserve = 'none';
     clearPausedDisclosureFollow();
     setInitialPositioningSessionId(null);
     pendingInitialScrollSessionId = null;
@@ -5730,6 +5823,7 @@ export function MessageList(
     // Both owners must keep the same pending-frame clock until a frame actually runs.
     if (elapsedMs >= BOTTOM_FOLLOW_RESUME_GAP_MS) {
       bottomFollowResumePending = true;
+      resumedReserve = 'painted';
       bottomFollowMotion.reset();
     }
     return elapsedMs;
@@ -5916,6 +6010,7 @@ export function MessageList(
         }
         // Output missed while away is still on its way, however long the layout has been stable.
         bottomFollowResumePending = awaitingMissedTranscript();
+        if (!bottomFollowResumePending) resumedReserve = 'none';
         stopRestoreLayoutObserver();
         pendingInitialHistoryFillSessionId = null;
         if (shouldFillInitialViewport) {
@@ -7838,6 +7933,20 @@ export function MessageList(
     });
   }
 
+  function recordPaintedBottomReserve() {
+    if (paintedBottomReserveFrame) return;
+    const scheduledAt = performance.now();
+    paintedBottomReserveFrame = requestAnimationFrame(() => {
+      paintedBottomReserveFrame = 0;
+      if (disposed) return;
+      // The first frame after a suspension still has to retire space that was never on screen.
+      if (document.hidden || performance.now() - scheduledAt >= BOTTOM_FOLLOW_RESUME_GAP_MS)
+        recordPaintedBottomReserve();
+      else paintedBottomReserve = untrack(appendBottomReserve);
+    });
+  }
+  createEffect(appendBottomReserve, recordPaintedBottomReserve);
+
   function reserveDisclosureCollapse(
     disappearingHeight: number,
     top = containerRef?.scrollTop ?? 0
@@ -8449,7 +8558,7 @@ export function MessageList(
         ((containerChanged || trackChanged) && widthResizeActive && widthResizeIncludesFontChange);
       if (hostViewportResizing) {
         clearActivityExitReserve();
-        releaseBottomReserveForViewportReset();
+        holdBottomReserveThroughHostResize();
       } else if (containerHeightDelta > 0.5) {
         // Width reflow owns a combined resize through its painted anchor.
         if (widthChanged || !reserveClampedDetachedSpace(containerHeightDelta)) {
@@ -8956,6 +9065,8 @@ export function MessageList(
       cancelScheduledStickyPreviewFrame();
       cancelWidthResize();
       setAppendBottomReserve(0);
+      paintedBottomReserve = 0;
+      hostResizeHold = null;
       if (appendReserveReconcileFrame) cancelAnimationFrame(appendReserveReconcileFrame);
       appendReserveReconcileFrame = 0;
       clearActivityExitReserve();
@@ -8988,6 +9099,7 @@ export function MessageList(
       cancelPendingScroll();
       pendingScrollToBottomRequest = false;
       bottomFollowResumePending = false;
+      resumedReserve = 'none';
       returnHold = null;
       transcriptMissed = false;
       endRequestedWhileMissed = false;
@@ -9934,6 +10046,14 @@ export function MessageList(
     !diffFocusPauseActive &&
     !pointerScrollOwnershipActive &&
     !stickyNavigationOwnsScroll();
+  /** Immediate presentation groups a finished preview that is on screen, so its space counts too. */
+  function groupPaintedPreviews(showImmediately: () => void) {
+    const unpainted = Math.max(0, untrack(appendBottomReserve) - paintedBottomReserve);
+    paintedBottomReserve = Number.POSITIVE_INFINITY;
+    showImmediately();
+    flush();
+    paintedBottomReserve = Math.max(0, untrack(appendBottomReserve) - unpainted);
+  }
   const onVisibilityChange = () => {
     // Native events can arrive back-to-back before the presentation signal commits.
     const wasHidden = lastVisibilityHidden;
@@ -9959,10 +10079,13 @@ export function MessageList(
     if (resumesFollow && (hidden || wasHidden)) {
       // Set this before flushing presentation so its layout corrections cannot ease.
       bottomFollowResumePending = true;
+      resumedReserve = 'painted';
       bottomFollowMotion.reset();
       cancelAppendScrollTransition();
     }
-    setPresentationHidden(hidden);
+    if (hidden && !wasHidden && resumesFollow) {
+      groupPaintedPreviews(() => setPresentationHidden(hidden));
+    } else setPresentationHidden(hidden);
     const sessionId = state.activeSessionId;
     if (!hidden && wasHidden && resumesFollow && sessionId) {
       performScroll({ immediate: true, visibilityRestore: true });
@@ -9974,13 +10097,17 @@ export function MessageList(
     if (sessionId !== state.activeSessionId) return;
     transcriptMissed = pending;
     if (!pending) endRequestedWhileMissed = false;
+    if (pending && !returnHold && canResumeFollow()) {
+      bottomFollowResumePending = true;
+      resumedReserve = 'painted';
+      groupPaintedPreviews(() => setAwaitingMissedTranscript(true));
+      return;
+    }
     setAwaitingMissedTranscript(pending);
     if (!pending) releaseLostReturnHold();
     if (returnHold) {
       if (!pending) settleReturnHold();
-    } else if (pending) {
-      if (canResumeFollow()) bottomFollowResumePending = true;
-    } else if (bottomFollowResumePending && canResumeFollow()) {
+    } else if (!pending && bottomFollowResumePending && canResumeFollow()) {
       // Late row measurements stay immediate until this follower settles.
       startFollowLoop(sessionId);
     }

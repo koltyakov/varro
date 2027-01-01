@@ -249,7 +249,10 @@ export function preserveAssistantActivityGroupKeys(
   current: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
   previous: ReadonlyMap<string, readonly AssistantActivityGroupInfo[]>,
   options?: {
-    pinPreviousOwner?: (group: AssistantActivityGroupInfo) => boolean;
+    pinPreviousOwner?: (
+      group: AssistantActivityGroupInfo,
+      previousGroup: AssistantActivityGroupInfo
+    ) => boolean;
     /** Keys already claimed by groups earlier in the transcript, preserved separately. */
     claimedKeys?: ReadonlySet<string>;
   }
@@ -302,7 +305,7 @@ export function preserveAssistantActivityGroupKeys(
         previousGroup &&
         previousOwnerStillPresent &&
         ownerChanged &&
-        options?.pinPreviousOwner?.(group);
+        options?.pinPreviousOwner?.(group, previousGroup);
       claimedPreviousKeys.add(preservedKey);
       if (preservedKey === group.key && !preserveOwner) {
         replacements.set(group, group);

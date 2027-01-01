@@ -456,8 +456,12 @@ tolerance. Refresh the bottom when the viewport changes even if the track does n
 
 - For an active follower, visibility return or a pending-frame gap of at least 1,000 ms means
   immediate catch-up before paint. Keep late measurements immediate until stable. Respect detached,
-  editing, navigation, diff and pointer owners. Retire stale collapse targets and reserves before
-  choosing the destination, including on late measurements. Verify the final answer is visible.
+  editing, navigation, diff and pointer owners. Retire stale collapse targets before choosing the
+  destination, including on late measurements. Verify the final answer is visible.
+- On return keep only the append reserve that the last frame painted and the position still needs,
+  then let new content consume it. Retire space added while frames were suspended. Immediate
+  presentation groups a preview that was on screen, so count the space it leaves as painted. Jumps
+  to the bottom keep none.
 - Follow and summary settling share a pending-frame clock. Preserve gaps while either has work.
   Reset on idle, direct cancellation or session replacement. Never restore a summary into a zero-height
   viewport. During resumed follow, observe late track mutations through settlement without restarting
@@ -536,8 +540,10 @@ the deficit. Never add the shortfall to the target or reserve space for summary 
 - Account for pending rounding reductions even under a fixed collapse target that cannot consume
   reserve. Include reasoning's applied row correction before exit membership changes. Commit
   replacement reserve and any hidden-slot collapse together.
-- Host viewport resize releases synthetic bottom reserves. Local panel and composer changes reconcile
-  against the existing target.
+- Host viewport resize releases exit reserves and keeps the part of the append reserve that the
+  painted position still needs. Never add space, so a taller viewport follows its bottom edge. While
+  content height and input stay the same, returning to the original size restores the position. Local
+  panel and composer changes reconcile against the existing target.
 
 ### Composer and panels
 
@@ -600,6 +606,11 @@ shows. Preserve canonical parts, deltas and tool state independently of display 
   16 ms. Apply in order in one Solid batch with IDs and durable sequences intact. Flush before
   every other message, including permissions, questions, completion and RPC replies. Discard
   buffered events on cleanup.
+- Store reads within that batch predate it. Take the input and start of a tool that ends in the batch
+  that called it from its call event.
+- A step's message appears only when its history loads, and that read can predate tool events that
+  arrive meanwhile. Keep the newest call or end of each tool and apply it after the load, unless the
+  loaded state is already as new. Don't request another load for it.
 - Keep the real prompt through compaction, automatic notices and split metadata delivery. Treat even
   folded compaction markers as ordered boundaries. Admit prepended parts as history even within the
   active turn. Preserve the live queue and never replay painted content.
@@ -653,7 +664,9 @@ height. Exclude reasoning and keep the badge mounted through rotation.
 - Preserve part identity and active DOM through state replacement, regrouping and tray splits.
   Keep source rows until exit completes and preserve sibling exit phases. Flush animation styles
   before `moveBefore` and keep the source connected through transfer. Release a later summary's
-  pin when the first part groups so all details follow the header.
+  pin when the first part groups so all details follow the header. Pin the previous summary owner
+  only across messages. Within one message the tray carries the summary above its tool, and a pin
+  would move it below and drop the tool by a row.
 - Exploring and Explored share a painted top in either idle/reasoning event order. Fade only.
   Publish intermediate animated heights and preserve detached anchors every frame. Off-core rows
   keep their semantics without height transitions or indefinite cosmetic animation.
@@ -997,7 +1010,7 @@ reserves or anchoring.
 | Width batching or mount bounds | [Virtualization performance](../src/webview/perf/message-list-virtualization.perf.test.ts), [browser performance](../e2e/tests/performance.spec.ts) |
 | Diff, sticky, width and pagination interactions | [Diff previews](../e2e/tests/scroll-diff-preview.spec.ts) |
 | Thinking or disclosure visibility | [Settings](../e2e/tests/settings.spec.ts) |
-| Activity tray lifecycle or reserves | [Layout](../e2e/tests/layout.spec.ts), [streaming](../e2e/tests/scroll-streaming.spec.ts), [auto-scroll](../e2e/tests/scroll-auto-scroll.spec.ts), [grouped edits](../e2e/tests/group-active-edits.spec.ts) |
+| Activity tray lifecycle or reserves | [Tool bursts](../e2e/tests/scroll-tool-burst.spec.ts), [layout](../e2e/tests/layout.spec.ts), [streaming](../e2e/tests/scroll-streaming.spec.ts), [auto-scroll](../e2e/tests/scroll-auto-scroll.spec.ts), [grouped edits](../e2e/tests/group-active-edits.spec.ts) |
 | Placeholders or range coverage | [Viewport coverage](../e2e/tests/scroll-viewport-coverage.spec.ts) |
 
 ### History, input and layout
@@ -1034,6 +1047,8 @@ reserves or anchoring.
   and [activity](../e2e/tests/scroll-hidden-activity.spec.ts) with and without visibility events.
   Exercise [delayed, failed and discarded sync](../e2e/tests/scroll-missed-transcript.spec.ts),
   follow resumption and [held text](../e2e/tests/scroll-return-hold.spec.ts).
+  Resize, hide and return to a [recorded tool burst](../e2e/tests/scroll-tool-burst.spec.ts) while it
+  rests on reserved space, with and without a visibility event, then send more tools.
 - Test [first sends](../e2e/tests/scroll-short-transcript.spec.ts), existing chats,
   [steering](../e2e/tests/steering-large-scroll.spec.ts), [composer collapse](../e2e/tests/composer-send-collapse.spec.ts)
   and [reserve consumption](../e2e/tests/scroll-composer-reserve.spec.ts). Cover both event orders for
