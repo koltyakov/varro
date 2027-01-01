@@ -202,8 +202,9 @@ coordinate. A structural correction may preserve a slow gesture until newer move
 Native movement cancels stale layout settling even within the same input epoch.
 
 After upward movement exposes an earlier row, transfer an assistant anchor there and discard the
-pre-wheel resize prediction. Keep deliberate user-card anchors. Refine tall rows across the whole
-render item, ignoring the previous element and descendant tag.
+pre-wheel resize prediction. Keep user-card anchors until the step lands. In the next frame, if it
+exposed readable content above the remembered block, remember that content for a later resize. Refine
+tall rows across the whole render item, ignoring the previous element and descendant tag.
 
 ### Wheel and keyboard
 
@@ -497,6 +498,7 @@ Ease measured growth, including standalone blocks and delayed layout. An append 
 its original destination. Hand later growth to ordinary follow from the current position. A newer
 downward gesture sets a floor. Preserve velocity and fractional progress across arrivals, publish
 steps that round to a new pixel and reset momentum on interruption. Use animation-frame timestamps.
+Publish the browser's actual `scrollTop` to virtualization so rounding cannot remount a prompt at the overscan boundary.
 On slow displays let a moving spring integrate up to 96 ms between frames. Limit its first tick
 and each frame's travel to 32 ms at the applicable speed. Brake a burst toward the bottom through
 its last 64 px.

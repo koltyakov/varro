@@ -161,8 +161,11 @@ test.describe('viewport content coverage', () => {
         },
         { once: true, capture: true }
       );
-      for (let index = 0; index < 16; index += 1) {
+      // A busy machine can paint many frames before the wheel input reaches the page.
+      let framesAfterWheel = 0;
+      for (let index = 0; index < 240 && framesAfterWheel < 16; index += 1) {
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (wheelAnchorTop !== null) framesAfterWheel += 1;
         const viewportRect = element.getBoundingClientRect();
         const rows = [...element.querySelectorAll<HTMLElement>('[data-msg-id]')];
         let coveredTo = viewportRect.top;

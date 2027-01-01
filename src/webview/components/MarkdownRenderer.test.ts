@@ -3841,6 +3841,176 @@ $$`,
     expect(container?.querySelector('strong')).toBeNull();
   });
 
+  it.each([
+    `City | Wind | Sky
+--- | --- | ---
+San Francisco | 25 | Rain
+Salt Lake City | 18 | Fog
+Port Angeles | 11 | Sun
+`,
+    'A | B\n---|---\n[0, 1) | 2\n-5 | x\n#1 | x\n1.5 | x\n',
+    'A | B\n---|---\n`open | 2\n-5 | x\n#1 | x\n1.5 | x\n',
+    '> A | B\n> ---|---\n> [0, 1) | 2\n> [1, 2) | 4\n',
+    '| Range [0, 1) | B |\n|---|---|\n| 1 | 2 |\n',
+    '| Type | Note |\n|---|---|\n| List <String | x |\n| b | y |\n| c | z |\n',
+    '| A | B |\n|---|---|\n| 1 | 2 |\n$$\nx^2\n$$\n',
+  ])(
+    'only advances the block and rows at every prefix of a streaming table: %s',
+    async (sample) => {
+      const [content, setContent] = createSignal('');
+      mountLive(content);
+      const transitions: string[] = [];
+      for (let end = 1; end <= sample.length; end++) {
+        const prefix = sample.slice(0, end);
+        setContent(prefix);
+        flushSolid();
+        await nextFrame();
+        flushSolid();
+        const block = container!.querySelector('p, table')?.localName;
+        const rows = container!.querySelectorAll('tbody tr').length;
+        expect(container!.querySelector('ul, ol, h1, h2'), prefix).toBeNull();
+        const state = `${block}:${rows}`;
+        if (block && state !== transitions.at(-1)) transitions.push(state);
+        expect(rows, prefix).toBe(Math.max(0, prefix.split('\n').length - 3));
+      }
+      const tableStates = sample
+        .trimEnd()
+        .split('\n')
+        .slice(1)
+        .map((_, i) => `table:${i}`);
+      expect(transitions).toEqual(['p:0', ...tableStates]);
+    }
+  );
+
+  it.each(['### Range [0, 1)\n', 'Flags `a:\n', 'A | B\n---|---\n[x | 1\ny | 2\n# Mid [t\n'])(
+    'shows a streaming table after an unfinished opener in %s',
+    async (before) => {
+      const [content, setContent] = createSignal(`${before}C | D\n---|---\n`);
+      mountLive(content);
+      expect([...container!.querySelectorAll('thead tr')].at(-1)?.textContent).toContain('C');
+      setContent((text) => text + 'q | 3\n');
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      expect([...container!.querySelectorAll('tbody tr')].at(-1)?.textContent).toContain('q');
+    }
+  );
+
+  it.each(['$$|a|\n-|-\nb', '$$\nA | B\n---|---\nx | y\n'])(
+    'keeps a table-like display formula hidden until it closes: %s',
+    async (formula) => {
+      const [content, setContent] = createSignal(formula);
+      mountLive(content);
+      expect(container!.querySelector('table')).toBeNull();
+      setContent((text) => text + '$$');
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      expect(container!.querySelector('.katex-display')).not.toBeNull();
+    }
+  );
+
+  it('keeps a tight list item tight while a table delimiter is ambiguous', async () => {
+    const [content, setContent] = createSignal('- A | B\n  ---');
+    mountLive(content);
+    expect(container!.querySelector('li')?.textContent).toBe('A | B');
+    expect(container!.querySelector('li > p, li > h2')).toBeNull();
+    setContent('- A | B\n  ---\n');
+    flushSolid();
+    await nextFrame();
+    flushSolid();
+    expect(container!.querySelector('li > h2')?.textContent).toBe('A | B');
+  });
+
+  it.each([
+    ['plain', 'A | B\n--- | ---\n', ''],
+    ['list', '- A | B\n  --- | ---\n', '  '],
+    ['quote', '> A | B\n> --- | ---\n', '> '],
+  ])('holds the first cell of a %s table through completion', async (_, header, indent) => {
+    const [content, setContent] = createSignal(header);
+    const [completed, setCompleted] = createSignal(false);
+    mountLive(content, {
+      get cacheByContent() {
+        return completed();
+      },
+    });
+    const counts: number[] = [];
+    for (const chunk of ['First', ' | ', '2', '\n', '', 'Solo', '\n', '`code', '`', null]) {
+      if (chunk === null) setCompleted(true);
+      else setContent((text) => text + (text.endsWith('\n') ? indent : '') + chunk);
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      counts.push(container!.querySelectorAll('tbody tr').length);
+    }
+    expect(counts).toEqual([0, 0, 0, 1, 1, 1, 2, 2, 2, 3]);
+    expect(container!.querySelector('tbody code')?.textContent).toBe('code');
+  });
+
+  it.each(['`open', '[open'])('reveals unmatched %s once its table row ends', async (cell) => {
+    const [content, setContent] = createSignal(`A | B\n--- | ---\n${cell} | y\n`);
+    mountLive(content);
+    for (const suffix of ['', 'Next', ' | z\n']) {
+      setContent((text) => text + suffix);
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      expect(container!.querySelector('td')?.textContent).toBe(cell);
+    }
+    expect(container!.querySelectorAll('tbody tr')).toHaveLength(2);
+  });
+
+  it.each([
+    ['# Next', 'h1'],
+    ['> Next', 'blockquote'],
+    ['- Next', 'li'],
+    ['1. Next', 'li'],
+    ['```txt\nNext', 'pre'],
+    ['<div>Next</div>', '.markdown-table-scroll + div'],
+    ['---', 'hr'],
+    ['\nNext | prose', 'p'],
+  ])('allows a new block after a streaming table: %s', async (suffix, selector) => {
+    mount(() => MarkdownRenderer({ content: `A | B\n--- | ---\nOne | Two\n${suffix}` }));
+    await nextFrame();
+    flushSolid();
+    expect(container!.querySelector('tbody tr')).not.toBeNull();
+    expect(container!.querySelector(selector)).not.toBeNull();
+    if (suffix !== '---') expect(container!.textContent).toContain('Next');
+  });
+
+  it.each([true, false])(
+    'releases a pipe setext heading on newline or completion (newline: %s)',
+    async (newline) => {
+      const [content, setContent] = createSignal('A | B\n---');
+      const [completed, setCompleted] = createSignal(false);
+      mountLive(content, {
+        get cacheByContent() {
+          return completed();
+        },
+      });
+      expect(container!.querySelector('p')?.textContent).toBe('A | B');
+      if (newline) setContent('A | B\n---\n');
+      else setCompleted(true);
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      expect(container!.querySelector('h2')?.textContent).toBe('A | B');
+    }
+  );
+
+  it.each([
+    ['A \\| B\n---', 'h2', 'A | B'],
+    ['`A | B`\n---', 'h2 code', 'A | B'],
+    ['A | B\nOther\n---', 'h2', 'Other'],
+    ['A | B\n--- | --- | ---\nNext', 'p', 'Next'],
+    ['```\nA | B\n--- | ---\nNext', 'pre', 'Next'],
+  ])('keeps non-table Markdown visible while streaming: %s', async (content, selector, text) => {
+    mount(() => MarkdownRenderer({ content }));
+    await nextFrame();
+    flushSolid();
+    expect(container!.querySelector(selector)?.textContent).toContain(text);
+  });
+
   it('holds the active streaming table body row until its line completes', async () => {
     const [completed, setCompleted] = createSignal(false);
     const [content, setContent] = createSignal(

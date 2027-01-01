@@ -133,6 +133,7 @@ type MarkdownHydrationFlags = {
 };
 
 type RenderMarkdownContext = {
+  unfinishedLine: boolean;
   directory: string;
   disablePathLinkify: boolean;
   disableCodeHighlighting: boolean;
@@ -764,6 +765,10 @@ marked.setOptions({
 });
 marked.use({
   hooks: {
+    processAllTokens(tokens) {
+      if (renderMarkdownContext?.unfinishedLine) deferStreamingTableLine(tokens);
+      return tokens;
+    },
     emStrongMask(src) {
       // Keep quoted emphasis markers literal without changing source offsets or code content.
       return src.replace(/(["'])(\*+|_+)\1/g, (match) => match.replace(/[*_]/g, 'a'));
@@ -1277,6 +1282,7 @@ function hasIllustrativePathProse(block: Element): boolean {
 function renderMarkdownHtml(
   content: string,
   options?: {
+    unfinishedLine?: boolean;
     directory?: string;
     disablePathLinkify?: boolean;
     disableCodeHighlighting?: boolean;
@@ -1287,6 +1293,7 @@ function renderMarkdownHtml(
 ): string {
   const previousRenderMarkdownContext = renderMarkdownContext;
   renderMarkdownContext = {
+    unfinishedLine: options?.unfinishedLine === true,
     directory: options?.directory || state.editorContext.workspacePath || '',
     disablePathLinkify: options?.disablePathLinkify === true,
     disableCodeHighlighting: options?.disableCodeHighlighting === true,
@@ -1519,6 +1526,8 @@ function renderIncompleteStreamingMarkdown(
   escapeRawHtml: boolean
 ): IncompleteStreamingMarkdown {
   let index = 0;
+  let lineNumber = 0;
+  let tableLines: Map<number, 'header' | 'row'> | undefined;
   let openFence: MarkdownFenceState | null = null;
   let openMath = false;
   let mathStart: number | null = null;
@@ -1635,6 +1644,24 @@ function renderIncompleteStreamingMarkdown(
       }
     }
 
+    // Inline syntax cannot cross into a table or continue past a completed row.
+    const opener = linkLabelStarts[0] ?? linkDestinationStart ?? inlineStart ?? htmlTagStart;
+    if (nextBreak !== -1 && (opener !== null || mathStart === index)) {
+      tableLines ??= streamingTableLines(content);
+      const tableLine = tableLines.get(lineNumber);
+      if (tableLine) {
+        inlineStart = null;
+        linkDestinationStart = null;
+        htmlTagStart = null;
+        linkLabelStarts.length = 0;
+        // A display formula can look like a table, but cannot start inside a body row.
+        if (tableLine === 'row' && mathStart === index) {
+          mathStart = null;
+          openMath = false;
+        }
+      }
+    }
+    lineNumber += 1;
     index = nextBreak === -1 ? content.length : nextBreak + 1;
   }
 
@@ -1724,11 +1751,6 @@ function renderIncompleteStreamingMarkdown(
     const candidateStart =
       trailingAngleUrl.index! + trailingAngleUrl[0].length - trailingAngleUrl[1]!.length;
     pendingStart = Math.min(pendingStart, candidateStart);
-  }
-  const tableSafeContent = hideIncompleteStreamingTableRow(blockSafeContent);
-  if (tableSafeContent.length < blockSafeContent.length) {
-    // A hidden marker still creates a table row and reserves its growing text height.
-    return { content: tableSafeContent, marker: null, pendingText: null, hidePendingText: false };
   }
   // Fenced code and display math are literal; their asterisks are not emphasis.
   const closeStrong = (visible: string) =>
@@ -1866,42 +1888,63 @@ function hasCompletedBareUrlPunctuation(candidate: string) {
   }
 }
 
-function hideIncompleteStreamingTableRow(content: string) {
-  if (/\r?\n$/.test(content)) return content;
+const TABLE_DELIMITER_LINE_RE =
+  /^[ \t>]*(?=[:|]|-+[ \t]*[:|])(?:\|[ \t]*)?:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*(?:[ \t]*\|)?[ \t]*$/gm;
 
-  const lines = content.split(/\r?\n/);
-  const trailingLineIndex = lines.length - 1;
-  const trailingLine = lines[trailingLineIndex]?.trim() ?? '';
-  if (
-    !trailingLine ||
-    (!trailingLine.startsWith('|') && splitStreamingTableRow(trailingLine).length < 2)
-  ) {
-    return content;
-  }
+function streamingTableLines(content: string) {
+  const lines = new Map<number, 'header' | 'row'>();
+  let lastDelimiter = -1;
+  for (const match of content.matchAll(TABLE_DELIMITER_LINE_RE)) lastDelimiter = match.index;
+  if (lastDelimiter < 0) return lines;
 
-  let activeDelimiterIndex = -1;
-  for (let index = 1; index < trailingLineIndex; index += 1) {
-    const headerCells = splitStreamingTableRow(lines[index - 1] ?? '');
-    const delimiterCells = splitStreamingTableRow(lines[index] ?? '');
-    if (
-      headerCells.length >= 2 &&
-      delimiterCells.length === headerCells.length &&
-      delimiterCells.every((cell) => /^\s*:?-{3,}:?\s*$/.test(cell))
-    ) {
-      activeDelimiterIndex = index;
-      continue;
+  // Keep one line of lookahead after the last possible opener or table delimiter.
+  // Marked strips quote and list prefixes, but preserves line numbers inside them.
+  const last = Math.max(
+    lastDelimiter,
+    content.lastIndexOf('<'),
+    content.lastIndexOf('['),
+    content.lastIndexOf('`'),
+    content.lastIndexOf('$$')
+  );
+  const lineEnd = content.indexOf('\n', last);
+  const end = lineEnd < 0 ? -1 : content.indexOf('\n', lineEnd + 1);
+  function collect(tokens: Token[], line: number) {
+    for (const token of tokens) {
+      if (token.type === 'table') {
+        for (let i = 0; i < token.rows.length + 2; i++) {
+          lines.set(line + i, i < 2 ? 'header' : 'row');
+        }
+      } else if (token.type === 'list') collect(token.items, line);
+      else if ((token.type === 'list_item' || token.type === 'blockquote') && token.tokens) {
+        collect(token.tokens, line);
+      }
+      line += token.raw.split('\n').length - 1;
     }
-    if (
-      activeDelimiterIndex >= 0 &&
-      index > activeDelimiterIndex &&
-      (lines[index]!.trim().length === 0 || splitStreamingTableRow(lines[index]!).length < 2)
-    ) {
-      activeDelimiterIndex = -1;
-    }
   }
-  if (activeDelimiterIndex < 0) return content;
+  collect(new marked.Lexer().blockTokens(end < 0 ? content : content.slice(0, end)), 0);
+  return lines;
+}
 
-  return content.slice(0, Math.max(content.lastIndexOf('\n') + 1, 0));
+function deferStreamingTableLine(tokens: Token[], tight = false): void {
+  // Only the last block in the last container can still be growing.
+  const last = tokens.at(-1);
+  if (!last) return;
+  if (last.type === 'list') return deferStreamingTableLine(last.items);
+  if ((last.type === 'list_item' || last.type === 'blockquote') && last.tokens) {
+    return deferStreamingTableLine(last.tokens, last.type === 'list_item' && !last.loose);
+  }
+  if (last.type === 'table') {
+    // Even a single character or a hidden pending marker reserves a full row.
+    if (!/\n[ \t]*$/.test(last.raw)) last.rows.pop();
+    return;
+  }
+  // A bare delimiter starts as a Setext underline. Keep the header as prose
+  // until the next pipe disambiguates it or the line ends.
+  if (last.type !== 'heading' || !/\n {0,3}-+[ \t]*$/.test(last.raw) || !last.tokens) return;
+  const text = last.tokens.map((token) => (token.type === 'codespan' ? '`' : token.raw)).join('');
+  if (splitStreamingTableRow(text.slice(text.lastIndexOf('\n') + 1)).length >= 2) {
+    tokens[tokens.length - 1] = { ...last, type: tight ? 'text' : 'paragraph' };
+  }
 }
 
 function hideIncompleteStreamingBlock(content: string) {
@@ -1969,7 +2012,13 @@ function isAppendOnlySafeMarkdown(content: string) {
 
 function parseIncompleteStreamingMarkdown(content: string, options: ParseMarkdownOptions) {
   const prepared = renderIncompleteStreamingMarkdown(content, options.escapeHtml === true);
-  const parsedHtml = deferTrailingBoldHeading(parseMarkdown(prepared.content, options));
+  const parsedHtml = deferTrailingBoldHeading(
+    renderMarkdownHtml(prepared.content, {
+      ...options,
+      disableCache: true,
+      unfinishedLine: !prepared.content.endsWith('\n') && !content.endsWith('\n'),
+    })
+  );
   if (!prepared.marker || prepared.pendingText === null) return parsedHtml;
   const html = keepOnlyVisibleMarker(parsedHtml, prepared.marker);
 

@@ -662,10 +662,18 @@ test('keeps punctuation beside inline links at line breaks', async ({ page }) =>
   expect(misplaced).toEqual([]);
 
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
-  await markdown
-    .locator('p')
-    .nth(1)
-    .evaluate((element) => window.getSelection()?.selectAllChildren(element));
+  // Chromium selects nothing in a paragraph it has not painted yet.
+  await expect
+    .poll(() =>
+      markdown
+        .locator('p')
+        .nth(1)
+        .evaluate((element) => {
+          window.getSelection()?.selectAllChildren(element);
+          return String(window.getSelection());
+        })
+    )
+    .not.toBe('');
   await page.keyboard.press('ControlOrMeta+C');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     `Check the style changes (${path}), then review`

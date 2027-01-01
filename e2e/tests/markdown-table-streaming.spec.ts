@@ -134,6 +134,44 @@ test('a streaming table keeps its horizontal scroll while rows arrive and settle
   await expect.poll(() => wrapper.evaluate((element) => element.scrollLeft)).toBe(60);
 });
 
+for (const detached of [false, true]) {
+  test(`bare streaming table rows never shrink (${detached ? 'detached' : 'following'})`, async ({
+    page,
+  }) => {
+    await openTranscript(page, 486);
+    const stream = await beginStream(page);
+    const message = page.locator('[data-msg-id="message-table-stream"]');
+    await streamDelta(stream, 'Forecast.\n\nCity | Wind | Sky\n--- | --- | ---\n');
+    await expect(message.locator('table')).toHaveCount(1);
+    await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
+    if (detached) {
+      await page.locator('.interactive-list').hover();
+      await page.mouse.wheel(0, -170);
+      await expect.poll(() => getListDistanceFromBottom(page)).toBeGreaterThan(150);
+    }
+    await waitForAnimationFrames(page, 5);
+    const start = await stream.evaluate(({ samples }) => samples.length - 1);
+    // The first cell used to paint, then disappear when the second cell started.
+    await streamDelta(stream, 'San Francisco | ');
+    await waitForAnimationFrames(page, 32);
+    await streamDelta(stream, '25 | Rain');
+    await waitForAnimationFrames(page, 12);
+    await streamDelta(stream, '\n');
+    await expect(message.locator('tbody td')).toHaveText(['San Francisco', '25', 'Rain']);
+    await waitForAnimationFrames(page, 3);
+    if (detached) expect(await getListDistanceFromBottom(page)).toBeGreaterThan(180);
+    else await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
+    const frames = await stream.evaluate(({ samples }, index) => samples.slice(index), start);
+    expect(frames.length).toBeGreaterThan(40);
+    expect
+      .soft(frames.filter((frame, i) => i && frame.height < frames[i - 1]!.height - 1))
+      .toEqual([]);
+    expect(frames.filter((frame, i) => i && frame.top < frames[i - 1]!.top - 1.5)).toEqual([]);
+    if (detached)
+      expect(frames.every((frame) => Math.abs(frame.top - frames[0]!.top) <= 1.5)).toBe(true);
+  });
+}
+
 for (const width of [300, 486]) {
   test(`streamed rows that rebalance table columns never shrink the streaming row at ${width}px`, async ({
     page,

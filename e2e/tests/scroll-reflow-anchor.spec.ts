@@ -97,3 +97,86 @@ test('width round trip keeps the response anchored when a clipped prompt becomes
   expect(moved).toBeCloseTo(initial - 40, 0);
   await reflow(486, moved);
 });
+
+for (const input of ['wheel', 'native key'] as const) {
+  test(`width change keeps the content a ${input} step revealed above a prompt`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 486, height: 720 });
+    await page.goto('/e2e/harness/index.html?scenario=large-transcript&wrappingBoundary=1');
+    const list = page.locator('.interactive-list');
+    await expect(list.locator('.interactive-list-track')).toHaveClass(/virtualized/);
+    await expect(list).not.toHaveClass(/is-session-hydrating/);
+
+    // A busy page handles the input before the browser reports its movement. Dispatching the
+    // event and then moving the list gives that order on every run, without slowing the page.
+    const step = (delta: number) =>
+      list.evaluate(
+        (el, movement) => {
+          if (movement.input === 'wheel') {
+            el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: movement.delta }));
+          } else {
+            const view = el.getBoundingClientRect();
+            const content = [...el.querySelectorAll<HTMLElement>('.rendered-markdown')].find(
+              (node) => node.getBoundingClientRect().bottom > view.top
+            )!;
+            content.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' }));
+          }
+          el.scrollTop += movement.delta;
+        },
+        { delta, input }
+      );
+    for (let index = 0; index < 4; index += 1) {
+      await step(-300);
+      await waitForAnimationFrames(page, 3);
+    }
+
+    const ids = await list.evaluate((el) => {
+      const view = el.getBoundingClientRect();
+      const card = [...el.querySelectorAll('.user-message-card')].find(
+        (node) => node.getBoundingClientRect().top > view.top + 8
+      );
+      const prompt = card?.closest<HTMLElement>('[data-msg-id]');
+      const answer = prompt?.previousElementSibling;
+      if (!prompt || !(answer instanceof HTMLElement)) throw new Error('Missing turn');
+      return { prompt: prompt.dataset.msgId, answer: answer.dataset.msgId };
+    });
+    const heading = list.locator(`[data-msg-id="${ids.answer}"] h2`);
+    const card = list.locator(`[data-msg-id="${ids.prompt}"] .user-message-card`);
+    const offset = (node: Element) =>
+      node.getBoundingClientRect().top -
+      node.closest('.interactive-list')!.getBoundingClientRect().top;
+    // Start with the prompt first on screen, then reveal the answer above it in one step.
+    await step(Math.round(await heading.evaluate(offset)) + 200);
+    await waitForAnimationFrames(page, 5);
+    expect(await heading.evaluate(offset)).toBeLessThan(-150);
+    await step(-240);
+    await waitForAnimationFrames(page, 5);
+    const initial = await heading.evaluate(offset);
+    expect(initial).toBeGreaterThanOrEqual(8);
+    expect(initial).toBeLessThan(60);
+    const promptTop = await card.evaluate(offset);
+
+    await page.setViewportSize({ width: 360, height: 720 });
+    const samples = await heading.evaluate(async (node) => {
+      const container = node.closest('.interactive-list')!;
+      const positions: (number | null)[] = [];
+      const end = performance.now() + 250;
+      do {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        positions.push(
+          node.isConnected
+            ? node.getBoundingClientRect().top - container.getBoundingClientRect().top
+            : null
+        );
+      } while (performance.now() < end);
+      return positions;
+    });
+    expect(
+      samples.every((top) => top !== null && Math.abs(top - initial) <= 1),
+      JSON.stringify({ initial, samples })
+    ).toBe(true);
+    // The answer has to re-wrap above the prompt, or holding either one would look the same.
+    expect((await card.evaluate(offset)) - promptTop).toBeGreaterThan(10);
+  });
+}

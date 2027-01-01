@@ -3699,7 +3699,7 @@ export function MessageList(
     const nextScrollTop = restored.nextScrollTop;
     expectedScrollTop = nextScrollTop;
     ignoreScrollUntil = restored.nextIgnoreScrollUntil;
-    setScrollTop(nextScrollTop);
+    setScrollTop(containerRef!.scrollTop);
     lastObservedScrollTop = nextScrollTop;
     refreshPendingHistoryAnchor({ advanceOwnership: true });
     if (anchor?.resumeBottomFollow) resumeDisclosureFollow();
@@ -4976,10 +4976,10 @@ export function MessageList(
     lastAutoScrolledTrackHeight = trackRef?.getBoundingClientRect().height ?? lastTrackHeight;
     lastAutoScrolledBottomScrollTop = result.nextScrollTop;
     pinnedToBottom = true;
-    (() => {
-      setScrollTop(result.nextScrollTop);
-      if (containerRef) setViewportHeight(containerRef.clientHeight);
-    })();
+    // Match the next scroll event. A fractional request can evict a prompt at the
+    // overscan boundary, then remount it and clamp the viewport when the browser rounds down.
+    setScrollTop(followWrite.actual);
+    if (containerRef) setViewportHeight(containerRef.clientHeight);
     hideStickyPreviewAfterProgrammaticDownwardScroll(previousScrollTop);
   }
 
@@ -6020,7 +6020,23 @@ export function MessageList(
     return top;
   }
 
-  function scheduleDetachedVisibleAnchorRefresh() {
+  /**
+   * A wheel or native key step keeps the block it started from, even when it exposes content above.
+   * A resize would then hold that lower block and move the text at the top of the viewport.
+   */
+  function movementExposedEarlierContent(
+    remembered: VisibleScrollAnchor,
+    element: HTMLElement,
+    painted: VisibleScrollAnchor
+  ) {
+    const top = element.getBoundingClientRect().top;
+    // A clipped row without a readable block of its own can re-wrap above the visible text.
+    if (!remembered.element && top < containerRef!.getBoundingClientRect().top) return true;
+    const paintedElement = getMountedScrollAnchorElement(painted);
+    return !!paintedElement && paintedElement.getBoundingClientRect().top < top - 1;
+  }
+
+  function scheduleDetachedVisibleAnchorRefresh(retries = 3) {
     if (detachedAnchorRefreshRafId || !containerRef) return;
     const sessionId = state.activeSessionId;
     const clientWidth = containerRef.clientWidth;
@@ -6039,7 +6055,19 @@ export function MessageList(
         if (!widthResizeActive) beginWidthResize({ anchor: lastDetachedVisibleAnchor });
         return;
       }
-      if (directMovementAnchor || widthResizeActive) return;
+      if (widthResizeActive) return;
+      const remembered = directMovementAnchor ? lastDetachedVisibleAnchor : null;
+      const rememberedElement = remembered ? getMountedScrollAnchorElement(remembered) : null;
+      if (directMovementAnchor) {
+        // Without a mounted element a resize already falls back to the first visible row.
+        if (!remembered || !rememberedElement) return;
+        // A pending row correction still has to restore this block. Replacing it now would
+        // keep the displaced position, so look again once the block is back in place.
+        if (Math.abs(mountedAnchorDelta(remembered, rememberedElement, containerRef)) > 1) {
+          if (retries > 0) scheduleDetachedVisibleAnchorRefresh(retries - 1);
+          return;
+        }
+      }
       const anchor = replaceClippedRequestWidthResizeAnchor(
         captureWidthResizeVisibleScrollAnchor()
       );
@@ -6048,6 +6076,16 @@ export function MessageList(
         window.innerWidth === lastHostViewportWidth &&
         window.devicePixelRatio === lastHostDevicePixelRatio
       ) {
+        if (remembered && rememberedElement) {
+          if (!movementExposedEarlierContent(remembered, rememberedElement, anchor)) return;
+          // The step has landed, so its prediction must not bring the old block back.
+          if (
+            pendingWheelResizeAnchor &&
+            Math.abs(containerRef.scrollTop - pendingWheelResizeAnchor.scrollTop) <= 1
+          ) {
+            pendingWheelResizeAnchor = null;
+          }
+        }
         rememberDetachedVisibleAnchor(anchor);
       }
     });

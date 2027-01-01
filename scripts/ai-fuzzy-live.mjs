@@ -1116,9 +1116,27 @@ export class CdpController {
         ...result.wheel,
         deltaX: 0,
       });
-      await new Promise((resolve) => setTimeout(resolve, 34));
+      await this.waitForScrollEnd(result.wheel);
     }
     return null;
+  }
+
+  // Chromium animates wheel input, so geometry read too early belongs to a target still in motion.
+  async waitForScrollEnd({ x, y }) {
+    let previous = null;
+    for (let sample = 0, still = 0; sample < 18 && still < 3; sample += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 34));
+      // One offset per scroller: opposite movements would cancel in a sum.
+      const offsets = await this.evaluate(`(() => {
+        const offsets = [];
+        for (let element = document.elementFromPoint(${x}, ${y}); element; element = element.parentElement) {
+          offsets.push(element.scrollTop);
+        }
+        return offsets.join();
+      })()`);
+      still = offsets === previous ? still + 1 : 0;
+      previous = offsets;
+    }
   }
 
   async click(selector, scope = null, edge = 'center') {

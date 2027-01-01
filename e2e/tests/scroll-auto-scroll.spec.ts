@@ -131,19 +131,7 @@ test.describe('auto-scroll', () => {
       const list = page.locator('.interactive-list');
       await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThanOrEqual(1);
       await waitForAnimationFrames(page, 20);
-      await page.evaluate(() => {
-        const request = window.requestAnimationFrame.bind(window);
-        let lastFrame: number | null = null;
-        let frameTime = 0;
-        window.requestAnimationFrame = (callback) =>
-          request((time) => {
-            if (time !== lastFrame) {
-              frameTime = lastFrame === null ? time + 40 : frameTime + 40;
-              lastFrame = time;
-            }
-            callback(frameTime);
-          });
-      });
+      await setFollowFrameInterval(page, 40);
       // Enable the paced text lag bound without adding a line of text.
       await appendDeltaToRapidStreaming(page, ' x');
       await waitForAnimationFrames(page, 4);
@@ -165,6 +153,81 @@ test.describe('auto-scroll', () => {
       expect(result.frames.filter((frame) => frame.gap > 1).length).toBeGreaterThan(3);
       expect(result.frames[0]!.top - result.start.top).toBeLessThan(growth / 2);
       expect(result.frames.at(-1)!.gap, JSON.stringify(result)).toBe(0);
+    });
+  }
+
+  for (const prompt of ['overflowing', 'short']) {
+    test(`follows across the overscan boundary (${prompt} prompt)`, async ({ page }) => {
+      await page.setViewportSize({ width: 486, height: 808 });
+      await page.goto('/e2e/harness/index.html?scenario=rapid-streaming-jitter');
+      const list = page.locator('.interactive-list');
+      const user = list.locator('[data-msg-id="message-rapid-user-streaming"]');
+      const answer = list.locator('[data-msg-id="message-rapid-assistant-streaming"]');
+      await expect(user).toBeVisible();
+      if (prompt === 'overflowing') {
+        await page.evaluate(() => {
+          type Harness = { replayServerEvent(event: unknown): void };
+          const harness = (window as typeof window & { __varroE2E: Harness }).__varroE2E;
+          const part = {
+            id: 'message-rapid-user-streaming-part-1',
+            messageID: 'message-rapid-user-streaming',
+            sessionID: 'session-rapid-streaming-jitter',
+            type: 'text',
+            text: 'Describe the weather. '.repeat(24),
+          };
+          harness.replayServerEvent({ type: 'message.part.updated', properties: { part } });
+        });
+      }
+      await appendDeltaToRapidStreaming(page, '\n\nRetained paragraph.');
+      const marker = answer.getByText('Retained paragraph.', { exact: true });
+      await expect(marker).toBeVisible();
+      await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
+      // Start 14 px inside the 1,440 px overscan band. A 22 px line at 32 ms requests
+      // 1,439.28 px: evicting there remounts the prompt when Chromium reports 1,439 px.
+      await answer.evaluate((row) => {
+        const viewport = row.closest('.interactive-list')!;
+        const offset = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        row.querySelector('p')!.style.paddingTop = `${Math.round(offset) + 1426}px`;
+      });
+      await expect.poll(() => getListDistanceFromBottom(page)).toBe(0);
+      await waitForAnimationFrames(page, 5);
+      await expect(user).toHaveCount(1);
+      await expect(user.locator('.prompt-toggle')).toHaveCount(prompt === 'overflowing' ? 1 : 0);
+      // Give the first tick a full 32 ms even if layout runs late in a real frame.
+      await setFollowFrameInterval(page, 32, 160);
+      const frames = await marker.evaluate(async (paragraph) => {
+        const viewport = paragraph.closest('.interactive-list')!;
+        const row = paragraph.closest('[data-msg-id]')!;
+        const origin =
+          viewport.scrollTop +
+          row.getBoundingClientRect().top -
+          viewport.getBoundingClientRect().top;
+        paragraph.style.paddingBottom = '22px';
+        const samples = [];
+        for (let i = 0; i < 24; i++) {
+          await new Promise(requestAnimationFrame);
+          // Sample after all follow callbacks, before the next scroll event can remount the prompt.
+          await new Promise<void>((resolve) => {
+            const observer = new ResizeObserver(() => {
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(viewport);
+          });
+          if (!paragraph.isConnected) throw new Error('Lost retained paragraph');
+          samples.push({
+            top: viewport.scrollTop - origin,
+            y: paragraph.getBoundingClientRect().top,
+          });
+        }
+        return samples;
+      });
+      const reversals = frames.filter(
+        (frame, i) => i && (frame.top < frames[i - 1]!.top - 1.5 || frame.y > frames[i - 1]!.y)
+      );
+      expect(reversals, JSON.stringify(frames)).toEqual([]);
+      expect(frames.map((frame) => frame.top)).toContain(1439);
+      await expect(user).toHaveCount(0);
     });
   }
 
@@ -5066,6 +5129,25 @@ test.describe('auto-scroll re-engage', () => {
     await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(15);
   });
 });
+
+async function setFollowFrameInterval(page: Page, interval: number, first = interval) {
+  await page.evaluate(
+    ({ interval: stepMs, first: firstMs }) => {
+      const request = window.requestAnimationFrame.bind(window);
+      let lastFrame: number | null = null;
+      let frameTime = 0;
+      window.requestAnimationFrame = (callback) =>
+        request((time) => {
+          if (time !== lastFrame) {
+            frameTime = lastFrame === null ? time + firstMs : frameTime + stepMs;
+            lastFrame = time;
+          }
+          callback(frameTime);
+        });
+    },
+    { interval, first }
+  );
+}
 
 function activeEditorContext(open: boolean, extensionContexts: string[] = []) {
   return {
