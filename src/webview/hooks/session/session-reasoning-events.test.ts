@@ -60,6 +60,7 @@ type Options = {
   inActiveTree?: boolean;
   ignoreCompleted?: boolean;
   ignoreFinished?: boolean;
+  pendingMessageSync?: () => Promise<void> | undefined;
 };
 
 type EventProperties = NonNullable<ServerEvent['properties']>;
@@ -86,6 +87,7 @@ function install(options: Options = {}) {
   const cleanups = registerReasoningEventHandlers({
     getMessages: () => options.messages ?? messages,
     syncSessionMessages,
+    pendingMessageSync: options.pendingMessageSync,
     logError,
     isSessionInActiveTree: () => options.inActiveTree !== false,
     markSessionProgress,
@@ -413,6 +415,46 @@ describe('reasoning message resolution', () => {
         expect.objectContaining({ id: REASONING_ID, text: 'arrived late' })
       )
     );
+  });
+
+  it('uses the load that the start of the step already requested', async () => {
+    const messages: MessageEntry[] = [];
+    const pending = Promise.resolve().then(() => void messages.push(entry(MESSAGE_ID)));
+    const harness = install({ messages, pendingMessageSync: () => pending });
+
+    harness.emit('session.next.reasoning.started', {
+      sessionID: SESSION_ID,
+      reasoningID: REASONING_ID,
+      assistantMessageID: MESSAGE_ID,
+    });
+
+    await waitFor(() =>
+      expect(upsertPart).toHaveBeenCalledWith(expect.objectContaining({ id: REASONING_ID }))
+    );
+    expect(harness.syncSessionMessages).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'fails', pending: () => Promise.reject(new Error('load failed')) },
+    { name: 'does not bring the message', pending: () => Promise.resolve() },
+  ])('loads the message itself when the load of the step $name', async ({ pending }) => {
+    const messages: MessageEntry[] = [];
+    const syncSessionMessages = vi.fn().mockImplementation(async () => {
+      messages.push(entry(MESSAGE_ID));
+    });
+    const harness = install({ messages, syncSessionMessages, pendingMessageSync: pending });
+
+    harness.emit('session.next.reasoning.started', {
+      sessionID: SESSION_ID,
+      reasoningID: REASONING_ID,
+      assistantMessageID: MESSAGE_ID,
+    });
+
+    await waitFor(() =>
+      expect(upsertPart).toHaveBeenCalledWith(expect.objectContaining({ id: REASONING_ID }))
+    );
+    expect(syncSessionMessages).toHaveBeenCalledExactlyOnceWith(SESSION_ID, { newestOnly: true });
+    expect(harness.logError).not.toHaveBeenCalled();
   });
 
   it('logs and gives up when the resync fails', async () => {

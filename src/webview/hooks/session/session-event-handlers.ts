@@ -352,7 +352,7 @@ export class SessionEventHandlerOperations {
 
 export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
   const cleanups: Array<() => void> = [];
-  const messageSyncs = new Set<string>();
+  const messageSyncs = new Map<string, Promise<void | boolean | object>>();
   const pendingTranscriptMessageSyncs = new Map<string, MessageSyncOptions | undefined>();
   const pendingMissingPartDeltas = new Map<string, MissingPartRecovery>();
   const toolExecutionTimes = new Map<string, ToolExecutionTime>();
@@ -514,9 +514,10 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       return;
     }
 
-    messageSyncs.add(sessionId);
     if (reason) deps.noteMessageSyncReason?.(sessionId, reason);
-    void requestMessages(sessionId, options)
+    const request = requestMessages(sessionId, options);
+    messageSyncs.set(sessionId, request);
+    void request
       .then(() => {
         if (disposed) return;
         const completedAt = pendingTerminalStepSettles.get(sessionId);
@@ -2033,6 +2034,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       syncSessionMessages: async (sessionId, options) => {
         await syncMessages(sessionId, 'reasoning event', options);
       },
+      pendingMessageSync: (sessionId) => messageSyncs.get(sessionId),
       logError: (context, err) => deps.logError(context, err),
       isSessionInActiveTree,
       markSessionProgress,

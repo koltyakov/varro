@@ -9,6 +9,8 @@ import { getEventString, latestAssistantMessageForSession } from './session-even
 type ReasoningEventContext = {
   getMessages(): MessageEntry[];
   syncSessionMessages(sessionId: string, options?: MessageSyncOptions): Promise<void>;
+  /** The message load that other events of this session already started. */
+  pendingMessageSync?(sessionId: string): Promise<void | boolean | object> | undefined;
   logError(context: string, cause: unknown): void;
   isSessionInActiveTree(sessionId: string | null | undefined): boolean;
   markSessionProgress(sessionId: string): void;
@@ -53,6 +55,15 @@ export function registerReasoningEventHandlers(ctx: ReasoningEventContext): Arra
     }
     return message.info.id;
   };
+  const loadReasoningMessage = async (sessionId: string, assistantMessageID?: string) => {
+    if (!assistantMessageID) return ctx.syncSessionMessages(sessionId);
+    // The step's start usually requested its message a moment ago. A second load would
+    // only bring the same messages again.
+    await ctx.pendingMessageSync?.(sessionId)?.catch(() => {});
+    if (findReasoningMessage(sessionId, assistantMessageID)) return;
+    // A named message that is missing belongs to a step that just started.
+    await ctx.syncSessionMessages(sessionId, { newestOnly: true });
+  };
   const recovering = new Map<string, Array<(messageID: string) => void>>();
   const withReasoningMessage = (
     sessionId: string,
@@ -73,9 +84,7 @@ export function registerReasoningEventHandlers(ctx: ReasoningEventContext): Arra
     }
     const events = [apply];
     recovering.set(key, events);
-    void ctx
-      // A named message that is missing belongs to a step that just started.
-      .syncSessionMessages(sessionId, assistantMessageID ? { newestOnly: true } : undefined)
+    void loadReasoningMessage(sessionId, assistantMessageID)
       .then(() => {
         recovering.delete(key);
         if (!ctx.isSessionInActiveTree(sessionId)) return;
