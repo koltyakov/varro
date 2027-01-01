@@ -106,11 +106,13 @@ import {
 import { reserveAttachmentSequence } from '../lib/attachment-order';
 import { editPencilIcon } from '../lib/ui-icons';
 import { formatContextLineRanges, TERMINAL_SELECTION_MARKER } from '../../shared/context-files';
+import { isSafeguardRefusal } from '../../shared/error-classification';
 import {
   detachDiscardableActiveBlankSession,
   getComposerWorkspacePath,
   getDiscardableActiveBlankSessionId,
   getNewChatDraftGeneration,
+  startNewChatDraft,
 } from '../lib/new-chat-draft';
 import { hasExpandedDiffOverlay } from '../lib/diff-overlay-state';
 import { isResolvedTodoStatus, TodoList } from './TodoList';
@@ -141,6 +143,7 @@ import { ComposerBlockGroup, type ComposerBlock } from './chat-input/ComposerBlo
 import { SessionRewindRow } from './chat-input/SessionRewindRow';
 import { formatResetClock, UsageLimitBanner } from './chat-input/UsageLimitBanner';
 import { ProviderQuotaWarning } from './chat-input/ProviderQuotaWarning';
+import { SafeguardNotice } from './chat-input/SafeguardNotice';
 import {
   MAX_NATIVE_PDF_TOTAL_BYTES,
   MAX_NATIVE_PDF_FILENAME_LENGTH,
@@ -1565,6 +1568,13 @@ export function ChatInput(
     quotaResetTurn,
   } = quota;
 
+  /** The refusal that ended this chat's last turn, until the chat goes on. */
+  const safeguardRefusal = createMemo(() => {
+    if (props.newSession || isComposerBusy()) return null;
+    const info = usage.currentSessionMessageEntries().at(-1)?.info;
+    return info?.role === 'assistant' && isSafeguardRefusal(info.error) ? info.error : null;
+  });
+
   createEffect(showMcpControl, (available) => {
     if (!available) setShowMcpPicker(false);
   });
@@ -2314,6 +2324,15 @@ export function ChatInput(
         }
       >
         {renderUsageLimit()}
+      </Show>
+
+      <Show when={!hasExpandedDiffOverlay() && !composerEditingMessage() && safeguardRefusal()}>
+        {(error) => (
+          <SafeguardNotice
+            message={error().data?.message ?? ''}
+            onNewChat={() => startNewChatDraft()}
+          />
+        )}
       </Show>
 
       <Show

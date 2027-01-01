@@ -16317,6 +16317,59 @@ describe('ChatInput', () => {
     expect(footer.childElementCount).toBe(0);
   });
 
+  it.each([
+    {
+      category: 'cyber',
+      advice:
+        "Start a new chat and reword your prompt. If the task isn't part of any cyber activity, say so explicitly.",
+    },
+    {
+      category: 'other',
+      advice: 'Start a new chat and reword your prompt to explain what the task is for.',
+    },
+  ])('recommends a new chat after a safeguard refusal ($category)', ({ category, advice }) => {
+    setupModelState();
+    setStateAndFlush('activeSessionId', 'session-1');
+    setStateAndFlush('sessions', [session('session-1', 2_000)]);
+    const entry = assistantMessageEntry({ input: 0, output: 0 });
+    const refused: MessageEntry = {
+      parts: [],
+      info: {
+        ...entry.info,
+        time: { created: 2, completed: 3 },
+        error: {
+          name: 'provider.unknown',
+          data: {
+            message: `API Error: Opus 5.6's safeguards flagged this message. Our safeguards can sometimes flag legitimate coding and cybersecurity tasks.\n\nDetails: \`[${category}]\``,
+          },
+        },
+      },
+    };
+    const prompt = userMessageEntry({ providerID: 'openai', modelID: 'gpt-4o' });
+    setStateAndFlush('messages', [prompt, refused]);
+    renderChatInput();
+    const notice = () => container?.querySelector('.chat-safeguard-notice');
+
+    expect(notice()?.getAttribute('role')).toBe('status');
+    expect(notice()?.querySelector('.chat-usage-limit-message')?.textContent).toBe(
+      `The provider will likely block the same prompt again, even if this was a mistake. ${advice}`
+    );
+    const buttons = [...(notice()?.querySelectorAll('button') ?? [])];
+    expect(buttons.map((button) => button.textContent)).toEqual(['New chat']);
+
+    // The notice belongs to the refusal, so it ends when the chat goes on.
+    const next = { ...prompt, info: { ...prompt.info, id: 'message-2', time: { created: 4 } } };
+    setStateAndFlush('messages', [prompt, refused, next]);
+    expect(notice()).toBeNull();
+
+    setStateAndFlush('messages', [prompt, refused]);
+    notice()?.querySelector('button')?.click();
+    flushSolid();
+    expect(state.activeSessionId).toBeNull();
+    expect(notice()).toBeNull();
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
   it('does not render a stopped quota in the composer', () => {
     setupModelState();
     setStateAndFlush('activeSessionId', 'session-1');

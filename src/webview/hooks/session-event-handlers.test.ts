@@ -1366,6 +1366,54 @@ describe('registerSessionEventHandlers', () => {
     }
   });
 
+  it.each([
+    ['marked retryable', { isRetryable: true }],
+    ['reported as HTTP 404', { statusCode: 404 }],
+  ])('does not automatically retry a safeguard refusal %s', async (_name, details) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const handlers = installHandlers();
+    flushSolid();
+    const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
+    const deps = createDefaultDeps({ continueInterruptedSession });
+    const cleanups = registerSessionEventHandlers(deps);
+    const refuse = () =>
+      handlers.get('session.error')?.({
+        properties: {
+          sessionID: 'session-1',
+          error: {
+            name: 'APIError',
+            data: {
+              message:
+                "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup).",
+              ...details,
+            },
+          },
+        },
+      });
+    try {
+      refuse();
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(continueInterruptedSession).not.toHaveBeenCalled();
+      expect(setSessionFailed).toHaveBeenLastCalledWith('session-1', true);
+
+      // A refusal also ends a retry that an earlier connection failure scheduled.
+      failProvider(handlers);
+      await vi.advanceTimersByTimeAsync(0);
+      flushSolid();
+      expect(deps.getSessionStatus('session-1')).toMatchObject({ type: 'retry' });
+      refuse();
+      flushSolid();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(continueInterruptedSession).not.toHaveBeenCalled();
+      expect(deps.getSessionStatus('session-1')).toEqual({ type: 'idle' });
+    } finally {
+      cleanups.forEach((cleanup) => cleanup());
+      vi.useRealTimers();
+    }
+  });
+
   it('shows session.error on a completed assistant before message resync finishes', () => {
     const handlers = installHandlers();
     flushSolid();

@@ -816,6 +816,8 @@ export type SessionDiffProperties = {
 
 export type SessionErrorProperties = {
   sessionID?: string;
+  /** V2 only: the message that carries this failure in the chat history. */
+  failedMessageID?: string;
   error?: AssistantMessage['error'];
 };
 

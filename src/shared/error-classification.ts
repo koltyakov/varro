@@ -30,6 +30,24 @@ export function isProviderAuthFailure(
   return AUTH_INVALIDATED_RE.test(message) || CLAUDE_CODE_LOGIN_REQUIRED_RE.test(message);
 }
 
+const SAFEGUARD_ERROR_NAMES = new Set(['ContentFilterError', 'provider.content-filter']);
+const SAFEGUARD_REFUSAL_RE =
+  /\bsafeguards flagged\b|\banthropic\.com\/legal\/aup\b|\bviolat(?:es?|ing) our usage policy\b|^provider blocked the response\b/i;
+
+/**
+ * The provider's safety checks refused the request. Never send it again unchanged, even if the
+ * refusal looks like a false positive: the same conversation gets the same answer.
+ */
+export function isSafeguardRefusal(
+  error: { name?: string | null; data?: { message?: string | null } } | undefined
+) {
+  if (!error) return false;
+  return (
+    SAFEGUARD_ERROR_NAMES.has(error.name ?? '') ||
+    SAFEGUARD_REFUSAL_RE.test(error.data?.message?.trim() ?? '')
+  );
+}
+
 const TRANSIENT_CONNECTION_RE =
   /cannot connect to api:|\b(?:econnreset|econnrefused|enotfound|eai_again|etimedout)\b/i;
 

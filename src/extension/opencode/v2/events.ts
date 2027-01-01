@@ -119,10 +119,11 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
     // Record the failure before settling busy state, so an idle notification cannot report success.
     const error = normalizeV2Error(data.error);
     const messages: unknown[] = [];
-    if (!context.hasAssistant && isString(event.id)) {
+    const endID = isString(event.id) ? event.id.replace(/^evt_/, 'msg_') : undefined;
+    if (!context.hasAssistant && endID) {
       const failed = projectV2Message(
         {
-          id: event.id.replace(/^evt_/, 'msg_'),
+          id: endID,
           type: 'idle',
           outcome: 'failed',
           time: { created: isNumber(event.created) ? event.created : 0 },
@@ -144,6 +145,7 @@ export function projectV2Event(value: unknown, context: V2MessageContext = {}): 
       ...messages,
       ...emit('session.error', {
         sessionID,
+        failedMessageID: context.failedStepID ?? endID,
         error: {
           name: 'APIError',
           data: {

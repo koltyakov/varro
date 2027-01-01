@@ -3726,6 +3726,57 @@ describe('v2 transcript and permission projection', () => {
     expect(events[1]?.seq).toBeUndefined();
   });
 
+  describe('the message that carries an execution failure', () => {
+    const refusal = { type: 'provider.unknown', message: 'Request refused' };
+    const aborted = { type: 'aborted', message: 'Interrupted repeatedly' };
+    const step = { sessionID: 'ses_one', assistantMessageID: 'msg_step' };
+    const started = ['session.step.started', step] as const;
+
+    it.each([
+      [
+        'the failed step',
+        [started, ['session.step.failed', { ...step, error: refusal }]],
+        'msg_step',
+      ],
+      [
+        'a failed step whose start was missed',
+        [['session.step.failed', { ...step, error: refusal }]],
+        'msg_step',
+      ],
+      ['the turn end when no step failed', [started], 'msg_end'],
+      [
+        'the turn end after an aborted step',
+        [started, ['session.step.failed', { ...step, error: aborted }]],
+        'msg_end',
+      ],
+      [
+        'the turn end for a new prompt after a failed step',
+        [
+          ['session.step.failed', { ...step, error: refusal }],
+          ['session.inbox.enqueued', { inboxID: 'msg_user', item: { type: 'user' } }],
+          ['session.inbox.delivered', { inboxID: 'msg_user' }],
+        ],
+        'msg_end',
+      ],
+    ] as const)('is %s', (_name, before, failedMessageID) => {
+      const adapter = new OpenCodeV2Adapter(async () => ({ data: [] }));
+      for (const [type, data] of before) adapter.observe(type, { sessionID: 'ses_one', ...data });
+      const data = { sessionID: 'ses_one', error: refusal };
+      adapter.observe('session.execution.failed', data, 'evt_end');
+      const events = projectV2Event(
+        { id: 'evt_end', created: 20, type: 'session.execution.failed', durable: { seq: 8 }, data },
+        adapter.eventContext('ses_one')
+      ).map(parseServerEvent);
+
+      expect(events.find((event) => event?.type === 'session.error')).toMatchObject({
+        properties: { sessionID: 'ses_one', failedMessageID },
+      });
+      // A separate row would repeat an error that the failed step already shows.
+      if (failedMessageID === 'msg_step')
+        expect(events.some((event) => event?.type === 'message.updated')).toBe(false);
+    });
+  });
+
   it('reports exhausted native recovery as a terminal failure before idle', () => {
     const failureMessage =
       'Execution was interrupted repeatedly and will not be resumed automatically.';

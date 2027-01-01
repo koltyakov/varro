@@ -6,6 +6,7 @@ import {
 import {
   isAbortedAssistantError,
   isProviderAuthFailure,
+  isSafeguardRefusal,
   isTransientProviderConnectionError,
 } from '../../../shared/error-classification';
 import type { RetryReservation, ServerEvent } from '../../../shared/protocol';
@@ -1034,22 +1035,33 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       sessionStore.markSessionSeen(sessionId);
     }
   };
-  const markSessionError = (sessionId: string, error: AssistantMessage['error'] | undefined) => {
+  const latestDeliveredAssistant = (sessionId: string) => {
+    const latest = deps
+      .getMessages()
+      .findLast(
+        ({ info }) =>
+          info.sessionID === sessionId && !(info.role === 'user' && info.pendingDelivery)
+      );
+    return latest?.info.role === 'assistant' ? latest : null;
+  };
+  const markSessionError = (
+    sessionId: string,
+    error: AssistantMessage['error'] | undefined,
+    failedMessageID?: string
+  ) => {
     const aborted = deps.hasPendingAbort(sessionId);
     if (aborted || isAbortedAssistantError(error)) cancelProviderRetries(sessionId);
     const serverRetry =
       deps.getSessionStatus(sessionId)?.type === 'retry' && !pendingProviderRetries.has(sessionId);
     if (error) {
-      const messages = deps.getMessages();
-      for (let index = messages.length - 1; index >= 0; index -= 1) {
-        const entry = messages[index];
-        if (!entry || entry.info.sessionID !== sessionId) continue;
-        if (entry.info.role === 'user' && entry.info.pendingDelivery) continue;
-        if (entry.info.role === 'assistant') {
-          sessionStore.upsertMessageInfo({ ...entry.info, error });
-          sessionStore.finishMessageStreaming(entry.info.id);
-        }
-        break;
+      // A V2 failure can arrive before its message. The newest loaded reply is then an earlier step
+      // that succeeded, and it would keep this error. The sync below loads the failed message.
+      const failed = failedMessageID
+        ? findAssistantMessage(sessionId, failedMessageID)
+        : latestDeliveredAssistant(sessionId);
+      if (failed?.info.role === 'assistant') {
+        sessionStore.upsertMessageInfo({ ...failed.info, error });
+        sessionStore.finishMessageStreaming(failed.info.id);
       }
     }
     if (!serverRetry && !pendingProviderRetries.has(sessionId)) {
@@ -1075,6 +1087,7 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
     }
     if (sessionId === deps.getActiveSessionId() && !isActiveTreeWorking()) uiStore.stopLoading();
     const retryable =
+      !isSafeguardRefusal(error) &&
       !isProviderAuthFailure(error) &&
       !isAbortedAssistantError(error) &&
       !parseUsageLimitNotice(error?.data?.message || error?.name) &&
@@ -1580,7 +1593,9 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
       const sessionID = data.properties?.sessionID as string | undefined;
       if (!sessionID) return;
       // SAFETY: The surrounding shape or discriminator check establishes the AssistantMessage contract used below.
-      markSessionError(sessionID, data.properties?.error as AssistantMessage['error'] | undefined);
+      const error = data.properties?.error as AssistantMessage['error'] | undefined;
+      const failedMessageID = data.properties?.failedMessageID;
+      markSessionError(sessionID, error, isString(failedMessageID) ? failedMessageID : undefined);
     })
   );
 

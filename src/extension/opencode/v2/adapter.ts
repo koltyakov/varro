@@ -175,8 +175,11 @@ const V2_DIFF_ANCHOR_SCAN_LIMIT = 200;
 // An aborted step only renders "Interrupted". The failed idle record can be the
 // only visible explanation that native restart recovery has exhausted its budget.
 function hasVisibleAssistantFailure(message: SessionMessageInfo): boolean {
-  if (message.type !== 'assistant' || !message.error) return false;
-  return !isAbortedAssistantError({ name: message.error.type, data: message.error });
+  return message.type === 'assistant' && isVisibleFailure(message.error);
+}
+
+function isVisibleFailure(error: { type: string; message: string } | undefined): boolean {
+  return !!error && !isAbortedAssistantError({ name: error.type, data: error });
 }
 
 function legacyModel(value: unknown): string | undefined {
@@ -669,10 +672,16 @@ export class OpenCodeV2Adapter {
         if (this.inputTypes.get(data.inboxID) === 'user') {
           context.parentID = data.inboxID;
           context.hasAssistant = false;
+          delete context.failedStepID;
         }
         this.inputTypes.delete(data.inboxID);
       }
       if (type === 'session.step.started') context.hasAssistant = true;
+      if (type === 'session.step.failed' && isString(data.assistantMessageID)) {
+        context.hasAssistant = true;
+        if (isVisibleFailure(normalizeV2Error(data.error)))
+          context.failedStepID = data.assistantMessageID;
+      }
       if (type.startsWith('session.execution.')) {
         delete context.executionEndedAt;
         if (type === 'session.execution.succeeded' && isNumber(created))

@@ -110,6 +110,11 @@ output directory.
 
 For shorter feedback loops, select a spec as above, filter test names with `npm run test:e2e -- --grep "composer"`, or rerun failures with `npm run test:e2e -- --last-failed`. Standard and raster E2E runs use port 4174 when available and automatically select a free port when it is occupied. Runs on a port other than 4174 write artifacts to `tmp/playwright-<port>/` so concurrent runs do not delete each other's traces. To require a specific port, set `VARRO_E2E_PORT`, for example `VARRO_E2E_PORT=4184 npm run test:e2e` in macOS/Linux shells. Playback keeps its existing-server behavior. Each checkout allows one local run at a time, apart from playback; a second one fails and names the process that is already running.
 
+Each E2E port has its own Vite dependency cache of about 25 MB in `node_modules/.vite-e2e/`. Every
+E2E server start removes the caches that no server has used for seven days. A running server marks
+its cache as used every hour, so long sessions keep theirs. Vite rebuilds a removed cache on the next
+start with that port.
+
 The normal E2E suite excludes `e2e/tests/diagnostics/`. Run those investigations explicitly with
 `npm run test:e2e:diagnostics`; their evidence stays in `tmp/playwright-diagnostics/`. For the local
 captured-transcript replay, use `npm run test:e2e:diagnostics -- scroll-reported.spec.ts`. It reads

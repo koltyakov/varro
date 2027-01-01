@@ -3528,6 +3528,11 @@
   background: color-mix(in srgb, var(--color-vscode-error) 10%, var(--color-vscode-surface-softer));
 }
 
+/* Match the distance that to-do, queue and changed-files rows keep from the composer. */
+.interactive-input-part > .chat-usage-limit-banner {
+  margin-bottom: 4px;
+}
+
 .chat-transport-banner {
   width: max(
     0px,
@@ -4203,6 +4208,78 @@ body:has(.session-list-workspace-selector ~ .session-list-search .session-histor
     justify-content: flex-start;
     flex-wrap: wrap;
   }
+}
+
+.chat-safeguard-notice[data-tone='warning'] {
+  container: safeguard / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+  border-color: color-mix(in srgb, var(--color-vscode-warning) 18%, var(--color-vscode-border));
+  background: color-mix(
+    in srgb,
+    var(--color-vscode-warning) 4%,
+    var(--color-vscode-surface-softer)
+  );
+}
+
+.chat-safeguard-notice > * {
+  grid-column: 1 / -1;
+}
+
+.chat-safeguard-notice .chat-usage-limit-title {
+  display: flex;
+  gap: var(--space-3);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.chat-safeguard-notice .ui-icon {
+  margin-top: 1px;
+  color: var(--color-vscode-warning);
+}
+
+.chat-safeguard-notice .chat-usage-limit-message {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--color-vscode-fg);
+  text-wrap: pretty;
+}
+
+.chat-safeguard-notice .chat-usage-limit-action {
+  justify-self: start;
+  padding: var(--space-1) var(--space-5);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.chat-safeguard-notice .chat-usage-limit-action:focus-visible {
+  box-shadow:
+    0 0 0 1px var(--color-vscode-widget-bg),
+    0 0 0 3px var(--color-vscode-accent);
+}
+
+@container safeguard (min-width: 340px) {
+  .chat-safeguard-notice .chat-usage-limit-title {
+    grid-column: 1;
+  }
+
+  .chat-safeguard-notice .chat-usage-limit-action {
+    grid-area: 1 / 2;
+  }
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light) .chat-safeguard-notice {
+  background: var(--color-vscode-widget-bg);
+  border-color: var(--color-vscode-fg);
+}
+
+body:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  .chat-safeguard-notice
+  .chat-usage-limit-action {
+  border-color: var(--color-vscode-contrast-border);
 }
 
 .chat-attachments-container {

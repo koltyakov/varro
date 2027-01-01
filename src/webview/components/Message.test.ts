@@ -3455,6 +3455,32 @@ describe('Message assistant final answer rendering', () => {
     expect(retryMessageMock).toHaveBeenCalledWith('message-3', 'session-1');
   });
 
+  it('offers no retry for a safeguard refusal', () => {
+    mount(() =>
+      Message({
+        info: {
+          ...assistantMessage('message-3'),
+          error: {
+            name: 'provider.unknown',
+            data: {
+              message:
+                "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup).",
+            },
+          },
+        },
+        parts: [],
+        isLastAssistant: true,
+      })
+    );
+
+    const error = container?.querySelector('.assistant-message-flow-item-error');
+    expect(error?.textContent).toContain('safeguards flagged this message');
+    expect(
+      error?.querySelector('.assistant-message-flow-item-error-details-toggle')
+    ).not.toBeNull();
+    expect(error?.querySelector('.assistant-message-flow-item-error-action')).toBeNull();
+  });
+
   it('shows a live countdown on the latest provider retry button', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);

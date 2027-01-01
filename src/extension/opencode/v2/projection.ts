@@ -250,6 +250,8 @@ export type V2MessageContext = {
   parentID?: string;
   directory?: string;
   hasAssistant?: boolean;
+  /** The step whose error explains a failed turn, so history omits the turn's own failure record. */
+  failedStepID?: string;
   /** Server time the latest turn succeeded, until another one starts. */
   executionEndedAt?: number;
   backgroundPending?: boolean;

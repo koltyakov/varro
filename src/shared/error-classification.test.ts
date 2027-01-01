@@ -9,6 +9,7 @@ import {
   isPermissionRejectedToolError,
   isProviderAuthFailure,
   isQuestionSkippedToolError,
+  isSafeguardRefusal,
   isTransientProviderConnectionError,
 } from './error-classification';
 
@@ -423,6 +424,34 @@ describe('isProviderAuthFailure', () => {
       })
     ).toBe(false);
     expect(isProviderAuthFailure(undefined)).toBe(false);
+  });
+});
+
+describe('isSafeguardRefusal', () => {
+  it.each([
+    [
+      'Claude Code',
+      'provider.unknown',
+      "API Error: Opus 5.6's safeguards flagged this message (https://www.anthropic.com/legal/aup).",
+    ],
+    [
+      'an OpenAI usage policy rejection',
+      'APIError',
+      'Invalid prompt: your prompt was flagged as potentially violating our usage policy.',
+    ],
+    ['an OpenCode v2 content filter', 'provider.content-filter', 'Blocked'],
+    ['its session error', 'APIError', 'Provider blocked the response: refusal'],
+    ['an OpenCode v1 content filter', 'ContentFilterError', 'Blocked'],
+  ])('detects %s', (_source, name, message) => {
+    expect(isSafeguardRefusal({ name, data: { message } })).toBe(true);
+  });
+
+  it('leaves failures that a retry can fix alone', () => {
+    for (const message of ['Overloaded', 'Not Found', 'Cannot connect to API: offline']) {
+      expect(isSafeguardRefusal({ name: 'APIError', data: { message } })).toBe(false);
+    }
+    expect(isSafeguardRefusal({ name: 'APIError' })).toBe(false);
+    expect(isSafeguardRefusal(undefined)).toBe(false);
   });
 });
 

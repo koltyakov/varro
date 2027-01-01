@@ -180,6 +180,9 @@ prompt.
 
 - A chat gets three automatic retries, after 5, 10 and 20 seconds. The count starts over when a person
   sends a prompt, or 30 minutes after the last attempt, so a long run can survive several outages.
+- A safeguard refusal is never retried, whatever its status code or retryable flag says, and it ends
+  a retry that is already scheduled. `isSafeguardRefusal` recognizes it. The reply offers no **Retry**
+  either, since that would send the same conversation to the same model.
 - The host identifies a failure by the last message on the server, not by what a view has loaded.
 - A reservation is shared by everyone. Only the claim allows sending. A claimed prompt that could not
   be submitted uses up its attempt.

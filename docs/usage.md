@@ -960,6 +960,8 @@ Disconnect removes the selected saved credential from OpenCode. Providers withou
 
 When an assistant response fails because a provider credential expired, was revoked, or is otherwise unauthorized, the response offers `Re-authenticate`. The Models view also marks that provider with `Reconnect`. Successful embedded reauthentication refreshes provider data without requiring a server restart when only authentication changed; send a new prompt to continue the failed turn.
 
+If the provider's safeguards refuse a request, Varro never sends it again on its own, and the response has no **Retry**. This also applies when the refusal looks like a false positive, because the same conversation would most likely be refused again. A warning above the composer recommends a new chat with a reworded prompt. If a request refused as cyber activity has nothing to do with it, say so explicitly in the new prompt.
+
 The composer can show model and session metadata:
 
 - Provider limit status, when Varro can read quota information from OpenCode metadata or a supported provider endpoint.

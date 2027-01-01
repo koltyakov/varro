@@ -838,6 +838,68 @@ describe('useOpenCode session state flows', () => {
     }
   });
 
+  it.each([
+    { name: 'a V2 step that fails before it loads', failedID: 'step-2', stepped: true },
+    { name: 'a V2 turn that fails between steps', failedID: 'turn-end', stepped: false },
+  ])('shows one error for $name', async ({ failedID, stepped }) => {
+    const handlers = captureServerEventHandlers();
+    mockRuntimeBootstrap();
+    const prompt = userEntry('prompt');
+    const sessionID = prompt.info.sessionID;
+    const message = 'Request refused';
+    const healthy: MessageEntry = {
+      info: Object.assign(assistantMessage('step-1', prompt.info.id), {
+        time: { created: 2, completed: 3 },
+        finish: 'tool-calls',
+      }),
+      parts: [],
+    };
+    const failed: MessageEntry = {
+      info: Object.assign(assistantMessage(failedID, prompt.info.id), {
+        time: { created: 4, completed: 5 },
+        error: { name: 'provider.unknown', data: { message } },
+      }),
+      parts: [],
+    };
+    clientMocks.sessionGet.mockResolvedValue(session(sessionID));
+    clientMocks.sessionMessages.mockResolvedValue([prompt, healthy, failed]);
+    const { stateModule, dispose } = await loadAndMountUseOpenCode();
+    try {
+      await waitFor(() => expect(handlers.has('session.error')).toBe(true));
+      stateModule.setState(storePath('sessions', [session(sessionID)]));
+      stateModule.setState(storePath('activeSessionId', sessionID));
+      stateModule.replaceMessages([prompt, healthy]);
+      flushSolid();
+      const shownErrors = () =>
+        stateModule.state.messages.flatMap(({ info }) =>
+          info.role === 'assistant' && info.error ? [info.id] : []
+        );
+
+      // OpenCode announces a step at its first output, so a refusal reports all of this at once.
+      if (stepped) {
+        const step = { sessionID, assistantMessageID: failedID, executionContinues: true };
+        handlers.get('session.next.step.started')!({ properties: step });
+        handlers.get('session.next.step.failed')!({ properties: step });
+      }
+      handlers.get('session.error')!({
+        properties: {
+          sessionID,
+          failedMessageID: failedID,
+          error: { name: 'APIError', data: { message } },
+        },
+      });
+      handlers.get('session.status')!({ properties: { sessionID, status: { type: 'idle' } } });
+      flushSolid();
+      expect(shownErrors()).toEqual([]);
+
+      await waitFor(() => expect(stateModule.state.messages).toHaveLength(3));
+      expect(shownErrors()).toEqual([failedID]);
+    } finally {
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('shows text once when history introduces it before its V2 deltas arrive', async () => {
     const handlers = captureServerEventHandlers();
     mockRuntimeBootstrap();

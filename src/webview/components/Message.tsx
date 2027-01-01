@@ -6,6 +6,7 @@ import {
   friendlyErrorName,
   isAbortedAssistantError,
   isProviderAuthFailure,
+  isSafeguardRefusal,
 } from '../../shared/error-classification';
 import { normalizeSessionTitle } from '../../shared/session-title';
 import { getQuotaLimitLabel, isExhaustedQuotaMessage } from '../../shared/quota-continuation';
@@ -409,6 +410,7 @@ export function Message(props: {
       (!props.retryState ||
         (props.retryState === 'retrying' && assistantRetryAt() !== undefined)) &&
       !isAbortedAssistantError(error) &&
+      !isSafeguardRefusal(error) &&
       !(providerAuthRequired() && providerAuthRestored())
     );
   });

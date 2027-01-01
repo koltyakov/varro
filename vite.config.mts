@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 import solid from '@solidjs/vite-plugin';
 import { defineConfig, type Plugin } from 'vite';
 
+import { e2eCacheExpiry } from './scripts/e2e-cache.mjs';
+
 const projectRoot = dirname(fileURLToPath(import.meta.url));
+const e2eCacheRoot = resolve(projectRoot, 'node_modules/.vite-e2e');
 
 const webviewAssetVersionPlugin: Plugin = {
   name: 'varro-webview-asset-version',
@@ -49,15 +52,14 @@ export default defineConfig(({ mode }) => ({
   base: './',
   // Independent E2E servers must not invalidate each other's optimized module URLs.
   cacheDir:
-    mode === 'e2e'
-      ? resolve(projectRoot, 'node_modules/.vite-e2e', process.env.VARRO_E2E_PORT ?? '4174')
-      : undefined,
+    mode === 'e2e' ? resolve(e2eCacheRoot, process.env.VARRO_E2E_PORT ?? '4174') : undefined,
   plugins: [
     // Solid's Performance panel tracks record every recomputation. In E2E they took most of the
     // update time during tool streams, so slower machines ran out of test time. Builds omit them.
     solid({ performanceTracks: mode !== 'e2e' }),
     tailwindcss(),
     webviewAssetVersionPlugin,
+    e2eCacheExpiry(e2eCacheRoot),
   ],
   worker: { format: 'iife' },
   optimizeDeps: {

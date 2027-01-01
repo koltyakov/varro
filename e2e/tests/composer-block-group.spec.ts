@@ -8,6 +8,39 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 720 });
 });
 
+test('keeps warning cards as far from the input as to-do rows', async ({ page }) => {
+  await openComposerBlocks(page, { queue: 0, todos: { completed: 1, total: 3 } });
+  const composer = page.locator('.composer-bottom-slot .interactive-input-part');
+  const gapBelow = (above: string, below: string) =>
+    composer.evaluate(
+      (root, [first, second]) =>
+        root.querySelector(second!)!.getBoundingClientRect().top -
+        root.querySelector(first!)!.getBoundingClientRect().bottom,
+      [above, below]
+    );
+  const todoGap = await gapBelow('.todo-block', '.chat-input-container');
+  expect(todoGap).toBeGreaterThan(0);
+
+  await postWebviewMessage(page, {
+    type: 'server/event',
+    payload: {
+      type: 'session.status',
+      properties: {
+        sessionID: 'ses_composer_blocks',
+        status: {
+          type: 'retry',
+          attempt: 2,
+          message: '429 Too many requests',
+          next: Date.now() + 60_000,
+        },
+      },
+    },
+  });
+  await expect(composer.locator('.chat-usage-limit-banner')).toBeVisible();
+  expect(await gapBelow('.chat-usage-limit-banner', '.chat-input-container')).toBe(todoGap);
+  expect(await gapBelow('.todo-block', '.chat-usage-limit-banner')).toBe(todoGap);
+});
+
 test('centers the composer and its panels within the chat width', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1254, height: 640 });
   await openComposerBlocks(page, { queue: 1, todos: { completed: 2, total: 3 } });
