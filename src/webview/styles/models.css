@@ -844,6 +844,10 @@
   background: var(--color-vscode-toolbar-hover);
 }
 
+.provider-connect-form .service-activity {
+  margin: 0;
+}
+
 .provider-connect-actions {
   justify-content: flex-end;
   gap: 8px;

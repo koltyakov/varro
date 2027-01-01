@@ -1351,7 +1351,7 @@ describe('v2 authentication fields', () => {
     });
     await expect(
       adapter.request('POST', '/provider/claude-agent/oauth/authorize', { method: 0 })
-    ).resolves.toEqual({ url: '', method: 'complete', instructions: '' });
+    ).resolves.toEqual({ url: '', method: 'complete', instructions: '', pendingCheck: true });
     expect(wire).toHaveBeenLastCalledWith(
       'POST',
       '/api/integration/claude-agent/connect/external',
@@ -1359,6 +1359,120 @@ describe('v2 authentication fields', () => {
       expect.anything()
     );
     expect(wire.mock.calls.some(([, path]) => path.includes('/connect/oauth'))).toBe(false);
+  });
+
+  describe('Claude Code login check', () => {
+    const signedOut = {
+      status: 'needs_auth',
+      message: 'Claude Code is not logged in. Run `claude auth login` in a terminal.',
+    };
+    const opus = { id: 'opus', providerID: 'claude-agent' };
+    // The adapter polls through node:timers/promises, which only this option fakes.
+    beforeEach(() => void vi.useFakeTimers({ fakeNodeBuiltins: true }));
+    afterEach(() => void vi.useRealTimers());
+
+    type ListedModel = { id: string; providerID: string; status?: 'deprecated' };
+    /** What the server currently reports. Tests change it between polls. */
+    type Server = { models: ListedModel[]; signedOut: boolean };
+
+    function check(server: Server, options: { signal?: AbortSignal } = {}) {
+      const wire = vi.fn(async (method: string, path: string) => {
+        const route = new URL(path, 'http://localhost').pathname;
+        if (route === '/api/provider/claude-agent') return { data: {} };
+        if (method === 'GET' && route === '/api/model') return { data: server.models };
+        if (method === 'GET' && route === '/api/integration/claude-agent') {
+          const connection = { type: 'credential', id: 'cred-new', method: 'external' };
+          return {
+            data: {
+              id: 'claude-agent',
+              methods: [],
+              connections: [
+                server.signedOut ? { ...connection, status: signedOut } : connection,
+                // Only the active sign-in counts.
+                { type: 'credential', id: 'cred-old', method: 'external', status: signedOut },
+              ],
+            },
+          };
+        }
+        throw new Error(`Unexpected request: ${method} ${path}`);
+      });
+      const settled = vi.fn();
+      const result = new OpenCodeV2Adapter(wire).request(
+        'POST',
+        '/provider/claude-agent/oauth/callback',
+        { method: 0 },
+        { ...options, directory: '/repo' }
+      );
+      result.then(settled, settled);
+      return { wire, result, settled };
+    }
+
+    it('waits until the provider lists a selectable model', async () => {
+      const server: Server = { models: [], signedOut: false };
+      const { wire, result, settled } = check(server);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).not.toHaveBeenCalled();
+
+      server.models = [
+        { id: 'gpt', providerID: 'openai' },
+        { ...opus, status: 'deprecated' },
+      ];
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).not.toHaveBeenCalled();
+
+      server.models = [opus];
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(result).resolves.toBe(true);
+      expect(wire).toHaveBeenCalledWith(
+        'GET',
+        '/api/model?location[directory]=%2Frepo',
+        undefined,
+        expect.objectContaining({ unscoped: true })
+      );
+    });
+
+    // Servers before 2.7.0 keep listing the models while signed out.
+    it.each([
+      { listed: 'no models', models: [] },
+      { listed: 'its models', models: [opus] },
+    ])('reports a rejected login while the provider lists $listed', async ({ models }) => {
+      const server: Server = { models: [], signedOut: false };
+      const { result } = check(server);
+      const rejected = expect(result).rejects.toThrow(signedOut.message);
+      await vi.advanceTimersByTimeAsync(3_000);
+      Object.assign(server, { models, signedOut: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await rejected;
+    });
+
+    it('gives up once the server had time for the whole check', async () => {
+      const { wire, result, settled } = check({ models: [], signedOut: false });
+      const rejected = expect(result).rejects.toThrow(
+        'OpenCode could not confirm your Claude Code login.'
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await rejected;
+      const requests = wire.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(wire).toHaveBeenCalledTimes(requests);
+    });
+
+    it('stops polling when the dialog cancels', async () => {
+      const controller = new AbortController();
+      const { wire, result } = check(
+        { models: [], signedOut: false },
+        { signal: controller.signal }
+      );
+      const rejected = expect(result).rejects.toThrow(/abort|cancelled/i);
+      await vi.advanceTimersByTimeAsync(2_000);
+      controller.abort(new Error('Provider authorization cancelled'));
+      await rejected;
+      const requests = wire.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(wire).toHaveBeenCalledTimes(requests);
+    });
   });
 
   it('does not report an external connection as complete when the server rejects it', async () => {

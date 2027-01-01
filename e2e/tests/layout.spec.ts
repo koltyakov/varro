@@ -929,6 +929,8 @@ for (const delayedDelivery of [false, true]) {
 test('toggles Explored from the full disclosure hit area', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=tool-cards');
   const summary = page.locator('.assistant-activity-summary').last();
+  // The loading cover hides the mounted row, and a press would land on the list behind it.
+  await expect(summary).toBeVisible();
   await expect(summary).toHaveAttribute('aria-expanded', 'false');
 
   const collapsedBox = await summary.boundingBox();

@@ -70,10 +70,13 @@ export function ProviderConnectionDialog(props: {
   const [showSignInDetails, setShowSignInDetails] = createSignal(false);
   const [isSubmitting, setIsSubmitting] = createSignal(false);
   const [isSubmittingRedirect, setIsSubmittingRedirect] = createSignal(false);
+  const [isCheckingSignIn, setIsCheckingSignIn] = createSignal(false);
   const [errorMessage, setErrorMessage] = createSignal('');
   let authController: AbortController | undefined;
   let redirectController: AbortController | undefined;
   let initialProviderApplied = false;
+  /** This dialog saved a sign-in for this provider that OpenCode has not confirmed. */
+  let uncheckedProviderID: string | undefined;
 
   function abortAuthorization() {
     authController?.abort(new Error('Provider authorization cancelled'));
@@ -86,6 +89,7 @@ export function ProviderConnectionDialog(props: {
     abortAuthorization();
     setIsSubmitting(false);
     setIsSubmittingRedirect(false);
+    setIsCheckingSignIn(false);
   }
 
   onCleanup(abortAuthorization);
@@ -284,7 +288,10 @@ export function ProviderConnectionDialog(props: {
     const controller = new AbortController();
     authController = controller;
     // Only a failed sign-in is replaced. A working one stays saved beside the new account.
-    const replacement = providerRequiresReconnection(id) ? { reauthenticate: true } : {};
+    const replacement =
+      providerRequiresReconnection(id) || uncheckedProviderID === id
+        ? { reauthenticate: true }
+        : {};
     try {
       if (method.type === 'api') {
         if (!apiKey().trim()) return;
@@ -314,6 +321,16 @@ export function ProviderConnectionDialog(props: {
       );
       if (controller.signal.aborted) return;
       if (nextAuthorization.method === 'complete') {
+        if (nextAuthorization.pendingCheck) {
+          uncheckedProviderID = id;
+          setIsCheckingSignIn(true);
+          const confirmed = await client.config.completeProviderAuth(
+            { providerID: id, method: index },
+            { signal: controller.signal }
+          );
+          if (controller.signal.aborted) return;
+          if (confirmed !== true) throw new Error('Sign-in was not confirmed. Try again.');
+        }
         finish();
         return;
       }
@@ -343,6 +360,7 @@ export function ProviderConnectionDialog(props: {
       if (authController === controller) {
         authController = undefined;
         setIsSubmitting(false);
+        setIsCheckingSignIn(false);
       }
     }
   }
@@ -830,6 +848,11 @@ export function ProviderConnectionDialog(props: {
                         )}
                       </Show>
 
+                      <Show when={isCheckingSignIn()}>
+                        <ServiceActivity>
+                          Checking your Claude Code login. This can take up to a minute.
+                        </ServiceActivity>
+                      </Show>
                       <Show when={errorMessage()}>
                         <Notice tone="error" message={errorMessage()!} />
                       </Show>
@@ -868,11 +891,15 @@ export function ProviderConnectionDialog(props: {
                             : isSubmitting()
                               ? authorization()?.method === 'auto'
                                 ? 'Waiting for authorization...'
-                                : 'Connecting...'
+                                : isCheckingSignIn()
+                                  ? 'Checking...'
+                                  : 'Connecting...'
                               : authorization()?.method === 'code'
                                 ? 'Complete connection'
                                 : usesClaudeCodeLogin()
-                                  ? "I've signed in"
+                                  ? errorMessage()
+                                    ? 'Check again'
+                                    : "I've signed in"
                                   : method().type === 'oauth'
                                     ? 'Continue'
                                     : 'Connect'}

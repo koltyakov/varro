@@ -164,6 +164,10 @@ const EMPTY_AGENT_CATALOG_RETRY_MS = 200;
 /** How long saving Auto rules waits for the configured rules. Stays below the request timeout. */
 const CONFIGURED_RULES_WAIT_MS = 20_000;
 const CONFIGURED_RULES_RETRY_MS = 200;
+const CLAUDE_AGENT_ID = 'claude-agent';
+/** OpenCode allows 30 seconds for `claude` to start and 30 more to read its models. */
+const CLAUDE_LOGIN_CHECK_MS = 65_000;
+const CLAUDE_LOGIN_CHECK_RETRY_MS = 1_000;
 
 /** Recent messages scanned for the user prompt that opens a requested reply's turn. */
 const V2_DIFF_ANCHOR_SCAN_LIMIT = 200;
@@ -261,6 +265,37 @@ function connectionInfo(integration: IntegrationInfo | undefined) {
 function activeCredentialID(integration: IntegrationInfo | undefined) {
   const active = integration?.connections?.[0];
   return active?.type === 'credential' && !active.experimental?.identity ? active.id : undefined;
+}
+
+/**
+ * Waits for OpenCode to check a saved Claude Code login. The provider has no models until the check
+ * passes, and a failed check is reported on the active connection.
+ */
+async function waitForClaudeLogin(
+  read: (path: string) => Promise<unknown>,
+  signal: AbortSignal | undefined
+): Promise<true> {
+  const deadline = Date.now() + CLAUDE_LOGIN_CHECK_MS;
+  while (true) {
+    signal?.throwIfAborted();
+    // Servers before 2.7.0 list models even when signed out, so read the reported problem last.
+    const models = asRecord(await read('/api/model'))?.data as ModelInfo[] | undefined;
+    const integration = asRecord(await read(`/api/integration/${CLAUDE_AGENT_ID}`))?.data as
+      | IntegrationInfo
+      | undefined;
+    const connection = integration?.connections?.[0];
+    if (connection?.status) throw new Error(connection.status.message);
+    if (
+      connection &&
+      models?.some((model) => model.providerID === CLAUDE_AGENT_ID && model.status !== 'deprecated')
+    )
+      return true;
+    if (Date.now() >= deadline)
+      throw new Error(
+        'OpenCode could not confirm your Claude Code login. Make sure Claude Code is installed and signed in, then check again.'
+      );
+    await delay(CLAUDE_LOGIN_CHECK_RETRY_MS, undefined, { signal });
+  }
 }
 
 function isUnsupportedSubscriptionModel(provider: UnknownRecord, model: UnknownRecord): boolean {
@@ -3500,7 +3535,8 @@ export class OpenCodeV2Adapter {
           answer: v2AuthAnswers(selected.form, input.inputs),
         });
         await removeStaleCredential(staleCredentialID);
-        return { url: '', method: 'complete', instructions: '' };
+        const saved = { url: '', method: 'complete', instructions: '' };
+        return integrationID === CLAUDE_AGENT_ID ? { ...saved, pendingCheck: true } : saved;
       }
       if (selected?.type !== 'oauth') throw new Error('Unsupported OpenCode authentication method');
       const result = asRecord(
@@ -3529,6 +3565,9 @@ export class OpenCodeV2Adapter {
       return result.paste === true ? { ...authorization, paste: true } : authorization;
     }
     if (action === 'callback') {
+      // Claude Code signs in outside OpenCode, so there is no OAuth attempt to finish.
+      if (integrationID === CLAUDE_AGENT_ID)
+        return waitForClaudeLogin((path) => raw('GET', path), options.signal);
       const candidates = [...this.oauth.values()].filter(
         (attempt) => attempt.providerID === providerID && attempt.directory === directory
       );

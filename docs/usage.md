@@ -954,6 +954,8 @@ Varro merges its fields under `metadata.varro`, preserving workspace scope and u
 
 The Models view reads OpenCode's provider catalog and authentication methods. Depending on the provider plugin, the connection dialog can accept an API key, collect provider-specific fields, or open an OAuth authorization page in your browser. Some OAuth flows finish automatically; others ask you to paste an authorization code back into Varro. OpenCode stores the resulting credential.
 
+Claude Agent uses your Claude Code login. Run `claude auth login`, finish signing in, then select **I've signed in**. The dialog stays open while OpenCode checks the login, which can take up to a minute. If the check fails, the dialog shows the reason and you can select **Check again**.
+
 Disconnect removes the selected saved credential from OpenCode. Providers without a usable embedded method, providers missing from the dialog, and connection problems can use the terminal fallback instead.
 
 When an assistant response fails because a provider credential expired, was revoked, or is otherwise unauthorized, the response offers `Re-authenticate`. The Models view also marks that provider with `Reconnect`. Successful embedded reauthentication refreshes provider data without requiring a server restart when only authentication changed; send a new prompt to continue the failed turn.

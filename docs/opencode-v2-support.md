@@ -148,6 +148,15 @@ Cancelled or failed attempts, other saved accounts, environment connections, and
 are left alone. A failed removal is logged and does not fail the sign-in. Without a recorded failure,
 connecting again still adds an account.
 
+Claude Agent signs in outside OpenCode with `claude auth login`. Saving that sign-in only makes
+OpenCode start a check, so the adapter answers `authorize` with `pendingCheck: true` and the dialog
+stays open on the `callback` request. The adapter polls until the active connection reports
+`needs_auth`, whose message the dialog shows, or the provider lists a model again. It gives up after
+65 seconds, which covers both 30-second phases of the server's check. Each retry saves a new sign-in,
+because that is what starts another check, and replaces the one the dialog saved before. Servers
+before 2.7.0 keep listing the models during the check, so there the dialog can still close before a
+problem is reported.
+
 Provider and MCP auth responses preserve the optional native `paste: true`
 capability without changing automatic attempts into code-only attempts. Older servers omit the field
 and keep their existing behavior. A pasted redirect URL travels unchanged through

@@ -53,6 +53,9 @@ vi.mock('../lib/client', () => ({
 }));
 vi.mock('../lib/provider-setup', () => ({ openProviderSetup: openProviderSetupMock }));
 
+/** OpenCode saved the login but still has to check it. */
+const CLAUDE_LOGIN_SAVED = { url: '', method: 'complete', instructions: '', pendingCheck: true };
+
 let container: HTMLDivElement | null = null;
 let cleanup: (() => void) | undefined;
 let originalResizeObserver: typeof globalThis.ResizeObserver | undefined;
@@ -202,7 +205,7 @@ it('finishes an external credential connection without a key, browser handoff, o
 });
 
 it.each([false, true])(
-  'uses Claude Code login and waits for confirmation before reconnecting (auth methods loaded: %s)',
+  'keeps the Claude Code login open until OpenCode confirms it (auth methods loaded: %s)',
   async (methodsLoaded) => {
     if (methodsLoaded) {
       applyState(
@@ -217,11 +220,9 @@ it.each([false, true])(
     flushSolid();
     markProviderAuthFailure('claude-agent', 'message-1');
     flushSolid();
-    clientMocks.authorizeProvider.mockResolvedValue({
-      url: '',
-      method: 'complete',
-      instructions: '',
-    });
+    const check = deferred<boolean>();
+    clientMocks.authorizeProvider.mockResolvedValue(CLAUDE_LOGIN_SAVED);
+    clientMocks.completeProviderAuth.mockReturnValue(check.promise);
     const onClose = renderDialog({
       catalogProviders: [catalogProvider('claude-agent', 'Claude Agent')],
       initialProviderID: 'claude-agent',
@@ -248,8 +249,23 @@ it.each([false, true])(
       { providerID: 'claude-agent', method: 0, inputs: {}, reauthenticate: true },
       { signal: expect.any(AbortSignal) }
     );
-    expect(clientMocks.completeProviderAuth).not.toHaveBeenCalled();
+    expect(clientMocks.completeProviderAuth).toHaveBeenCalledWith(
+      { providerID: 'claude-agent', method: 0 },
+      { signal: expect.any(AbortSignal) }
+    );
     expect(clientMocks.connectApiProvider).not.toHaveBeenCalled();
+    expect(dialog()?.querySelector('[role="status"]')?.textContent).toContain(
+      'Checking your Claude Code login'
+    );
+    expect(primaryButton().textContent).toBe('Checking...');
+    expect(primaryButton().disabled).toBe(true);
+    expect(providerRequiresReconnection('claude-agent')).toBe(true);
+    expect(postMessageMock).not.toHaveBeenCalledWith({ type: 'providers/auth-changed' });
+    expect(onClose).not.toHaveBeenCalled();
+
+    check.resolve(true);
+    await flush();
+    flushSolid();
     expect(providerRequiresReconnection('claude-agent')).toBe(false);
     expect(postMessageMock).toHaveBeenCalledWith({ type: 'providers/auth-changed' });
     expect(postMessageMock).not.toHaveBeenCalledWith(
@@ -258,6 +274,82 @@ it.each([false, true])(
     expect(onClose).toHaveBeenCalledOnce();
   }
 );
+
+it.each([true, false])(
+  'shows why OpenCode rejected the Claude Code login and checks again (after a failed reply: %s)',
+  async (failedReply) => {
+    if (failedReply) markProviderAuthFailure('claude-agent', 'message-1');
+    flushSolid();
+    clientMocks.authorizeProvider.mockResolvedValue(CLAUDE_LOGIN_SAVED);
+    clientMocks.completeProviderAuth.mockRejectedValueOnce(
+      new Error('Claude Code is not logged in. Run `claude auth login` in a terminal.')
+    );
+    const onClose = renderDialog({
+      catalogProviders: [catalogProvider('claude-agent', 'Claude Agent')],
+      initialProviderID: 'claude-agent',
+      lockProvider: true,
+    });
+    chooseMethod('Claude Code login');
+    click(primaryButton());
+    await flush();
+    flushSolid();
+
+    expect(alertText()).toContain('Claude Code is not logged in');
+    expect(alertText()).toContain('Run `claude auth login` in a terminal.');
+    expect(dialog()?.querySelector('[role="status"]')).toBeNull();
+    expect(providerRequiresReconnection('claude-agent')).toBe(failedReply);
+    expect(postMessageMock).not.toHaveBeenCalledWith({ type: 'providers/auth-changed' });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(findButton('Run')?.disabled).toBe(false);
+    expect(primaryButton().textContent).toBe('Check again');
+    expect(primaryButton().disabled).toBe(false);
+
+    click(primaryButton());
+    await flush();
+    flushSolid();
+    // The retry replaces the sign-in the rejected attempt saved instead of adding another.
+    const attempt = { providerID: 'claude-agent', method: 0, inputs: {} };
+    expect(clientMocks.authorizeProvider.mock.calls.map(([body]) => body)).toEqual([
+      failedReply ? { ...attempt, reauthenticate: true } : attempt,
+      { ...attempt, reauthenticate: true },
+    ]);
+    expect(providerRequiresReconnection('claude-agent')).toBe(false);
+    expect(postMessageMock).toHaveBeenCalledWith({ type: 'providers/auth-changed' });
+    expect(onClose).toHaveBeenCalledOnce();
+  }
+);
+
+it('stops checking the Claude Code login when the user goes back', async () => {
+  markProviderAuthFailure('claude-agent', 'message-1');
+  flushSolid();
+  const check = deferred<boolean>();
+  clientMocks.authorizeProvider.mockResolvedValue(CLAUDE_LOGIN_SAVED);
+  clientMocks.completeProviderAuth.mockReturnValue(check.promise);
+  const onClose = renderDialog({
+    catalogProviders: [catalogProvider('claude-agent', 'Claude Agent')],
+    initialProviderID: 'claude-agent',
+    lockProvider: true,
+    reauthentication: true,
+  });
+  chooseMethod('Claude Code login');
+  click(primaryButton());
+  await flush();
+  flushSolid();
+  const options: { signal: AbortSignal } = clientMocks.completeProviderAuth.mock.calls[0]![1];
+  expect(options.signal.aborted).toBe(false);
+
+  click(findButton('Back to methods')!);
+  expect(options.signal.aborted).toBe(true);
+  check.resolve(true);
+  await flush();
+  flushSolid();
+  expect(providerRequiresReconnection('claude-agent')).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+
+  chooseMethod('Claude Code login');
+  expect(dialog()?.querySelector('[role="status"]')).toBeNull();
+  expect(primaryButton().textContent).toBe("I've signed in");
+});
 
 it('routes Claude Agent terminal fallback to Claude Code without prematurely completing reauthentication', () => {
   markProviderAuthFailure('claude-agent', 'message-1');

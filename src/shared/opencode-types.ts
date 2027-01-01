@@ -925,6 +925,8 @@ export type ProviderAuthAuthorization = {
   attemptID?: string;
   /** An automatic attempt also accepts a pasted browser redirect URL as its code. */
   paste?: true;
+  /** The sign-in is saved, but OpenCode still has to check it. The callback waits for the result. */
+  pendingCheck?: true;
 };
 
 type DeferredToolEventDetails = {
