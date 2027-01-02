@@ -54,9 +54,11 @@ describe('RestProxy helper-cleanup', () => {
 
     await proxy.handleRequest(makePayload(161, 'GET', '/session?limit=4'));
 
+    // Listed sessions leave out their rules, which only the host needs to recognize a judge.
+    const { permission: _rules, ...renamed } = sessions[1]!;
     expectApiResponse(callbacks, {
       id: 161,
-      data: { items: [sessions[1], sessions[0]], hasMore: false },
+      data: { items: [renamed, sessions[0]], hasMore: false },
     });
     await settle(() => {
       expect(serverRequest).toHaveBeenCalledWith('DELETE', '/session/legacy-judge', undefined, {

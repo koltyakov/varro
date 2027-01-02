@@ -23,7 +23,7 @@ for (const { name, html } of BOXES) {
     test(`a wheel over the ${name} box ${overflows ? 'stays in it while it overflows' : 'scrolls the chat when everything fits'}`, async ({
       page,
     }) => {
-      const content = `<div style="height:${overflows ? 900 : 40}px">Text</div>`;
+      const content = `<div style="flex:none;height:${overflows ? 900 : 40}px">Text</div>`;
       // Load the webview cascade without the app, so only the browser decides what scrolls.
       await page.route('/nested-boxes.html', (route) =>
         route.fulfill({
