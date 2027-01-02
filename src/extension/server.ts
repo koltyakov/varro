@@ -462,6 +462,16 @@ export class OpenCodeServer extends EventEmitter {
     );
   }
 
+  /**
+   * Identifies the current state of OpenCode's session list. A list loaded at the same revision is
+   * still current. Undefined while changes could be missed.
+   */
+  get sessionListRevision(): number | undefined {
+    return this._status.state === 'running' && this._status.eventStream === 'healthy'
+      ? this.transport.sessionListRevision
+      : undefined;
+  }
+
   get connectionGeneration() {
     return this.connectionEpoch;
   }

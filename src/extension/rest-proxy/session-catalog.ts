@@ -105,6 +105,24 @@ export type WorkspaceSession = Record<string, unknown> & {
   directory: string;
 };
 
+type LoadedStatusCatalog = {
+  complete: boolean;
+  loadedAt: number;
+  readOrder: number;
+  sessions: WorkspaceSession[];
+  /** Session directories by workspace identity. */
+  directories: ReadonlyMap<string, string>;
+};
+
+/** A processed list with everything that its processing depended on. */
+type AppliedStatusCatalog = {
+  rows: unknown[];
+  generation: number;
+  root: string;
+  openRoots: string;
+  catalog: LoadedStatusCatalog;
+};
+
 function isArchivedRoot(value: unknown) {
   const session = asRecord(value);
   return !session?.parentID && typeof asRecord(session?.time)?.archived === 'number';
@@ -287,6 +305,11 @@ export class SessionCatalog {
 
   private readonly workspaceSessionStatusCoordinator: WorkspaceSessionStatusCoordinator;
 
+  /** Results of the latest shared lists. Status checks run each second, often on the same list. */
+  private readonly appliedStatusCatalogs = new Map<string, AppliedStatusCatalog>();
+  /** The catalogs behind the latest complete session page from a status check. */
+  private appliedStatusPage: readonly LoadedStatusCatalog[] = [];
+
   private hasSessionDirectorySnapshot = false;
 
   private sessionDirectoryBootstrapPromise: Promise<ReadonlyMap<string, string>> | null = null;
@@ -360,6 +383,8 @@ export class SessionCatalog {
   invalidateSessionCatalog(options: { movedSessionID?: string; scopeChanged?: boolean } = {}) {
     this.sessionCatalogGeneration++;
     this.workspaceSessionStatusCoordinator.clearCatalogs();
+    this.appliedStatusCatalogs.clear();
+    this.appliedStatusPage = [];
     this.clearHistoryProgress(options.scopeChanged);
     this.currentProjects.clear();
     this.sessionEventCatalogRefreshes.clear();
@@ -1203,12 +1228,13 @@ export class SessionCatalog {
         // even when folder-scoped catalogs omit their destination. Poll that
         // destination too, or a snapshot omission erases their running status.
         const transfers = this.callbacks.getTransferredSessions?.([root]) ?? [];
-        const statusSessions = [...catalog.sessions, ...transfers];
         const transferredIDs = new Set(transfers.map((session) => session.id));
         const statusDirectories = new Map<string, string>();
         const rootIdentity = normalizeWorkspaceIdentity(root);
         if (rootIdentity) statusDirectories.set(rootIdentity, root);
-        for (const session of statusSessions) {
+        for (const [directoryIdentity, directory] of catalog.directories)
+          statusDirectories.set(directoryIdentity, directory);
+        for (const session of transfers) {
           const sessionIdentity = normalizeWorkspaceIdentity(session.directory);
           if (sessionIdentity) statusDirectories.set(sessionIdentity, session.directory);
         }
@@ -1244,8 +1270,11 @@ export class SessionCatalog {
             return statusValue;
           })
         );
-        const sessions = catalog.sessions;
-        const visibleSessions = this.filterWorkspaceVisibleSessions(statusSessions);
+        const visibleSessions = this.filterWorkspaceVisibleSessions(
+          [...catalog.sessions, ...transfers].filter((session) =>
+            Object.hasOwn(statuses, session.id)
+          )
+        );
         const visibleSessionsByID = new Map(
           visibleSessions.map((session) => [session.id, session] as const)
         );
@@ -1254,9 +1283,7 @@ export class SessionCatalog {
           this.callbacks.contextProvider.context.workspacePath ??
           this.callbacks.server.getWorkspaceCwd();
         return {
-          catalogComplete: catalog.complete,
-          readOrder: catalog.readOrder,
-          sessions,
+          catalog,
           statuses: Object.fromEntries(
             Object.entries(statuses)
               .filter(([sessionID]) => visibleSessionsByID.has(sessionID))
@@ -1301,11 +1328,19 @@ export class SessionCatalog {
       }
       throw new Error(`Could not load session statuses from: ${unavailableDirectories.join(', ')}`);
     }
-    this.rememberSessionPage(
-      this.mergeWorkspaceSessions(results.flatMap((result) => result.sessions)),
-      Math.min(...results.map((result) => result.readOrder)),
-      results.every((result) => result.catalogComplete)
-    );
+    const applied = results.map((result) => result.catalog);
+    if (
+      !this.hasSessionDirectorySnapshot ||
+      applied.length !== this.appliedStatusPage.length ||
+      applied.some((catalog, index) => catalog !== this.appliedStatusPage[index])
+    ) {
+      this.rememberSessionPage(
+        this.mergeWorkspaceSessions(applied.flatMap((catalog) => catalog.sessions)),
+        Math.min(...applied.map((catalog) => catalog.readOrder)),
+        applied.every((catalog) => catalog.complete)
+      );
+      this.appliedStatusPage = applied;
+    }
     return Object.assign({}, ...results.map((result) => result.statuses));
   }
 
@@ -1523,7 +1558,7 @@ export class SessionCatalog {
       ? await this.workspaceSessionStatusCoordinator.requestCatalog(
           identity,
           () => this.requestSessionCatalog(scopedListPath, scope, root),
-          { force, signal }
+          { force, signal, revision: this.callbacks.server.sessionListRevision }
         )
       : {
           loadedAt: Date.now(),
@@ -1531,6 +1566,19 @@ export class SessionCatalog {
           sessions: await this.requestSessionCatalog(scopedListPath, scope, root, signal),
         };
     if (!Array.isArray(sharedCatalog.sessions)) throw new Error('Malformed session list response');
+    const dedicated = this.isDedicatedWorkspaceDirectory(root);
+    const openRoots = this.getOpenWorkspaceRoots().join('\0');
+    const applied = identity ? this.appliedStatusCatalogs.get(identity) : undefined;
+    if (
+      applied &&
+      !dedicated &&
+      applied.rows === sharedCatalog.sessions &&
+      applied.generation === this.sessionCatalogGeneration &&
+      generation === applied.generation &&
+      applied.root === root &&
+      applied.openRoots === openRoots
+    )
+      return applied.catalog;
     // Catalog rows authorize pending requests, so recognize internal helper sessions before
     // a cold snapshot can expose their requests ahead of the first session list load.
     this.callbacks.hiddenSessions.observeSessionList(
@@ -1541,21 +1589,23 @@ export class SessionCatalog {
     let catalogValid = true;
     const sessions = this.readSessionCatalog(sharedCatalog.sessions, scope, () => {
       catalogValid = false;
-    }).filter(
-      (session) =>
-        !this.isDedicatedWorkspaceDirectory(root) ||
-        this.getSessionWorkspaceScope(session.id) === 'workspace'
-    );
+    }).filter((session) => !dedicated || this.getSessionWorkspaceScope(session.id) === 'workspace');
     // A load that finishes after invalidation, such as a narrower history scope, must not
     // restore the authorization the invalidation revoked. Report it incomplete instead.
     const current = generation === this.sessionCatalogGeneration;
-    const catalog = {
+    const directories = new Map<string, string>();
+    for (const { directory } of sessions) {
+      const directoryIdentity = normalizeWorkspaceIdentity(directory);
+      if (directoryIdentity) directories.set(directoryIdentity, directory);
+    }
+    const catalog: LoadedStatusCatalog = {
       complete: current && catalogValid && sharedCatalog.sessions.length < FULL_SESSION_LIST_LIMIT,
       loadedAt: sharedCatalog.loadedAt,
       readOrder: sharedCatalog.readOrder,
       sessions,
+      directories,
     };
-    if (current)
+    if (current) {
       this.rememberAuthorizedSessionCatalog(
         root,
         scope,
@@ -1563,6 +1613,16 @@ export class SessionCatalog {
         catalog.complete,
         catalog.readOrder
       );
+      // Dedicated folders also filter by session scope, which can change without a new list.
+      if (identity && !dedicated)
+        this.appliedStatusCatalogs.set(identity, {
+          rows: sharedCatalog.sessions,
+          generation,
+          root,
+          openRoots,
+          catalog,
+        });
+    }
     return catalog;
   }
 

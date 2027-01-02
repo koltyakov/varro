@@ -129,6 +129,22 @@ describe('configured permission ordering', () => {
 });
 
 describe('project-scoped session catalog', () => {
+  it.each([
+    ['server.connected', {}, true],
+    ['session.created', { sessionID: 'ses_1' }, true],
+    ['session.forked', { sessionID: 'ses_1' }, true],
+    ['session.deleted', { sessionID: 'ses_1' }, true],
+    ['session.moved', { sessionID: 'ses_1' }, true],
+    ['session.archived', { sessionID: 'ses_1' }, true],
+    ['session.text.delta', { sessionID: 'ses_1' }, false],
+    ['session.execution.started', { sessionID: 'ses_1' }, false],
+  ])('%s changes the session list revision: %#', (type, data, changes) => {
+    const adapter = new OpenCodeV2Adapter(vi.fn());
+    const before = adapter.sessionListRevision;
+    adapter.observe(type, data);
+    expect(adapter.sessionListRevision !== before).toBe(changes);
+  });
+
   it('filters Worktree history on the server without resolving a location per page', async () => {
     const wire = vi.fn(async () => ({ data: [], cursor: { next: 'next' } }));
     const adapter = new OpenCodeV2Adapter(wire);

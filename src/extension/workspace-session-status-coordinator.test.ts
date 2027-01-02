@@ -132,6 +132,34 @@ describe('WorkspaceSessionStatusCoordinator', () => {
     }
   });
 
+  it('keeps a catalog longer only while the server reports no change to its sessions', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const coordinator = new WorkspaceSessionStatusCoordinator();
+      const load = vi.fn(async () => []);
+      const read = (revision?: number) => coordinator.requestCatalog('/repo', load, { revision });
+      await read(1);
+      now.mockReturnValue(60_999);
+      await read(1);
+      expect(load).toHaveBeenCalledTimes(1);
+      // A changed or unknown revision falls back to the short lifetime.
+      await read(2);
+      expect(load).toHaveBeenCalledTimes(2);
+      now.mockReturnValue(66_000);
+      await read(undefined);
+      expect(load).toHaveBeenCalledTimes(3);
+      await read(2);
+      now.mockReturnValue(71_000);
+      await read(2);
+      expect(load).toHaveBeenCalledTimes(4);
+      now.mockReturnValue(131_000);
+      await read(2);
+      expect(load).toHaveBeenCalledTimes(5);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('expires catalogs without extending their lifetime on cache hits', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     try {

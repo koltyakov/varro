@@ -111,6 +111,7 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
   return {
     server: {
       apiVersion: 1,
+      sessionListRevision: undefined,
       getWorkspaceCwd: vi.fn(() => '/repo'),
       request: vi.fn(() => Promise.resolve(undefined)),
     },

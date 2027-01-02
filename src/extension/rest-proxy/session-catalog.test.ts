@@ -836,6 +836,52 @@ describe('RestProxy session-catalog', () => {
     }
   });
 
+  it('lists a v2 history again only after the server reports a change', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const rows = [{ id: 'session-1', directory: '/repo' }];
+      const serverRequest = vi.fn(async (_method: string, path: string) => {
+        if (path === '/session?limit=1000000') return [...rows];
+        if (path === '/session/status')
+          return { 'session-1': { type: 'busy' }, 'session-2': { type: 'busy' } };
+        throw new Error(`Unexpected path: ${path}`);
+      });
+      const server = {
+        ...createCallbacks().server,
+        apiVersion: 2 as const,
+        request: serverRequest,
+        sessionListRevision: 1,
+      };
+      const handleServerEvent = vi.fn();
+      const { proxy, callbacks } = createProxy({
+        server: server as never,
+        sessionState: callbackPart('sessionState', { handleServerEvent }),
+      });
+      const poll = async (id: number, at: number) => {
+        now.mockReturnValue(at);
+        await proxy.handleRequest(makePayload(id, 'GET', '/session/status'));
+      };
+
+      for (let second = 1; second <= 30; second += 1) await poll(400 + second, second * 1_000);
+      expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
+      expect(requestsTo(serverRequest, '/session/status')).toBe(30);
+      // The unchanged list is also processed only once.
+      expect(handleServerEvent).toHaveBeenCalledOnce();
+      expectLastApiResponse(callbacks, { id: 430, data: { 'session-1': { type: 'busy' } } });
+
+      rows.push({ id: 'session-2', directory: '/repo' });
+      server.sessionListRevision = 2;
+      await poll(431, 31_000);
+      expectLastApiResponse(callbacks, {
+        id: 431,
+        data: { 'session-1': { type: 'busy' }, 'session-2': { type: 'busy' } },
+      });
+      expect(proxy.getAuthorizedSessionOwningRoot('session-2')).toBe('/repo');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('answers a retried status check while an older session list read is stuck', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     try {

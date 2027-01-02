@@ -537,6 +537,21 @@ function parseBackgroundJobs(value: unknown): JobInfo[] {
   return value as JobInfo[];
 }
 
+/** Events after which a loaded session list or session location can be out of date. */
+const SESSION_LIST_EVENTS = new Set([
+  'server.connected',
+  'session.created',
+  'session.forked',
+  'session.deleted',
+  'session.moved',
+  'session.renamed',
+  'session.archived',
+  'session.unarchived',
+  'session.metadata.updated',
+  'session.permissions',
+]);
+const JOB_SESSION_MAX_AGE_MS = 60_000;
+
 export class OpenCodeV2Adapter {
   private readonly backgroundWork = new OpenCodeV2BackgroundWork();
   private readonly backgroundServices: OpenCodeV2SessionState;
@@ -567,6 +582,12 @@ export class OpenCodeV2Adapter {
   private readonly runningToolTitles = new Map<string, string>();
   private readonly stepFiles = new OpenCodeV2StepFiles();
   private taskControlsGeneration = 0;
+  private sessionChanges = 0;
+  /** Where background-job sessions live. Every status check needs it, and it changes only by event. */
+  private readonly jobSessions = new Map<
+    string,
+    { at: number; directory: string; parentID?: string }
+  >();
   private apiCapabilities: Promise<ReturnType<typeof getOpenCodeApiCapabilities>> | undefined;
   private serverVersion: string | undefined;
   private backgroundJobsAvailable: boolean | undefined;
@@ -613,6 +634,12 @@ export class OpenCodeV2Adapter {
     if (type === 'server.connected') {
       this.apiCapabilities = undefined;
       this.backgroundJobsAvailable = undefined;
+    }
+    if (SESSION_LIST_EVENTS.has(type)) {
+      this.sessionChanges += 1;
+      if (isString(data.sessionID)) this.jobSessions.delete(data.sessionID);
+      // Events are lost while the stream reconnects.
+      else this.jobSessions.clear();
     }
     this.generationTiming.observe(type, data, created, sequence);
     this.stepFiles.observe(type, data, created);
@@ -720,7 +747,14 @@ export class OpenCodeV2Adapter {
     this.serverVersion = next;
   }
 
+  /** Advances with each event that adds, removes, moves or relabels a listed session. */
+  get sessionListRevision(): number {
+    return this.sessionChanges;
+  }
+
   reset(): void {
+    this.sessionChanges += 1;
+    this.jobSessions.clear();
     this.serverVersion = undefined;
     this.backgroundJobsAvailable = undefined;
     this.apiCapabilities = undefined;
@@ -2492,6 +2526,9 @@ export class OpenCodeV2Adapter {
     const session = (id: string) => {
       let pending = sessions.get(id);
       if (!pending) {
+        const known = this.jobSessions.get(id);
+        if (known && Date.now() - known.at < JOB_SESSION_MAX_AGE_MS) return Promise.resolve(known);
+        const revision = this.sessionChanges;
         pending = load(`/api/session/${encodeURIComponent(id)}`)
           .then((value) => {
             const info = asRecord(value);
@@ -2503,7 +2540,17 @@ export class OpenCodeV2Adapter {
               (info.parentID !== undefined && !isString(info.parentID))
             )
               throw new Error('Invalid OpenCode v2 background-job session');
-            return { directory: location.directory, parentID: info.parentID };
+            const placement = {
+              at: Date.now(),
+              directory: location.directory,
+              parentID: info.parentID,
+            };
+            if (revision === this.sessionChanges) {
+              this.jobSessions.set(id, placement);
+              while (this.jobSessions.size > 4096)
+                this.jobSessions.delete(this.jobSessions.keys().next().value!);
+            }
+            return placement;
           })
           .catch((error: unknown) => {
             // Deletion may race the job snapshot. Other failures must not erase pending work.

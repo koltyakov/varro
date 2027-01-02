@@ -455,8 +455,32 @@ describe('native v2 background jobs', () => {
       if (path === '/api/session/ses_child') throw new Error('503 ancestry unavailable');
       return original(method, path);
     });
+    // The known location is no longer valid, so it has to be read again.
+    adapter.observe('session.moved', { sessionID: 'ses_child' });
     await expect(status()).rejects.toThrow('503 ancestry unavailable');
     expect(adapter.eventContext('ses_root')?.backgroundPending).toBe(true);
+  });
+
+  it('reads the ancestry of a job once until the session changes or the events were interrupted', async () => {
+    const { state, adapter, wire, status } = fixture([imageJob]);
+    state.shells = [];
+    const reads = () =>
+      wire.mock.calls.filter(([, path]) => path.startsWith('/api/session/ses_')).length;
+    expect(await status()).toMatchObject({ ses_root: { background: true } });
+    const first = reads();
+    expect(first).toBeGreaterThan(0);
+    await status();
+    expect(reads()).toBe(first);
+
+    state.sessions.get('ses_child')!.parentID = 'ses_other';
+    adapter.observe('session.moved', { sessionID: 'ses_child' });
+    await status();
+    expect(wire.mock.calls.some(([, path]) => path === '/api/session/ses_other')).toBe(true);
+
+    const before = reads();
+    adapter.observe('server.connected', {});
+    await status();
+    expect(reads()).toBeGreaterThan(before);
   });
 
   it('keeps a shell launched after an empty native snapshot began loading', async () => {

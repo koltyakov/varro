@@ -120,6 +120,7 @@ describe.skipIf(process.platform === 'win32')(
       const server: RestProxyCallbacks['server'] = {
         apiVersion: transport.version,
         isAttachOnly: false,
+        sessionListRevision: undefined,
         getWorkspaceCwd: () => logical,
         editorDirectory: (directory: string) => transport.editorDirectory(directory),
         workspaceDirectory: (directory: string) => transport.workspaceDirectory(directory),

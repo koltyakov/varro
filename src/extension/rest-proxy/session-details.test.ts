@@ -4,6 +4,7 @@ import {
   settle,
   serverWith,
   callbackPart,
+  createCallbacks,
   createProxy,
   expectApiResponse,
   makePayload,
@@ -1382,6 +1383,40 @@ describe('RestProxy session-details', () => {
 
     expect(requestsTo(serverRequest, '/session/session-1/diff')).toBe(2);
     expect(requestsTo(serverRequest, '/session/session-1/message')).toBe(2);
+  });
+
+  it('lists a v2 history again for a diff summary only after the server reports a change', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const rows: Array<{ id: string; parentID?: string }> = [{ id: 'session-1' }];
+      const serverRequest = vi.fn(async (_method: string, path: string) =>
+        path === '/session?limit=1000000' ? [...rows] : []
+      );
+      const server = {
+        ...createCallbacks().server,
+        apiVersion: 2 as const,
+        request: serverRequest as RestProxyCallbacks['server']['request'],
+        sessionListRevision: 1,
+      };
+      const { proxy } = createProxy({ server });
+      const read = async (id: number, at: number) => {
+        now.mockReturnValue(at);
+        await proxy.handleRequest(makePayload(id, 'GET', '/varro/session/session-1/diff-summary'));
+      };
+      await read(90, 1_000);
+      await read(91, 31_000);
+      expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(1);
+      expect(requestsTo(serverRequest, '/session/session-1/message')).toBe(2);
+
+      rows.push({ id: 'child', parentID: 'session-1' });
+      server.sessionListRevision = 2;
+      await read(92, 34_000);
+      expect(requestsTo(serverRequest, '/session/child/message')).toBe(1);
+      await read(93, 95_000);
+      expect(requestsTo(serverRequest, '/session?limit=1000000')).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('globally bounds descendant history requests across concurrent diff summaries', async () => {

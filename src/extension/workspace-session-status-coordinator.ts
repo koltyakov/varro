@@ -5,12 +5,16 @@ import { nextReadOrder } from './read-order';
 
 type WorkspaceStatusCatalog = {
   loadedAt: number;
+  /** The server's session list revision before the read, when it reports one. */
+  revision?: number;
   /** Taken before the read, so cached rows never look newer than their request. */
   readOrder: number;
   sessions: unknown[];
 };
 
 const STATUS_CATALOG_MAX_AGE_MS = 5_000;
+/** A long history takes megabytes to list, so a list that no event changed is kept longer. */
+export const UNCHANGED_CATALOG_MAX_AGE_MS = 60_000;
 /** An older status read may be stuck, so a new caller sends its own. */
 const STATUS_JOIN_MAX_AGE_MS = 1_000;
 /** Bounds how long a folder that this host cannot check itself stays skipped. */
@@ -49,14 +53,18 @@ export class WorkspaceSessionStatusCoordinator {
   requestCatalog(
     workspaceIdentity: string,
     load: () => Promise<unknown>,
-    options?: { force?: boolean; signal?: AbortSignal }
+    options?: { force?: boolean; signal?: AbortSignal; revision?: number }
   ): Promise<WorkspaceStatusCatalog> {
     let request = this.catalogRequests.get(workspaceIdentity);
     // Joining a read older than a cached catalog may be would wait on one that is probably stuck.
     if (request && Date.now() - request.startedAt >= STATUS_CATALOG_MAX_AGE_MS) request = undefined;
     if (!request && !options?.force) {
       const cached = this.catalogs.get(workspaceIdentity);
-      if (cached && Date.now() - cached.loadedAt < STATUS_CATALOG_MAX_AGE_MS) {
+      const maxAge =
+        options?.revision !== undefined && options.revision === cached?.revision
+          ? UNCHANGED_CATALOG_MAX_AGE_MS
+          : STATUS_CATALOG_MAX_AGE_MS;
+      if (cached && Date.now() - cached.loadedAt < maxAge) {
         return raceAgainstAbort(Promise.resolve(cached), options?.signal);
       }
     }
@@ -67,7 +75,12 @@ export class WorkspaceSessionStatusCoordinator {
         .then(load)
         .then((value) => {
           if (!Array.isArray(value)) throw new Error('Malformed session list response');
-          const catalog = { loadedAt: Date.now(), readOrder, sessions: value };
+          const catalog: WorkspaceStatusCatalog = {
+            loadedAt: Date.now(),
+            readOrder,
+            sessions: value,
+          };
+          if (options?.revision !== undefined) catalog.revision = options.revision;
           // Invalidated reads may finish for existing callers, but must not restore the cache.
           if (this.catalogRequests.get(workspaceIdentity) === currentRequest) {
             this.catalogs.set(workspaceIdentity, catalog);

@@ -112,6 +112,7 @@ import { OpenCodeServer as RealOpenCodeServer } from './server';
 import { readMaximumTestedOpenCodeVersion } from './extension-manifest';
 import { runWindowsCliUpdate } from './util/windows-cli-update';
 import type { OpenCodeProcess } from './open-code-process';
+import type { OpenCodeTransport } from './open-code-transport';
 import { inspectLocalServerAccount } from './process-inspection';
 import {
   ManagedServerConnectionChangedError,
@@ -1325,6 +1326,24 @@ describe('automatic-port migration and admission', () => {
       await server.disconnect();
     }
   );
+
+  it('reports a session list revision only for v2 servers with a healthy event stream', () => {
+    const server = new OpenCodeServer('auto', true);
+    const { transport } = server as unknown as { transport: OpenCodeTransport };
+    vi.spyOn(transport, 'sessionListRevision', 'get').mockReturnValue(7);
+    const { updateEventStreamState } = server as unknown as {
+      updateEventStreamState: (eventStream: 'healthy' | 'degraded') => void;
+    };
+    expect(server.sessionListRevision).toBeUndefined();
+    setRunning(server);
+    expect(server.sessionListRevision).toBe(7);
+    updateEventStreamState.call(server, 'degraded');
+    expect(server.sessionListRevision).toBeUndefined();
+    vi.mocked(vi.spyOn(transport, 'sessionListRevision', 'get')).mockRestore();
+    updateEventStreamState.call(server, 'healthy');
+    // The server has not identified itself as v2.
+    expect(server.sessionListRevision).toBeUndefined();
+  });
 
   it('keeps a late recovered registration managed after shared-service admission', async () => {
     stubPlatform('win32');

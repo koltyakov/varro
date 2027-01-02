@@ -213,6 +213,11 @@ export class OpenCodeTransport {
     return this.apiVersion === 2 && this.v2.supportsEditorMcp;
   }
 
+  /** V1 does not announce every change to its session list, so it has no revision. */
+  get sessionListRevision(): number | undefined {
+    return this.apiVersion === 2 ? this.v2.sessionListRevision : undefined;
+  }
+
   setStopCheck(isStopped: (sessionID: string) => boolean): void {
     this.v2.isStopped = isStopped;
   }

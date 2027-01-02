@@ -1246,6 +1246,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       get isAttachOnly() {
         return server.isAttachOnly;
       },
+      get sessionListRevision() {
+        return server.sessionListRevision;
+      },
       getWorkspaceCwd: () =>
         endpointRef.endpoint
           ? (endpointRef.endpoint.workspacePath ?? undefined)

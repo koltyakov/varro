@@ -150,6 +150,22 @@ rank variants by their reasoning settings.
 - Every click from the editor into the chat is a `focus` event. `registerFocusStateTracking` limits
   the catalog reloads it causes and runs a delayed one, so an external change is still picked up.
 
+## Session list reads on OpenCode V2
+
+Status checks run every second while a chat runs, and need to know which chats belong to the
+workspace. Listing 4,400 chats takes 4.6 MB, so a list is reused for up to 60 seconds while
+`sessionListRevision` stays the same.
+
+- The revision advances with each V2 event in `SESSION_LIST_EVENTS`. Add an event there when a new one
+  can change which chats are listed or where they live.
+- It is undefined on V1 and while the event stream is down. The old five-second lifetime then applies.
+- Each view reaches the server through a wrapper in `sidebar-provider.ts`. A server member that the
+  wrapper lacks reads as undefined. Make new members required in `RestProxyCallbacks`, so that types
+  catch the omission, and confirm the effect with request counts from real VS Code.
+
+With 4,400 chats and one running, full list reads over the same isolated run fell from 25 to 7. Extension
+host CPU over 64 seconds fell from 4.25 to 1.44 seconds in a visible view and from 1.91 to 0.62 in a hidden one.
+
 ## Bundles and startup
 
 - A static import loads its entire `codeSplitting` group. Inspect direct imports after build:

@@ -232,6 +232,7 @@ describe.skipIf(process.platform === 'win32')('sessions saved under a symlinked 
       server: {
         apiVersion: transport.version,
         isAttachOnly: false,
+        sessionListRevision: undefined,
         getWorkspaceCwd: () => root,
         editorDirectory: (directory: string) => transport.editorDirectory(directory),
         workspaceDirectory: (directory: string) => transport.workspaceDirectory(directory),

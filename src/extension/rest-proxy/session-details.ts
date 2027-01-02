@@ -26,6 +26,7 @@ import { logger } from '../logger';
 import { OpenCodeResponseTooLargeError } from '../open-code-transport';
 import { asRecord } from '../sidebar-provider-utils';
 import { FULL_SESSION_LIST_PATH } from '../util/session-list';
+import { UNCHANGED_CATALOG_MAX_AGE_MS } from '../workspace-session-status-coordinator';
 import { projectSummaryDiffs } from '../util/summary-projection';
 import type { RestProxyCallbacks } from './types';
 import type { SessionCatalog } from './session-catalog';
@@ -62,7 +63,7 @@ function parseStepSession(value: unknown): StepSession | null {
 export class SessionDetails {
   private sessionSummaryListRequests = new Map<
     string,
-    { expiresAt: number; request: Promise<unknown> }
+    { startedAt: number; revision: number | undefined; request: Promise<unknown> }
   >();
 
   private sessionSummaryRequests = new Map<string, SessionSummaryCacheEntry>();
@@ -443,27 +444,26 @@ export class SessionDetails {
     const now = Date.now();
     const directory = this.scope.directory.getStore();
     const cacheKey = directory ? (normalizeWorkspaceIdentity(directory) ?? directory) : '';
+    const revision = this.callbacks.server.sessionListRevision;
     const cached = this.sessionSummaryListRequests.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
+    if (cached) {
       this.sessionSummaryListRequests.delete(cacheKey);
-      this.sessionSummaryListRequests.set(cacheKey, cached);
-      return cached.request;
+      const maxAge =
+        revision !== undefined && revision === cached.revision
+          ? UNCHANGED_CATALOG_MAX_AGE_MS
+          : SESSION_SUMMARY_CACHE_TTL_MS;
+      if (now - cached.startedAt < maxAge) {
+        this.sessionSummaryListRequests.set(cacheKey, cached);
+        return this.visibleSummarySessions(cached.request);
+      }
     }
-    if (cached) this.sessionSummaryListRequests.delete(cacheKey);
     const request = this.scope.request('GET', FULL_SESSION_LIST_PATH).then((sessions) => {
       if (!Array.isArray(sessions)) return sessions;
       const projectedSessions = sessions.map(projectSummaryDiffs);
       this.catalog.observeInternalHelperSessions(projectedSessions);
-      return this.callbacks.hiddenSessions.filterVisibleSessions(
-        projectedSessions.filter(
-          (session): session is { id: string } => typeof asRecord(session)?.id === 'string'
-        )
-      );
+      return projectedSessions;
     });
-    const entry = {
-      expiresAt: now + SESSION_SUMMARY_CACHE_TTL_MS,
-      request,
-    };
+    const entry = { startedAt: now, revision, request };
     this.sessionSummaryListRequests.set(cacheKey, entry);
     while (this.sessionSummaryListRequests.size > SESSION_SUMMARY_CACHE_LIMIT) {
       const oldestKey = this.sessionSummaryListRequests.keys().next().value;
@@ -475,7 +475,18 @@ export class SessionDetails {
         this.sessionSummaryListRequests.delete(cacheKey);
       }
     });
-    return request;
+    return this.visibleSummarySessions(request);
+  }
+
+  /** Chats can be hidden while the list is cached. */
+  private async visibleSummarySessions(request: Promise<unknown>): Promise<unknown> {
+    const sessions = await request;
+    if (!Array.isArray(sessions)) return sessions;
+    return this.callbacks.hiddenSessions.filterVisibleSessions(
+      sessions.filter(
+        (session): session is { id: string } => typeof asRecord(session)?.id === 'string'
+      )
+    );
   }
 
   private async withSessionSummaryDescendantSlot<T>(request: () => Promise<T>): Promise<T> {

@@ -84,7 +84,10 @@ export interface RestProxyCallbacks {
     info: Record<string, unknown>,
     parts: Record<string, unknown>[]
   ): Record<string, unknown>[];
-  server: Pick<OpenCodeServer, 'apiVersion' | 'getWorkspaceCwd' | 'request'> &
+  server: Pick<
+    OpenCodeServer,
+    'apiVersion' | 'getWorkspaceCwd' | 'request' | 'sessionListRevision'
+  > &
     Partial<
       Pick<
         OpenCodeServer,
