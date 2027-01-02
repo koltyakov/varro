@@ -7,9 +7,11 @@ import {
 import {
   isChatMaxWidth,
   isComposerMaxWidth,
+  isDefaultChatOpenMode,
   isDesktopSessionPaneSide,
   isPermissionMode,
   type BusySendMode,
+  type DefaultChatOpenMode,
   type DesktopSessionPaneSide,
   type PermissionMode,
 } from '../shared/protocol';
@@ -23,6 +25,7 @@ const DEFAULT_CHAT_FONT_FAMILY = 'default';
 // These mirror the contributed defaults in package.json.
 const DEFAULT_DESKTOP_SESSION_PANE_SIDE: DesktopSessionPaneSide = 'right';
 const DEFAULT_BUSY_SEND_MODE: BusySendMode = 'queue';
+const DEFAULT_DEFAULT_CHAT_OPEN_MODE: DefaultChatOpenMode = 'sidebar';
 const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto';
 /** Least to most permissive. */
 const PERMISSION_MODE_RANK: Record<PermissionMode, number> = { default: 0, auto: 1, full: 2 };
@@ -54,6 +57,7 @@ export function readExtensionConfigState(
     promptCacheWarningTokens: readPromptCacheWarningTokens(config),
     autoAttachProblems: config.get<boolean>('chat.autoAttachProblems', false),
     autoAttachActiveFile: config.get<boolean>('chat.autoAttachActiveFile', true),
+    defaultOpenMode: readDefaultChatOpenMode(config),
     desktopSessionPaneSide: readDesktopSessionPaneSide(config),
     defaultPermissionMode: readDefaultPermissionMode(config),
     chatMaxWidth: isChatMaxWidth(chatMaxWidth) ? chatMaxWidth : 'standard',
@@ -137,6 +141,11 @@ function readPromptCacheWarningTokens(config: vscode.WorkspaceConfiguration): nu
 function readDesktopSessionPaneSide(config: vscode.WorkspaceConfiguration): DesktopSessionPaneSide {
   const value = config.get<unknown>('chat.sessionsPaneSide');
   return isDesktopSessionPaneSide(value) ? value : DEFAULT_DESKTOP_SESSION_PANE_SIDE;
+}
+
+function readDefaultChatOpenMode(config: vscode.WorkspaceConfiguration): DefaultChatOpenMode {
+  const value = config.get<unknown>('chat.defaultOpenMode');
+  return isDefaultChatOpenMode(value) ? value : DEFAULT_DEFAULT_CHAT_OPEN_MODE;
 }
 
 function readBusySendMode(config: vscode.WorkspaceConfiguration): BusySendMode {

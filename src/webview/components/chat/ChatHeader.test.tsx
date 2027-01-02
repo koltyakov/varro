@@ -16,7 +16,11 @@ import {
 import { toCssUrl } from '../UiIcon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../types';
-import type { SessionDiffSummary, WebviewMessage } from '../../../shared/protocol';
+import type {
+  SessionDiffSummary,
+  DefaultChatOpenMode,
+  WebviewMessage,
+} from '../../../shared/protocol';
 import { client } from '../../lib/client';
 import {
   setManualWorkspaceSelection,
@@ -110,6 +114,8 @@ beforeEach(() => {
   setManualWorkspaceSelection(false);
   flushSolid();
   setState(storePath('pendingWorkspaceSelectionPath', null));
+  flushSolid();
+  setState(storePath('defaultOpenMode', 'sidebar'));
   flushSolid();
   deleteSessionMock.mockReset();
   deleteSessionMock.mockResolvedValue(undefined);
@@ -983,6 +989,58 @@ describe('ActiveChatHeader', () => {
     expect(send.mock.calls.filter(([message]) => message.type === 'chat/new-editor')).toEqual([
       [{ type: 'chat/new-editor' }],
     ]);
+  });
+
+  it.each([
+    ['sidebar', false],
+    ['editor', true],
+    ['window', true],
+    ['terminal', false],
+  ])('opens a new chat in the %s when defaultOpenMode is %s', (mode, postsMessage) => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    const createActiveSession = vi.fn();
+    // SAFETY: The fixture provides the bridge callback used by postMessage.
+    (window as { __sendToExtension?: (message: WebviewMessage) => void }).__sendToExtension = send;
+    // SAFETY: it.each only passes the four known DefaultChatOpenMode values.
+    setState(storePath('defaultOpenMode', mode as DefaultChatOpenMode));
+    flushSolid();
+    renderHeader(null, { showActions: true, onCreateSession: createActiveSession });
+    flushSolid();
+
+    container.querySelector<HTMLButtonElement>('[aria-label="New chat"]')!.click();
+    flushSolid();
+
+    if (postsMessage) {
+      expect(send).toHaveBeenCalledWith({
+        type: `chat/new-${mode === 'window' ? 'window' : 'editor'}`,
+      });
+      expect(createActiveSession).not.toHaveBeenCalled();
+    } else {
+      expect(createActiveSession).toHaveBeenCalledTimes(1);
+      expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/new-editor' }));
+      expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/new-window' }));
+    }
+  });
+
+  it('keeps new-chat actions from the context menu unchanged regardless of defaultOpenMode', () => {
+    const send = vi.fn<(message: WebviewMessage) => void>();
+    const createActiveSession = vi.fn();
+    // SAFETY: The fixture provides the bridge callback used by postMessage.
+    (window as { __sendToExtension?: (message: WebviewMessage) => void }).__sendToExtension = send;
+    setState(storePath('defaultOpenMode', 'editor'));
+    flushSolid();
+    renderHeader(null, { showActions: true, onCreateSession: createActiveSession });
+    flushSolid();
+
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="New chat"]')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSolid();
+    const menu = document.body.querySelector<HTMLElement>('[aria-label="New chat actions"]')!;
+    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+    flushSolid();
+    expect(createActiveSession).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalledWith({ type: 'chat/new-editor' });
   });
 
   it('shows status badges in the same order in the chat and Sessions list headers', () => {

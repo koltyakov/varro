@@ -999,6 +999,30 @@ describe('parseExtensionMessage', () => {
     else expect(parsed.payload).not.toHaveProperty('busySendMode');
   });
 
+  it.each([
+    ['sidebar', true],
+    ['editor', true],
+    ['window', true],
+    ['terminal', true],
+    ['picker', false],
+    [true, false],
+  ])('accepts only known default open modes: %s', (value, accepted) => {
+    const parsed = parseExtensionMessage({
+      type: 'config/update',
+      payload: {
+        defaultOpenMode: value,
+        desktopSessionPaneSide: 'left',
+        defaultPermissionMode: 'default',
+        chatFontSize: 13,
+        chatEditorFontSize: 12,
+        chatFontFamily: 'default',
+      },
+    });
+    if (parsed?.type !== 'config/update') throw new Error('Expected a config update');
+    if (accepted) expect(parsed.payload.defaultOpenMode).toBe(value);
+    else expect(parsed.payload).not.toHaveProperty('defaultOpenMode');
+  });
+
   it('parses config/update with strict payload', () => {
     expectAccepted({
       type: 'config/update',

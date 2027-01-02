@@ -1052,6 +1052,13 @@ export function isDesktopSessionPaneSide<T>(value: T): value is T & DesktopSessi
   return value === 'left' || value === 'right' || value === 'hidden';
 }
 
+/** Surface used when a single click activates a chat from the main session list. */
+export type DefaultChatOpenMode = 'sidebar' | 'editor' | 'window' | 'terminal';
+
+export function isDefaultChatOpenMode<T>(value: T): value is T & DefaultChatOpenMode {
+  return value === 'sidebar' || value === 'editor' || value === 'window' || value === 'terminal';
+}
+
 export type ChatMaxWidth = 'narrow' | 'standard' | 'wide' | 'extraWide';
 
 export function isChatMaxWidth<T>(value: T): value is T & ChatMaxWidth {
@@ -1231,6 +1238,7 @@ export type InitialWebviewState = {
   promptCacheWarningTokens?: number;
   autoAttachProblems?: boolean;
   autoAttachActiveFile?: boolean;
+  defaultOpenMode?: DefaultChatOpenMode;
   desktopSessionPaneSide?: DesktopSessionPaneSide;
   defaultPermissionMode?: PermissionMode;
   chatMaxWidth?: ChatMaxWidth;

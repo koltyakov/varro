@@ -2,6 +2,7 @@ import type {
   BusySendMode,
   ChatMaxWidth,
   ComposerMaxWidth,
+  DefaultChatOpenMode,
   DesktopSessionPaneSide,
   DraftScope,
   PermissionMode,
@@ -41,6 +42,7 @@ export type ExtensionConfigState = {
   promptCacheWarningTokens?: number;
   autoAttachProblems?: boolean;
   autoAttachActiveFile?: boolean;
+  defaultOpenMode?: DefaultChatOpenMode;
   desktopSessionPaneSide: DesktopSessionPaneSide;
   defaultPermissionMode: PermissionMode;
   chatMaxWidth?: ChatMaxWidth;
@@ -70,6 +72,7 @@ export type WebviewConfigUpdatePayload = Pick<
   | 'promptCacheWarningTokens'
   | 'autoAttachProblems'
   | 'autoAttachActiveFile'
+  | 'defaultOpenMode'
   | 'desktopSessionPaneSide'
 > & { defaultPermissionMode?: PermissionMode };
 

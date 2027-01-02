@@ -50,7 +50,12 @@ import {
 } from '../../lib/state';
 import { WindowedSessionItems } from './WindowedSessionItems';
 import { SessionListEmpty } from './SessionListEmpty';
-import { setHostDragImage, supportsEditors, supportsTerminals } from '../../host/extensions';
+import {
+  setHostDragImage,
+  supportsDetachedEditors,
+  supportsEditors,
+  supportsTerminals,
+} from '../../host/extensions';
 import {
   applySessionListAction,
   selectSession,
@@ -711,7 +716,11 @@ export function activateSessionRow(
   requestComposerFocus();
 }
 
-function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary | null) {
+function openSessionInEditor(
+  session: Session,
+  diffSummary: SessionDiffSummary | null,
+  inWindow = false
+) {
   postMessage({
     type: 'session/open-in-editor',
     payload: {
@@ -721,7 +730,15 @@ function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary |
       title: session.title,
       model:
         getSessionDisplayModel(session, diffSummary) ?? getDefaultModelForNewEditor(session.id),
+      inWindow: inWindow || undefined,
     },
+  });
+}
+
+function openSessionInTerminal(session: Session) {
+  postMessage({
+    type: 'session/open-in-opencode',
+    payload: { sessionId: session.id, directory: session.directory },
   });
 }
 
@@ -4353,8 +4370,27 @@ function SessionListItem(props: {
       actionsMenuRef?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
     );
   };
-  const openSession = (openInEditor = false) =>
+  const openSession = (openInEditor = false) => {
+    if (openInEditor && supportsEditors()) {
+      openSessionInEditor(props.session, props.diffSummary);
+      return;
+    }
+    if (!props.embedded) {
+      if (state.defaultOpenMode === 'editor' && supportsEditors()) {
+        openSessionInEditor(props.session, props.diffSummary);
+        return;
+      }
+      if (state.defaultOpenMode === 'window' && supportsDetachedEditors()) {
+        openSessionInEditor(props.session, props.diffSummary, true);
+        return;
+      }
+      if (state.defaultOpenMode === 'terminal' && supportsTerminals()) {
+        openSessionInTerminal(props.session);
+        return;
+      }
+    }
     activateSessionRow(props.session, props.diffSummary, props, openInEditor);
+  };
   const handleRowClick = (event: MouseEvent) => {
     if (openedPointerId !== null) {
       openedPointerId = null;

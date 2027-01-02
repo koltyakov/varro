@@ -202,6 +202,9 @@ export function createMountBridgeOperations(deps: {
           if (payload.draftScope !== undefined) {
             appStore.setState(storePath('draftScope', payload.draftScope));
           }
+          if (payload.defaultOpenMode !== undefined) {
+            appStore.setState(storePath('defaultOpenMode', payload.defaultOpenMode));
+          }
           if (payload.remoteImages !== undefined) {
             if (payload.remoteImages === 'off') clearRemoteImagePreviews();
             appStore.setState(storePath('remoteImages', payload.remoteImages));

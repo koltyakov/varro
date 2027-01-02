@@ -87,6 +87,7 @@ describe('readExtensionConfigState', () => {
       promptCacheWarningTokens: 300_000,
       autoAttachProblems: false,
       autoAttachActiveFile: true,
+      defaultOpenMode: 'sidebar',
       desktopSessionPaneSide: 'right',
       chatMaxWidth: 'standard',
       composerMaxWidth: 'matchChat',
@@ -149,6 +150,18 @@ describe('readExtensionConfigState', () => {
     expect(readExtensionConfigState().busySendMode).toBe('steer');
     mocks.values.set('varro.chat.busySendMode', 'interrupt');
     expect(readExtensionConfigState().busySendMode).toBe('queue');
+  });
+
+  it('reads the default open mode at the active settings level and falls back to sidebar', () => {
+    mocks.values.set('varro.chat.defaultOpenMode', 'editor');
+    expect(readExtensionConfigState().defaultOpenMode).toBe('editor');
+    mocks.workspaceValues.set('varro.chat.defaultOpenMode', 'terminal');
+    expect(readExtensionConfigState().defaultOpenMode).toBe('terminal');
+    mocks.folderValues.set('varro.chat.defaultOpenMode', 'window');
+    expect(readExtensionConfigState().defaultOpenMode).toBe('window');
+    mocks.folderValues.delete('varro.chat.defaultOpenMode');
+    mocks.workspaceValues.set('varro.chat.defaultOpenMode', 'outside');
+    expect(readExtensionConfigState().defaultOpenMode).toBe('sidebar');
   });
 
   it('no longer reads the removed empty-state histogram setting', () => {

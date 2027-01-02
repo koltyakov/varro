@@ -138,7 +138,20 @@ function NewChatButton(props: { onCreateSession: () => void }) {
             buttonRef = element;
           }}
           class="chat-header-btn"
-          onClick={() => props.onCreateSession()}
+          onClick={() => {
+            const mode = state.defaultOpenMode;
+            if (mode === 'editor' && supportsEditors()) {
+              postMessage({ type: 'chat/new-editor' });
+              return;
+            }
+            if (mode === 'window' && supportsDetachedEditors()) {
+              postMessage({ type: 'chat/new-window' });
+              return;
+            }
+            // 'sidebar' (default) and 'terminal': open the blank new-chat draft here.
+            // There is no 'create a new session in a terminal' path, so terminal falls back to sidebar.
+            props.onCreateSession();
+          }}
           onContextMenu={(event) => {
             event.preventDefault();
             setMenuPosition({ x: event.clientX, y: event.clientY });

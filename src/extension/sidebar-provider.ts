@@ -1065,6 +1065,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         event.affectsConfiguration('varro.chat.autoAttachProblems') ||
         event.affectsConfiguration('varro.chat.autoAttachActiveFile') ||
         event.affectsConfiguration('varro.chat.sessionsPaneSide') ||
+        event.affectsConfiguration('varro.chat.defaultOpenMode') ||
         event.affectsConfiguration('varro.permissions.defaultMode') ||
         event.affectsConfiguration('chat.fontSize') ||
         event.affectsConfiguration('chat.editor.fontSize') ||

@@ -1048,6 +1048,7 @@ describe('SidebarProvider local config routing', () => {
     ['permissions.showAutoApproveDots', true, { showAutoApproveDots: true }],
     ['chat.busySendMode', 'steer', { busySendMode: 'steer' }],
     ['chat.draftScope', 'perSession', { draftScope: 'perSession' }],
+    ['chat.defaultOpenMode', 'editor', { defaultOpenMode: 'editor' }],
     ['permissions.defaultMode', 'full', { defaultPermissionMode: 'full' }],
     ['followups.enabled', false, { followupsEnabled: false }],
     ['shellTitles.enabled', false, { shellTitlesEnabled: false }],
