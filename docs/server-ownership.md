@@ -13,6 +13,13 @@ Global/project configuration, provider credentials, and the session database kee
 their existing locations. This separates service lifecycle, not session execution;
 do not run the same session concurrently from independent servers.
 
+OpenCode sends events only to clients of the process that did the work. To show sessions
+changed by other processes, `ExternalSessionWatcher` reads each session's stored event
+sequence once a second while a chat is visible. A sequence that Varro's event stream has not
+reached 300 ms later came from elsewhere, so Varro reloads that session through its own
+server. The check is read-only and runs in a worker. It is off for v1, attach-only servers
+and degraded event streams, and skips sessions running on Varro's server.
+
 Discovery prefers Varro's private service. Once selected, launches and restarts
 stay in that service directory rather than falling back to Desktop's service.
 Legacy global registrations and unmanaged services remain discoverable before

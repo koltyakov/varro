@@ -161,6 +161,8 @@ import { ServerMemoryPermissionStore } from './server-memory-permission-store';
 import { SessionTransferCatalog } from './session-transfer-catalog';
 import { MissedStreamText } from './missed-stream-text';
 import { StreamingTextCache } from './streaming-text-cache';
+import { ExternalSessionWatcher } from './external-session-watcher';
+import type { StoredSessionSequence } from './session-sequence-reader';
 import { readLocalSessionSummary } from './local-session-summary';
 import { readLocalSessionStepRecords } from './session-step-files';
 import { OpenCodeV2SessionState } from './opencode/v2/session-state';
@@ -399,6 +401,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private readonly providerLimitService: ProviderLimitService;
   private readonly providerLimitStatusBar: ProviderLimitStatusBar;
   private readonly dailyUsageStatusBar: DailyUsageStatusBar;
+  private readonly externalSessions: ExternalSessionWatcher;
   private readonly webviewSession: WebviewSession;
   private readonly serverEventBridge: ServerEventBridge;
   private readonly streamingText: StreamingTextCache;
@@ -594,6 +597,18 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       () => this.modelPreferences.get()
     );
     this.dailyUsageStatusBar = new DailyUsageStatusBar(server);
+    this.externalSessions = new ExternalSessionWatcher(server, {
+      isChatVisible: () => this.isAnyChatVisible(),
+      openSessionIDs: () =>
+        [...this.endpoints].map((endpoint) => this.openChat(endpoint)).filter(Boolean),
+      isBusy: (sessionID) => this.sessionState.busy.has(sessionID),
+      onChange: (session) => {
+        // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Promise rejection boundary.
+        void this.refreshExternallyChangedSession(session).catch((error: unknown) =>
+          logger.warn(`Could not refresh externally changed session ${session.id}`, error)
+        );
+      },
+    });
     this.sessionReadState = new SessionReadStateStore(
       globalPersistence,
       globalStorageUri?.scheme === 'file' || globalStorageUri?.scheme === 'vscode-userdata'
@@ -953,6 +968,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.promptCacheObserver.handleServerEvent(parsed);
       this.contextInspector.onEvent(parsed);
       this.dailyUsageStatusBar.handleServerEvent(parsed);
+      this.externalSessions.handleServerEvent(parsed);
       if (!parsed.properties) return;
       if (
         parsed.type === 'session.status' &&
@@ -2990,6 +3006,30 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  /** Show what another OpenCode process did to a session that this window lists or has open. */
+  private async refreshExternallyChangedSession(changed: StoredSessionSequence) {
+    const { id } = changed;
+    const directory = this.server.workspaceDirectory(changed.directory);
+    const listed =
+      this.isOpenSessionDirectory(directory) ||
+      [...this.endpoints].some((endpoint) =>
+        endpoint.restProxy.isSessionCatalogEventAuthorized(id, directory)
+      );
+    if (!listed || this.hiddenSessions.isHidden(id) || this.sessionTrash.isHidden(id)) return;
+    const session = asRecord(
+      await this.server.request('GET', `/session/${encodeURIComponent(id)}`, undefined, {
+        directory,
+      })
+    );
+    if (this.disposing || session?.id !== id) return;
+    const event = parseServerEvent({
+      type: 'session.updated',
+      properties: { info: session },
+      transcriptStale: true,
+    });
+    if (event) this.serverEventBridge.acceptParsedEvent(event);
+  }
+
   private async openTransferredSession(sessionId: string, viewId: string) {
     const transfer = this.sessionTransfers.get(sessionId);
     const endpoint = [...this.endpoints].find((entry) => entry.viewId === viewId);
@@ -4994,6 +5034,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     this.attentionNotifications.dispose();
     this.providerLimitStatusBar.dispose();
     this.dailyUsageStatusBar.dispose();
+    this.externalSessions.dispose();
     this.providerLimitService.dispose();
     this.disposing = true;
     await this.notificationWindows?.select();
@@ -5479,6 +5520,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       this.contextProvider.context.workspacePath || undefined
     );
     this.dailyUsageStatusBar.update();
+    this.externalSessions.update();
     this.macOSTray?.update();
     this.postSiblingWorkspaceAlerts();
     this.updateSessionReconcileTimer();

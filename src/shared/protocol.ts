@@ -900,6 +900,8 @@ export type ServerEvent = {
     sequenceOnly?: true;
     /** First contiguous durable cursor represented by a coalesced sequence-only marker. */
     sequenceStart?: number;
+    /** Varro transport marker: another OpenCode process changed this session without live events. */
+    transcriptStale?: true;
     /** Workspace carried by OpenCode's global event envelope. */
     workspaceDirectory?: string;
     type: Name;
@@ -919,6 +921,7 @@ type ParsedServerEvent = {
   id?: string;
   sequenceOnly?: true;
   sequenceStart?: number;
+  transcriptStale?: true;
   workspaceDirectory?: string;
   seq?: number;
   properties?: UnknownRecord;
@@ -1000,6 +1003,7 @@ function buildServerEvent(
   if (id !== undefined) event.id = id;
   if (sequenceOnly) event.sequenceOnly = true;
   if (sequenceStart !== undefined) event.sequenceStart = sequenceStart;
+  if (record.transcriptStale === true) event.transcriptStale = true;
   if (workspaceDirectory) event.workspaceDirectory = workspaceDirectory;
   if (seq !== undefined) event.seq = seq;
   if (properties) event.properties = properties;

@@ -298,6 +298,14 @@ describe('protocol parsers', () => {
     });
   });
 
+  it('preserves the marker for changes made by another OpenCode process', () => {
+    expectEventUnchanged({
+      type: 'session.updated',
+      transcriptStale: true,
+      properties: { sessionID: 'session-1', info: { id: 'session-1' } },
+    });
+  });
+
   it('parses direct OpenCode events with data payloads', () => {
     expect(
       parseServerEvent({

@@ -167,7 +167,8 @@ export class ServerEventBridge {
     this.openCodeStatusBarItem.dispose();
   }
 
-  private acceptParsedEvent(event: ServerEvent) {
+  /** Apply and forward an event. Also serves changes that Varro finds without the event stream. */
+  acceptParsedEvent(event: ServerEvent) {
     event = projectEventSummaryDiffs(event);
     if (event.type === 'plugin.added') this.providerLimitService.clearCache();
     let recent: RecentEventState | undefined;

@@ -5,6 +5,7 @@ import type { RmOptions } from 'fs';
 import type * as FsPromises from 'fs/promises';
 import type * as ChildProcessModule from 'child_process';
 import type { EditorContext } from '../shared/protocol';
+import type { StoredSessionSequence } from './session-sequence-reader';
 import type { UriHandler } from 'vscode';
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   stat: vi.fn(),
   rm: vi.fn(),
+  readSessionSequences: vi.fn(async (): Promise<StoredSessionSequence[]> => []),
   vscode: {
     env: {
       remoteName: undefined as string | undefined,
@@ -151,6 +153,11 @@ export function getLoggerMock() {
   return mocks.logger;
 }
 
+/** Rows the fake OpenCode database returns to the outside-change check. */
+export function getSessionSequencesMock() {
+  return mocks.readSessionSequences;
+}
+
 export function getSpawnMock() {
   return mocks.spawn;
 }
@@ -208,6 +215,10 @@ vi.mock('node:fs/promises', async () => {
   };
 });
 vi.mock('./logger', () => ({ logger: mocks.logger }));
+// The real reader opens the OpenCode database of whoever runs the tests.
+vi.mock('./session-sequence-reader', () => ({
+  createSequenceReader: () => ({ read: mocks.readSessionSequences, dispose: vi.fn() }),
+}));
 vi.mock('./error-hub', () => ({
   errorHub: {
     report: vi.fn(),

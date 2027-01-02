@@ -55,6 +55,11 @@ a managed replacement with the separate registration. Ordinary terminal CLIs use
 OpenCode's global service, while CLIs invoked by Varro tools inherit Varro's service.
 Do not run the same session concurrently in independent servers.
 
+With a managed v2 server, Varro also shows work that other local OpenCode processes do in
+your workspace, such as `opencode run --session <id>` in a terminal. New sessions appear in
+the list, and an open chat updates within about two seconds of each finished step. Text does
+not stream word by word, and Varro cannot stop that run or answer its permission requests.
+
 Only use manual server management if you have a specific requirement and understand the [unsupported and limited features](docker-server.md#feature-availability-in-attach-only-mode). Set `varro.server.port` to your exact port, disable `varro.server.autoStart`, and start OpenCode yourself:
 
 ```sh

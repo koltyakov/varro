@@ -1480,6 +1480,8 @@ export function registerSessionEventHandlers(deps: EventHandlerDependencies) {
         const session = mergeSessionEventInfo(info);
         if (session) deps.upsertSession(session);
         abortLateChildSession(info);
+        // No event says what another process added, and opening another chat loads it anyway.
+        if (data.transcriptStale && isSessionInActiveTree(info.id)) markDirtyGap(info.id);
       }
     })
   );

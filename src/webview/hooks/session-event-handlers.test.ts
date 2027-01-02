@@ -198,6 +198,7 @@ type EventData = {
   type?: string;
   properties?: EventProperties;
   seq?: number;
+  transcriptStale?: true;
   sequenceOnly?: true;
   sequenceStart?: number;
 };
@@ -3335,6 +3336,44 @@ describe('registerSessionEventHandlers', () => {
     expect(syncSession).toHaveBeenCalledWith('session-1', expect.anything());
     expect(syncSessionMessages).toHaveBeenCalledOnce();
     expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
+  });
+
+  it('reloads the open transcript after another process changes the session', () => {
+    const handlers = installHandlers();
+    flushSolid();
+    const syncSessionMessages = vi.fn().mockResolvedValue(undefined);
+    const upsertSession = vi.fn();
+    registerSessionEventHandlers(
+      createDefaultDeps({
+        getActiveSessionId: () => 'session-1',
+        isSessionInActiveTree: (id) => id === 'session-1',
+        syncSessionMessages,
+        upsertSession,
+      })
+    );
+    const updated = (id: string) => ({
+      properties: {
+        info: {
+          id,
+          projectID: 'project',
+          directory: '/repo',
+          title: id,
+          version: '2.7.0',
+          time: { created: 1, updated: 2 },
+        },
+      },
+    });
+    const update = handlers.get('session.updated');
+
+    update?.(updated('session-1'));
+    update?.({ ...updated('session-2'), transcriptStale: true });
+    flushSolid();
+    expect(upsertSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'session-2' }));
+    expect(syncSessionMessages).not.toHaveBeenCalled();
+
+    update?.({ ...updated('session-1'), transcriptStale: true });
+    flushSolid();
+    expect(syncSessionMessages).toHaveBeenCalledExactlyOnceWith('session-1');
   });
 
   it('reconciles a lower sequence as a reset, then accepts the new sequence', async () => {
