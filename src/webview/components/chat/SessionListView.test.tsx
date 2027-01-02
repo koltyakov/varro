@@ -4350,7 +4350,7 @@ describe('SessionListView selection', () => {
     expect(container.querySelector('.session-item-main')?.getAttribute('aria-current')).toBeNull();
   });
 
-  it('keeps tab markers independent of pinning, picker selection and split focus', () => {
+  it('keeps tab markers tooltip-free and independent of pinning, picker selection and split focus', () => {
     mockEmptyDiffSummary();
     const ids = ['background', 'visible', 'active', 'closed'];
     applyState(
@@ -4373,6 +4373,7 @@ describe('SessionListView selection', () => {
     expect(marker('visible')?.getAttribute('aria-label')).toBe('Visible in another editor group');
     expect(marker('active')?.getAttribute('aria-label')).toBe('Active editor');
     expect(marker('closed')).toBeNull();
+    for (const id of ids.slice(0, 3)) expect(marker(id)?.hasAttribute('title')).toBe(false);
 
     applyState(storePath('activeEditorSessionId', 'visible'));
     flushSolid();
@@ -4387,7 +4388,7 @@ describe('SessionListView selection', () => {
     expect(marker('visible')).not.toBeNull();
   });
 
-  it('highlights the active session in the embedded desktop list', () => {
+  it('highlights the active session without a marker tooltip in the embedded desktop list', () => {
     mockEmptyDiffSummary();
     applyState(
       storePath('sessions', [
@@ -4409,6 +4410,7 @@ describe('SessionListView selection', () => {
     expect(items[1]?.querySelector('.session-item-main')?.getAttribute('aria-current')).toBeNull();
     const marker = '.session-item-editor-tab[aria-label="Active chat"]';
     expect(items[0]?.querySelector(marker)).not.toBeNull();
+    expect(items[0]?.querySelector(marker)?.hasAttribute('title')).toBe(false);
     expect(items[1]?.querySelector(marker)).toBeNull();
 
     applyState(storePath('activeSessionId', 'session-2'));

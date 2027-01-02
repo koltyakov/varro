@@ -4858,7 +4858,7 @@ function SessionListItem(props: {
         <span class="session-item-stamp">
           <Show when={tabLabel()}>
             {(label) => (
-              <span class="session-item-editor-tab" role="img" aria-label={label()} title={label()}>
+              <span class="session-item-editor-tab" role="img" aria-label={label()}>
                 <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                   <path
                     d="M1.5 3.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 2.5v3h6.5"
