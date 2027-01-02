@@ -861,6 +861,7 @@ export function LoadingRow(props: {
           {/* Matches the goal row: a row-wide panel that only shows text the label hides. */}
           <Tooltip
             variant="panel"
+            class={waitingClock()?.kind ? undefined : 'background-process-tooltip'}
             anchor={() => waitingCard}
             disabled={
               waitingTooltipLines().length === 0 ||

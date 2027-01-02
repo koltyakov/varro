@@ -5,7 +5,50 @@ import { parseServerEvent } from '../../src/shared/protocol';
 import type { ServerEvent } from '../../src/shared/protocol';
 import type { UnknownRecord } from '../../src/shared/type-utils';
 import type { AssistantMessage, MessageEntry, Session } from '../../src/webview/types';
-import { installPlaybackCapture } from './helpers';
+import { installPlaybackCapture, postWebviewMessage } from './helpers';
+
+test('only the dark background process preview stands out from standard panels', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 449, height: 680 });
+  const command = 'npm run typecheck && npm run test && npm run test:e2e && npm run test:browser';
+  const created = Date.now();
+  await installPlaybackCapture(page, {
+    session: {
+      id: 'session-process-preview',
+      projectID: 'project-test',
+      directory: '/workspace',
+      title: 'Background checks',
+      version: '1.0.0',
+      time: { created, updated: created },
+    },
+    initialMessages: [],
+    status: { type: 'busy', background: true, backgroundCommand: command },
+  });
+  await page.goto('/e2e/harness/index.html?scenario=session-playback&theme=dark');
+  await page.getByRole('button', { name: 'View background process details' }).hover();
+  const preview = page.getByRole('tooltip').filter({ hasText: command });
+  await expect(preview).toHaveCSS('opacity', '1');
+  const comparePanel = () =>
+    preview.evaluate((element) => {
+      const panel = document.createElement('div');
+      panel.className = 'themed-tooltip panel';
+      document.body.append(panel);
+      const actual = getComputedStyle(element);
+      const standard = getComputedStyle(panel);
+      const properties = ['backgroundColor', 'borderTopColor', 'color', 'boxShadow'] as const;
+      const differences = properties.filter((key) => actual[key] !== standard[key]);
+      panel.remove();
+      return differences;
+    });
+  expect(await comparePanel()).toEqual(['backgroundColor', 'borderTopColor', 'color', 'boxShadow']);
+  await page.screenshot({ path: testInfo.outputPath('process-preview.png') });
+  for (const theme of ['light', 'high-contrast', 'high-contrast-light'] as const) {
+    await postWebviewMessage(page, { type: 'theme/update', payload: { theme } });
+    await expect(page.locator('body')).toHaveAttribute('data-vscode-theme-kind', theme);
+    expect(await comparePanel()).toEqual([]);
+  }
+});
 
 test('shows a background process card until the resumed response finishes', async ({
   page,

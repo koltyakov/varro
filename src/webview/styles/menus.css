@@ -163,6 +163,13 @@
   line-height: 1.4;
 }
 
+body.vscode-dark .themed-tooltip.background-process-tooltip {
+  background: color-mix(in srgb, var(--color-vscode-fg) 12%, var(--color-vscode-widget-bg));
+  border-color: color-mix(in srgb, var(--color-vscode-fg) 31%, var(--color-vscode-widget-bg));
+  color: color-mix(in srgb, var(--color-vscode-fg) 45%, white);
+  box-shadow: 0 3px 10px var(--color-vscode-widget-shadow);
+}
+
 .problems-tooltip-content {
   display: flex;
   flex-direction: column;

@@ -28,6 +28,7 @@ export function Tooltip(props: {
   target?: HTMLElement;
   placement?: 'top' | 'bottom' | 'left' | 'right';
   variant?: 'tooltip' | 'panel';
+  class?: string;
   /** Align a description panel to the full owning row rather than its text trigger. */
   anchor?: () => HTMLElement | undefined;
   delay?: number;
@@ -244,6 +245,7 @@ export function Tooltip(props: {
 
             class={[
               'themed-tooltip',
+              props.class,
               {
                 panel: props.variant === 'panel',
                 visible: position() !== null,
