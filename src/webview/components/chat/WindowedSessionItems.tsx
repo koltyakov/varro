@@ -1,8 +1,10 @@
 import {
+  children,
   createEffect,
-  For,
   createMemo,
+  createRenderEffect,
   createSignal,
+  mapArray,
   onCleanup,
   onSettled,
   untrack,
@@ -21,6 +23,39 @@ type WindowedSessionItem = {
   sessionId?: string;
 };
 
+/**
+ * Puts `nodes` into `container` in order without moving the one that holds focus. Chromium scrolls
+ * a focused element into view when `moveBefore` moves it, and `<For>` may move a row whose order
+ * did not change, so scrolling away from a focused row would jump back to it.
+ */
+function placeRows(container: HTMLElement, nodes: readonly Node[]) {
+  const wanted = new Set(nodes);
+  for (let child = container.firstChild; child;) {
+    const following = child.nextSibling;
+    if (!wanted.has(child)) child.remove();
+    child = following;
+  }
+  const active = document.activeElement;
+  const pivot = nodes.findIndex((node) => node.parentNode === container && node.contains(active));
+  const place = (group: readonly Node[], start: ChildNode | null) => {
+    let next = start;
+    for (const node of group) {
+      if (node === next) next = next.nextSibling;
+      // Keeps running status animations when sessions reorder. The test DOM lacks moveBefore.
+      else if (node.isConnected && container.isConnected && 'moveBefore' in container)
+        container.moveBefore(node, next);
+      else container.insertBefore(node, next);
+    }
+  };
+  if (pivot < 0) {
+    place(nodes, container.firstChild);
+    return;
+  }
+  // The first group stops at the focused row because that row is not part of it.
+  place(nodes.slice(0, pivot), container.firstChild);
+  place(nodes.slice(pivot + 1), nodes[pivot]!.nextSibling);
+}
+
 export function WindowedSessionItems(props: {
   items: readonly WindowedSessionItem[];
   focusedIndex: number;
@@ -31,7 +66,7 @@ export function WindowedSessionItems(props: {
     observe: (element: HTMLElement) => void
   ) => JSX.Element;
 }) {
-  let marker: HTMLSpanElement | undefined;
+  let container!: HTMLDivElement;
   let scroll: HTMLElement | null = null;
   let observer: ResizeObserver | undefined;
   let frame = 0;
@@ -141,7 +176,7 @@ export function WindowedSessionItems(props: {
     setNativeFocus(row?.dataset.sessionId ?? row?.dataset.sessionListRow ?? null);
   };
   onSettled(() => {
-    scroll = marker?.closest<HTMLElement>('.session-list-scroll') ?? null;
+    scroll = container.closest<HTMLElement>('.session-list-scroll');
     if (!scroll) return;
     observer =
       globalThis.ResizeObserver === undefined ? undefined : new ResizeObserver(scheduleMeasure);
@@ -197,29 +232,33 @@ export function WindowedSessionItems(props: {
     if (end < orderedKeys.length) result.push({ start: end, end: orderedKeys.length });
     return result;
   });
-  return (
-    <>
-      <span
-        ref={(element) => {
-          marker = element;
-        }}
-        hidden
-      />
-      <For each={items()}>
-        {(item) => {
-          if (!isString(item))
-            return (
-              <div
-                aria-hidden="true"
-                style={{
-                  height: `${metrics().prefix[item.end]! - metrics().prefix[item.start]!}px`,
-                  'overflow-anchor': 'none',
-                }}
-              />
-            );
-          return props.children(item, () => sessionIndexes().get(item) ?? 0, observe(item));
-        }}
-      </For>
-    </>
+  const rows = children(
+    mapArray(items, (item) =>
+      isString(item) ? (
+        props.children(item, () => sessionIndexes().get(item) ?? 0, observe(item))
+      ) : (
+        <div
+          aria-hidden="true"
+          style={{
+            height: `${metrics().prefix[item.end]! - metrics().prefix[item.start]!}px`,
+            'overflow-anchor': 'none',
+          }}
+        />
+      )
+    )
   );
+  // The first placement runs as soon as the effect is created, so the container must exist.
+  const view = (
+    <div
+      ref={(element) => {
+        container = element;
+      }}
+      class="session-list-window"
+    />
+  );
+  createRenderEffect(
+    () => rows.toArray().filter((row) => row instanceof Node),
+    (nodes) => placeRows(container, nodes)
+  );
+  return view;
 }

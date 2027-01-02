@@ -24,12 +24,14 @@
   .interactive-session > .session-list-view > .session-list-workspace-selector,
   .interactive-session > .session-list-view > .session-list-search,
   .interactive-session > .session-list-view .session-list-section-header,
-  .interactive-session > .session-list-view .session-list-rows > * {
+  .interactive-session > .session-list-view .session-list-rows > *,
+  .interactive-session > .session-list-view .session-list-window > * {
     width: min(100%, var(--chat-content-max-width));
     margin-inline: auto;
   }
 
   .interactive-session > .session-list-view .session-list-rows > .session-item,
+  .interactive-session > .session-list-view .session-list-window > .session-item,
   .interactive-session > .session-list-view .session-list-rows > .session-list-continuation {
     width: min(100%, calc(var(--chat-content-max-width) - 2 * var(--chat-horizontal-padding)));
     border-radius: var(--radius-control);

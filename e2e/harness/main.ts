@@ -164,6 +164,7 @@ type ScenarioState = {
   pendingPermissions: Array<Record<string, unknown>>;
   initialPendingPermissions?: Array<Record<string, unknown>>;
   recycleBinEntries: RecycleBinEntry[];
+  pinnedSessionIds: string[];
   persistedActiveSessionId: string | null;
   requests: RequestLog[];
   permissionResponses: PermissionResponse[];
@@ -1052,6 +1053,7 @@ function createScenarioState(name: ScenarioName): ScenarioState {
     questions: [],
     pendingPermissions: [],
     recycleBinEntries: [],
+    pinnedSessionIds: [],
     persistedActiveSessionId: null,
     requests: [],
     permissionResponses: [],
@@ -2758,6 +2760,9 @@ function createScenarioState(name: ScenarioName): ScenarioState {
       state.sessionStatuses[session.id] = { type: 'idle' };
       return session;
     });
+    state.pinnedSessionIds = state.sessions
+      .slice(0, Number(params.get('pins') ?? 0))
+      .map(({ id }) => id);
     return state;
   }
 
@@ -5864,6 +5869,7 @@ function buildInitialState(state: ScenarioState): InitialWebviewState {
     pendingPermissions: state.initialPendingPermissions ?? state.pendingPermissions,
     pendingQuestions: [],
     recycleBinEntries: state.recycleBinEntries,
+    pinnedSessionIds: state.pinnedSessionIds,
     ...(window as HarnessWindow).varroInitialStateOverrides,
   };
 }
@@ -6894,6 +6900,16 @@ async function handleApiRequest(
     ];
     state.sessions = state.sessions.filter((item) => !hidden.has(item.id));
     return true;
+  }
+
+  const reorderPinMatch = path.match(/^\/varro\/session\/([^/]+)\/reorder-pin$/);
+  if (reorderPinMatch && method === 'POST') {
+    const sourceId = decodeURIComponent(reorderPinMatch[1]!);
+    const targetIndex = state.pinnedSessionIds.indexOf(String(asRecord(body)?.targetSessionID));
+    const pinned = state.pinnedSessionIds.filter((id) => id !== sourceId);
+    pinned.splice(targetIndex, 0, sourceId);
+    state.pinnedSessionIds = pinned;
+    return pinned;
   }
 
   if (method === 'POST' && path.match(/^\/varro\/session-trash\/[^/]+\/restore$/)) {

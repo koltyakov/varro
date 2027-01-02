@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { setAutoHideScrollbar, waitForAnimationFrames } from './helpers';
 
 test.use({ launchOptions: { ignoreDefaultArgs: ['--hide-scrollbars'] } });
@@ -87,6 +87,87 @@ test('Recent keeps its scroll range when returning through unseen rows', async (
   await waitForAnimationFrames(page, 10);
   expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
   await expect(list.locator('[data-session-id="load-0"]')).toBeInViewport({ ratio: 1 });
+});
+
+for (const step of [400, 3000]) {
+  test(`scrolling ${step}px at a time away from a focused session never jumps back`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 475, height: 1288 });
+    await page.goto('/e2e/harness/index.html?scenario=session-list-load');
+    const list = page.locator('.session-list-scroll:visible').first();
+    const top = () => list.evaluate((el) => el.scrollTop);
+    await list.hover();
+    await page.mouse.wheel(0, 4000);
+    await expect.poll(top).toBe(4000);
+    await waitForAnimationFrames(page, 8);
+    // A middle click focuses the row without opening it, so the list stays mounted.
+    const box = (await list.boundingBox())!;
+    await page.mouse.click(box.x + 120, box.y + 500, { button: 'middle' });
+    const focused = list.locator('.session-item:focus-within');
+    const id = (await focused.getAttribute('data-session-id'))!;
+
+    const end = await list.evaluate((el) => el.scrollHeight - el.clientHeight);
+    // Cross the focused row in both directions, leaving it outside the mounted window each way.
+    for (const [delta, limit] of [
+      [-step, 0],
+      [step, end],
+      [-step, 0],
+    ] as const) {
+      for (let position = await top(); position !== limit;) {
+        position = Math.max(0, Math.min(end, position + delta));
+        await page.mouse.wheel(0, delta);
+        await waitForAnimationFrames(page, 3);
+        expect(await top()).toBeCloseTo(position, 0);
+      }
+    }
+    await expect(focused).toHaveAttribute('data-session-id', id);
+  });
+}
+
+test('keeps a pinned session in view while the keyboard reorders it', async ({ page }) => {
+  await page.setViewportSize({ width: 475, height: 680 });
+  await page.goto('/e2e/harness/index.html?scenario=session-list-load&pins=40');
+  const list = page.locator('.session-list-scroll:visible').first();
+  const row = list.locator('[data-session-id="load-5"]');
+  const handle = row.locator('.session-item-drag-handle');
+  await handle.focus();
+  // Twenty rows are taller than the viewport, so the session passes both of its edges.
+  for (const [key, previous] of [
+    ['ArrowDown', 'load-25'],
+    ['ArrowUp', 'load-4'],
+  ] as const) {
+    for (let move = 0; move < 20; move += 1) {
+      await page.keyboard.press(key);
+      await waitForAnimationFrames(page, 2);
+      // Row heights are fractional, so a fully revealed row can round to just under 1.
+      await expect(row).toBeInViewport({ ratio: 0.95 });
+      await expect(handle).toBeFocused();
+    }
+    await expect(
+      list.locator(`[data-session-id="${previous}"] + [data-session-id="load-5"]`)
+    ).toHaveCount(1);
+  }
+});
+
+test('Recycle Bin rows match the width and corners of session rows on wide screens', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 680 });
+  await page.goto('/e2e/harness/index.html?scenario=row-archive');
+  const row = page.locator('.session-item').first();
+  const layout = (item: Locator) =>
+    item.evaluate((el) => {
+      const { x, width } = el.getBoundingClientRect();
+      return { x, width, radius: getComputedStyle(el).borderRadius };
+    });
+  const expected = await layout(row);
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Move to Recycle Bin' }).click();
+  await page.getByLabel('Expand Recycle Bin').click();
+  const deleted = page.locator('.recycle-bin-item');
+  await expect(deleted).toHaveCount(1);
+  expect(await layout(deleted)).toEqual(expected);
 });
 
 test('overlays a draggable scrollbar without narrowing session rows', async ({ page }) => {

@@ -43,3 +43,49 @@ it('bounds mounted rows and retains distant keyboard and action owners', () => {
     flushSolid();
   }
 });
+
+it('reorders rows around the focused one without moving it', () => {
+  const container = document.createElement('div');
+  container.className = 'session-list-scroll';
+  document.body.append(container);
+  const toItems = (order: string) => [...order].map((key) => ({ key, sessionId: key }));
+  const [items, setItems] = createSignal(toItems('abcdef'));
+  const dispose = render(
+    () => (
+      <WindowedSessionItems items={items()} focusedIndex={-1} retainedIds={[]}>
+        {(key, _index, observe) => (
+          <div ref={observe} data-session-id={key}>
+            <button type="button">{key}</button>
+          </div>
+        )}
+      </WindowedSessionItems>
+    ),
+    container
+  );
+  flushSolid();
+  const moved = new Set<string | undefined>();
+  const observer = new MutationObserver(() => {});
+  try {
+    const row = container.querySelector<HTMLElement>('[data-session-id="d"]')!;
+    row.querySelector('button')!.focus();
+    observer.observe(container, { childList: true, subtree: true });
+    for (const order of ['dabcef', 'fecbad', 'xdy', 'abcdef', 'cdx', 'd']) {
+      setItems(toItems(order));
+      flushSolid();
+      expect(container.textContent).toBe(order);
+      for (const record of observer.takeRecords()) {
+        for (const node of [...record.addedNodes, ...record.removedNodes])
+          if (node instanceof HTMLElement) moved.add(node.dataset.sessionId);
+      }
+    }
+    expect(moved).toContain('a');
+    expect(moved).not.toContain('d');
+    expect(document.activeElement).toBe(row.querySelector('button'));
+  } finally {
+    observer.disconnect();
+    dispose();
+    flushSolid();
+    container.remove();
+    flushSolid();
+  }
+});

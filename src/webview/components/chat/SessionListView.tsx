@@ -4613,6 +4613,8 @@ function SessionListItem(props: {
               event.preventDefault();
               event.stopPropagation();
               props.onReorderPinned(event.key === 'ArrowUp' ? -1 : 1);
+              // The list never moves the focused row's element, so the browser does not reveal it.
+              queueMicrotask(() => rowRef?.scrollIntoView({ block: 'nearest' }));
             }}
           >
             <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor" aria-hidden="true">
