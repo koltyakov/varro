@@ -63,8 +63,14 @@ export function createCopilotAdapter(): ProviderLimitAdapter {
     matches(provider) {
       return provider.id === 'github-copilot';
     },
-    async fetch({ provider, authStore, modelID, checkedAt }: ProviderLimitAdapterContext) {
-      const token = await resolveCopilotAuthToken(provider, authStore);
+    async fetch({
+      provider,
+      authStore,
+      modelID,
+      checkedAt,
+      serverCredentialsOnly,
+    }: ProviderLimitAdapterContext) {
+      const token = await resolveCopilotAuthToken(provider, authStore, serverCredentialsOnly);
       if (!token) {
         return unsupportedProviderStatus(
           provider.id,
@@ -235,7 +241,8 @@ function getCopilotResetAt(record: Record<string, unknown>, checkedAt: number) {
 
 async function resolveCopilotAuthToken(
   provider: ProviderMetadata,
-  authStore: Record<string, ProviderAuthRecord>
+  authStore: Record<string, ProviderAuthRecord>,
+  serverCredentialsOnly = false
 ) {
   const auth = authStore[provider.id];
   if (auth?.type === 'oauth') return auth.access;
@@ -244,7 +251,7 @@ async function resolveCopilotAuthToken(
   const apiKey = getString(asRecord(provider.options)?.apiKey);
   if (apiKey && apiKey !== OPENCODE_OAUTH_DUMMY_KEY) return apiKey;
 
-  return readCopilotTokenFromGhHosts();
+  return serverCredentialsOnly ? null : readCopilotTokenFromGhHosts();
 }
 
 async function readCopilotTokenFromGhHosts() {

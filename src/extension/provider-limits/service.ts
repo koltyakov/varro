@@ -28,6 +28,26 @@ import {
 } from './provider-metadata';
 import { type ProviderAuthRecord, type ProviderMetadata } from './types';
 
+/**
+ * Providers whose quotas can be read with credentials stored on an attached V2 server, and the
+ * integrations each one may use. Providers that need a login, file or process on the server's
+ * machine must stay out: this host cannot tell whether its own belongs to the same account.
+ */
+const ATTACHED_QUOTA_INTEGRATIONS = new Map<string, readonly string[]>([
+  ['openai', ['openai']],
+  ['anthropic', ['anthropic']],
+  ['github-copilot', ['github-copilot']],
+  ['gemini', ['gemini', 'google']],
+  ['google', ['google', 'gemini']],
+  ['openrouter', ['openrouter']],
+  ['zai', ['zai', 'zai-coding-plan']],
+  ['zai-coding-plan', ['zai-coding-plan', 'zai']],
+  ['minimax', ['minimax']],
+  ['kimi-for-coding', ['kimi-for-coding']],
+  ['ollama-cloud', ['ollama-cloud']],
+  ['xai', ['xai']],
+]);
+
 type LastKnownGood = { status: AvailableProviderLimitStatus; credentialFingerprint?: string };
 
 /**
@@ -337,9 +357,9 @@ export class ProviderLimitService {
       JSON.stringify([this.directory ?? null, providerID, modelID])
     );
     const checkedAt = Date.now();
-    const attachedOpenAI =
-      this.server.isAttachOnly && this.server.apiVersion === 2 && providerID === 'openai';
-    if (this.server.isAttachOnly && this.server.apiVersion !== 2) {
+    const attached = this.server.isAttachOnly === true;
+    const attachedOpenAI = attached && this.server.apiVersion === 2 && providerID === 'openai';
+    if (attached && this.server.apiVersion !== 2) {
       return createProviderLimitLoadResult({
         providerID,
         modelID,
@@ -378,13 +398,13 @@ export class ProviderLimitService {
       });
     }
     const provider = providers.find((item) => item.id === providerID);
-
-    if (
+    const usesConsole =
       this.server.apiVersion === 2 &&
       (providerID === 'opencode' ||
         providerID === 'opencode-go' ||
-        provider?.integrationID === 'opencode')
-    ) {
+        provider?.integrationID === 'opencode');
+
+    if (usesConsole) {
       try {
         const response = asRecord(
           await this.server.request('GET', '/api/experimental/usage/limits', undefined, {
@@ -422,14 +442,19 @@ export class ProviderLimitService {
           });
       }
     }
-    if (this.server.isAttachOnly && !attachedOpenAI)
+    // A Console-routed provider does not use its own stored credential.
+    if (
+      attached &&
+      !attachedOpenAI &&
+      (usesConsole || !ATTACHED_QUOTA_INTEGRATIONS.has(providerID))
+    )
       return createProviderLimitLoadResult({
         providerID,
         modelID,
         checkedAt,
         status: 'unsupported',
         source: 'provider',
-        note: 'Provider quota checks are not supported in attach-only mode without a server-owned limits endpoint.',
+        note: 'Quota checks for this provider are not supported in attach-only mode. Check usage with your provider or on the OpenCode server host.',
       });
 
     if (!provider) {
@@ -450,6 +475,7 @@ export class ProviderLimitService {
     let authStore: Record<string, ProviderAuthRecord>;
     try {
       authStore = await this.readProviderAuthStore(
+        providerID,
         canCoordinate || isZaiProvider(providerID) || Boolean(cachedAuthFailure),
         signal
       );
@@ -529,6 +555,7 @@ export class ProviderLimitService {
         modelID,
         checkedAt,
         signal,
+        serverCredentialsOnly: attached,
         coordinate: async (identity, poll, observation) => {
           signal.throwIfAborted();
           const token = JSON.stringify(identity);
@@ -574,7 +601,7 @@ export class ProviderLimitService {
               async (next, isCurrent) => {
                 const metadataPromise = this.providerMetadataPromise;
                 const currentProviders = await metadataPromise;
-                const currentAuth = await this.readProviderAuthStore(true);
+                const currentAuth = await this.readProviderAuthStore(providerID, true);
                 const currentProvider = currentProviders?.find((item) => item.id === providerID);
                 const identityCurrent = observation?.isIdentityCurrent
                   ? await observation.isIdentityCurrent(currentAuth)
@@ -790,7 +817,40 @@ export class ProviderLimitService {
     };
   }
 
-  private async readProviderAuthStore(forceFresh = false, signal?: AbortSignal) {
+  /** Reads an attached server's active accounts, never this host's database or login files. */
+  private async readAttachedAuthStore(providerID: string, signal?: AbortSignal) {
+    const response = asRecord(
+      await this.server.request('GET', '/api/credential', undefined, { signal })
+    );
+    if (!Array.isArray(response?.data)) {
+      throw new Error('Invalid OpenCode V2 credential response');
+    }
+    // Keep only this provider's accounts, so changes to others do not invalidate its quotas.
+    const integrations = ATTACHED_QUOTA_INTEGRATIONS.get(providerID) ?? [];
+    const active = response.data.flatMap((item) => {
+      const entry = asRecord(item);
+      const value = asRecord(entry?.value);
+      const integrationID = integrations.find((id) => id === entry?.integrationID);
+      if (!value || !integrationID || entry?.active !== true) return [];
+      const metadata = asRecord(value.metadata);
+      const auth = {
+        ...value,
+        type: value.type === 'key' ? 'api' : value.type,
+        credentialID: entry.id,
+        accountId: metadata?.accountID ?? metadata?.accountId,
+      };
+      return [[integrationID, auth] as const];
+    });
+    return parseProviderAuthStore(JSON.stringify(Object.fromEntries(active)));
+  }
+
+  private async readProviderAuthStore(
+    providerID: string,
+    forceFresh = false,
+    signal?: AbortSignal
+  ) {
+    if (this.server.isAttachOnly && this.server.apiVersion === 2)
+      return this.readAttachedAuthStore(providerID, signal);
     const now = Date.now();
     if (
       !forceFresh &&
@@ -803,31 +863,6 @@ export class ProviderLimitService {
     const generation = this.providerSnapshotGeneration;
     const promise = (async () => {
       if (this.server.apiVersion === 2) {
-        if (this.server.isAttachOnly) {
-          // Read the connected server's selected account, never this host's database
-          // or Codex files. Attachment grants no process lifecycle authority.
-          const response = asRecord(
-            await this.server.request('GET', '/api/credential', undefined, { signal })
-          );
-          if (!Array.isArray(response?.data)) {
-            throw new Error('Invalid OpenCode V2 credential response');
-          }
-          const active = response.data
-            .map((entry) => asRecord(entry))
-            .find((entry) => entry?.integrationID === 'openai' && entry.active === true);
-          const value = asRecord(active?.value);
-          if (!value) return {};
-          const metadata = asRecord(value.metadata);
-          return parseProviderAuthStore(
-            JSON.stringify({
-              openai: {
-                ...value,
-                credentialID: active?.id,
-                accountId: metadata?.accountID ?? metadata?.accountId,
-              },
-            })
-          );
-        }
         const hostname = this.server.url ? new URL(this.server.url).hostname : '';
         if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname)) {
           throw new Error('OpenCode V2 credentials are only available for local servers');

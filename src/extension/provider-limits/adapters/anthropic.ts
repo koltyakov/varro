@@ -105,11 +105,17 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
       authStore,
       modelID,
       checkedAt,
+      serverCredentialsOnly,
       coordinate,
     }: ProviderLimitAdapterContext) {
-      const statuslineStatus = await readAnthropicStatuslineStatus(provider.id, modelID, checkedAt);
+      const statuslineStatus = serverCredentialsOnly
+        ? null
+        : await readAnthropicStatuslineStatus(provider.id, modelID, checkedAt);
 
-      const localProxyBaseUrl = getAnthropicLocalProxyBaseUrl(provider);
+      // A loopback URL from another machine's server does not point at this host's proxy.
+      const localProxyBaseUrl = serverCredentialsOnly
+        ? null
+        : getAnthropicLocalProxyBaseUrl(provider);
       const localProxyStatus = localProxyBaseUrl
         ? await readAnthropicLocalProxyStatus(provider.id, modelID, checkedAt, localProxyBaseUrl)
         : null;
@@ -122,7 +128,9 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
         return combinedStatus;
       const usageEndpoint = claudeAgent ? CLAUDE_AGENT_USAGE_ENDPOINT : ANTHROPIC_USAGE_ENDPOINT;
 
-      let credentials = await resolveAnthropicCredentials(authStore, provider.id);
+      const resolveCredentials = (store: Record<string, ProviderAuthRecord>) =>
+        resolveAnthropicCredentials(store, provider.id, serverCredentialsOnly);
+      let credentials = await resolveCredentials(authStore);
       if (!credentials?.accessToken) {
         if (combinedStatus) return combinedStatus;
 
@@ -150,7 +158,7 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
           if (!credentials) throw new Error('Anthropic credentials unavailable');
           if (coordinate && credentials.origin !== 'opencode-auth') {
             // Claude Code or a previous lock holder may have rotated credentials while we waited.
-            const current = await resolveAnthropicCredentials(authStore, provider.id);
+            const current = await resolveCredentials(authStore);
             if (!current?.accessToken) throw new ProviderQuotaIdentityChanged();
             const changed = current.accessToken !== credentials.accessToken;
             credentials = current;
@@ -270,8 +278,8 @@ export function createAnthropicAdapter(): ProviderLimitAdapter {
                 planName: credentials.planName,
                 accountID,
                 isIdentityCurrent: async (currentAuth) =>
-                  (await resolveAnthropicCredentials(currentAuth, provider.id))?.accessToken ===
-                    accessToken && (await readAccountID()) === accountID,
+                  (await resolveCredentials(currentAuth))?.accessToken === accessToken &&
+                  (await readAccountID()) === accountID,
               }
             )
           : await poll();
@@ -709,10 +717,12 @@ function buildAnthropicStatuslineWindow(
 
 async function resolveAnthropicCredentials(
   authStore: Record<string, ProviderAuthRecord>,
-  providerID: string
+  providerID: string,
+  serverCredentialsOnly = false
 ): Promise<AnthropicCredentials | null> {
   // The official provider uses Claude Code's login, not OpenCode's Anthropic account.
   if (providerID === 'claude-agent') {
+    if (serverCredentialsOnly) return null;
     const token = getString(process.env.CLAUDE_CODE_OAUTH_TOKEN);
     if (token) {
       return {
@@ -734,7 +744,7 @@ async function resolveAnthropicCredentials(
       origin: 'opencode-auth',
     };
   }
-  return readAnthropicCredentialsFromClaudeCredentials();
+  return serverCredentialsOnly ? null : readAnthropicCredentialsFromClaudeCredentials();
 }
 
 async function readClaudeKeychainCredentials(): Promise<AnthropicCredentials | null> {

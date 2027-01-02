@@ -22,10 +22,6 @@ Supported identities:
   identity. Its dismissal survives polling and token rotation, but resets after an
   explicit OpenAI login or account change. Opening the notice only preselects the
   existing Codex browser flow; authorization still requires user confirmation.
-  V2 attach-only connections read the active OpenAI OAuth credential through the
-  authenticated server's `/api/credential` endpoint. They never read the extension
-  host's credential database or fall back to local Codex files, inactive accounts,
-  or environment tokens. Quota reads do not grant server lifecycle ownership.
 - Anthropic OAuth: fixed usage endpoint and exact resolved access token, from the
   OpenCode auth store or Claude credentials file. Statusline and local proxy results
   are read outside coordination, never published under an OAuth credential identity.
@@ -45,6 +41,14 @@ Supported identities:
   share, even if the bridges happen to use the same subscription. The descriptor
   identifies a bridge, not its underlying account. A bridge that switches accounts
   without rotating its descriptor can retain the previous quota for the normal TTL.
+
+V2 attach-only connections read active credentials through the authenticated server's
+`/api/credential` endpoint, for the providers in `ATTACHED_QUOTA_INTEGRATIONS` only. Each
+provider sees just its own integrations, so another provider's token rotation does not
+discard its observations. These reads never use the extension host's credential database,
+login files, statusline or proxy data, inactive accounts, or environment tokens: adapters
+with such fallbacks must honor `serverCredentialsOnly`. Quota reads do not grant server
+lifecycle ownership.
 
 Models using identical resolved request identities share polling. Explicit metadata
 and auth-store reads for these provider IDs happen before each new shared lookup.

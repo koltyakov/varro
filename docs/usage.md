@@ -1057,8 +1057,13 @@ including in attach-only mode. Varro shows applicable Console dollar budgets and
 budgets keep their shared totals. This path never reads local credentials. Only a missing endpoint
 permits the older managed-server adapter; signed-out responses and errors do not switch accounts.
 
+In attach-only mode on OpenCode v2, other supported providers use only the active login or key stored
+on the connected server. Varro never reads the local credentials listed below in this mode. See
+[which providers work](docker-server.md#feature-availability-in-attach-only-mode).
+
 To retrieve quota metadata, the extension host can:
 
+- Read the active credentials of an attached OpenCode v2 server through its API.
 - Read the OpenCode authentication store and provider/model metadata. The default is `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` on macOS, Linux, and WSL, and `%USERPROFILE%\.local\share\opencode\auth.json` on native Windows.
 - Read the signed-in Claude account ID from `~/.claude.json`.
 - Read provider-specific local credentials when available: `~/.claude/.credentials.json`, `${CODEX_HOME:-~/.codex}/auth.json` or `CODEX_TOKEN`, `${GEMINI_HOME:-~/.gemini}/oauth_creds.json` or `GEMINI_ACCESS_TOKEN`, and GitHub CLI `hosts.yml` under its configured or default config directory.

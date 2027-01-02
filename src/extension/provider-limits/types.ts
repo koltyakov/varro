@@ -37,6 +37,8 @@ export interface ProviderLimitAdapterContext {
   modelID: string | null;
   checkedAt: number;
   signal?: AbortSignal;
+  /** The server may run on another machine, so never read this host's files, environment or logins. */
+  serverCredentialsOnly?: boolean;
   coordinate?(
     identity: string[],
     poll: () => Promise<ProviderLimitStatus>,

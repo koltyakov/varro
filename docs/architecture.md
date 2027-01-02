@@ -402,7 +402,9 @@ Other endpoint groups cover local and remote images, prompt completion, model pr
 
 The service behind `/varro/provider-limit` first checks [V2 Console and Go limits](opencode-v2-support.md#catalog-generation-and-account-limits)
 on the server for those providers. Attach-only V1 has no quota checks. Attach-only V2 also supports
-OpenAI with active Codex OAuth. Never fall back to another account when the server returns an error.
+OpenAI with active Codex OAuth and the other providers in `ATTACHED_QUOTA_INTEGRATIONS`, using only
+the active credentials returned by the server's `/api/credential`. Adapters with local fallbacks
+must honor `serverCredentialsOnly`. Never fall back to another account when the server returns an error.
 
 Where provider adapters are allowed, `src/extension/provider-limits/` tries these sources in order:
 

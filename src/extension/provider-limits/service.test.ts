@@ -139,7 +139,7 @@ describe('ProviderLimitService', () => {
         isAttachOnly: true,
       };
       const service = new ProviderLimitService(server);
-      await expect(service.get('anthropic', 'claude-sonnet-4')).resolves.toMatchObject({
+      await expect(service.get('claude-agent', 'claude-sonnet-4')).resolves.toMatchObject({
         status: 'unsupported',
         note: expect.stringContaining('attach-only mode'),
       });
@@ -291,6 +291,12 @@ describe('ProviderLimitService', () => {
           access: 'active-server-token',
           metadata: { accountID: 'active-server-account' },
         },
+      },
+      {
+        id: 'unrelated',
+        integrationID: 'openrouter',
+        active: true,
+        value: { type: 'key', key: 'unrelated-key' },
       },
     ];
     server.request.mockImplementation(async (_method, path) => {

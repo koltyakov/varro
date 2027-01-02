@@ -41,8 +41,14 @@ export function createGeminiAdapter(): ProviderLimitAdapter {
     matches(provider) {
       return GEMINI_PROVIDER_IDS.includes(provider.id as (typeof GEMINI_PROVIDER_IDS)[number]);
     },
-    async fetch({ provider, authStore, modelID, checkedAt }: ProviderLimitAdapterContext) {
-      const token = await resolveGeminiAccessToken(provider.id, authStore);
+    async fetch({
+      provider,
+      authStore,
+      modelID,
+      checkedAt,
+      serverCredentialsOnly,
+    }: ProviderLimitAdapterContext) {
+      const token = await resolveGeminiAccessToken(provider.id, authStore, serverCredentialsOnly);
       if (!token) {
         return unsupportedProviderStatus(
           provider.id,
@@ -158,12 +164,15 @@ function buildGeminiWindow(bucket: Record<string, unknown> | null, checkedAt: nu
 
 async function resolveGeminiAccessToken(
   providerID: string,
-  authStore: Record<string, ProviderAuthRecord>
+  authStore: Record<string, ProviderAuthRecord>,
+  serverCredentialsOnly = false
 ) {
   for (const candidateID of getGeminiAuthProviderIDs(providerID)) {
     const auth = authStore[candidateID];
     if (auth?.type === 'oauth') return auth.access;
   }
+
+  if (serverCredentialsOnly) return null;
 
   const fileCredentials = await readGeminiCredentialsFile();
   if (fileCredentials) return fileCredentials.accessToken;
