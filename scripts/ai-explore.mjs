@@ -77,6 +77,8 @@ export const EXERCISED = {
  */
 export function readState(totals, line) {
   const { index, metadata } = JSON.parse(line);
+  // A run that the time limit stops during an action ends with that action instead of a state.
+  if (!metadata) return;
   totals.states += 1;
   for (const { name } of metadata.violations ?? []) {
     if (!totals.violations.has(name)) totals.violations.set(name, index);
@@ -257,6 +259,21 @@ async function serveHarness(temporary) {
   };
 }
 
+/**
+ * On macOS every Chromium, even a headless one, adds a search icon to the menu bar. Bombadil cannot
+ * pass the flag that prevents it, so give it a script that does.
+ * @param {string} temporary
+ */
+async function chromeLauncher(temporary) {
+  const executable = chromium.executablePath();
+  if (process.platform !== 'darwin') return executable;
+  const launcher = path.join(temporary, 'chrome');
+  const quoted = `'${executable.replaceAll("'", String.raw`'\''`)}'`;
+  const script = `#!/bin/sh\nexec ${quoted} --disable-features=OmniboxEverywhere "$@"\n`;
+  await writeFile(launcher, script, { mode: 0o755 });
+  return launcher;
+}
+
 const BROWSER_OPTIONS = ['--headless', '--width', '480', '--height', '800'];
 
 /** @param {{ scenarios: string[], seconds: number, out: string, signal: AbortSignal }} options */
@@ -325,7 +342,9 @@ async function replay({ trace, times, out, signal }, { executable, env, address 
   const original = new Map();
   await readTrace(executable, trace, (line) => {
     const totals = { states: 0, violations: original, exercised: new Set() };
-    scenario ||= new URL(JSON.parse(line).metadata.state.url).searchParams.get('scenario') ?? '';
+    const { metadata } = JSON.parse(line);
+    // The time limit can also stop a run before its first state.
+    if (metadata) scenario ||= new URL(metadata.state.url).searchParams.get('scenario') ?? '';
     readState(totals, line);
   });
   const rules = [...original.keys()];
@@ -400,7 +419,7 @@ async function main() {
   try {
     const executable = await bombadil();
     const harness = await serveHarness(temporary);
-    const env = { ...process.env, CHROME: chromium.executablePath(), TMPDIR: temporary };
+    const env = { ...process.env, CHROME: await chromeLauncher(temporary), TMPDIR: temporary };
     const context = { executable, env, address: harness.address };
     try {
       if (command === 'replay') {

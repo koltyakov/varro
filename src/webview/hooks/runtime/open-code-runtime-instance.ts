@@ -1444,6 +1444,11 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
   >();
   /** Requests whose reply event arrived; a late failed automatic reply must not retry them. */
   const resolvedFullAccessReplies = new Set<string>();
+  /**
+   * Automatic replies in flight. Confirming Full access answers the known requests while the sync
+   * that its broadcast starts answers the same ones, so both must wait for one reply.
+   */
+  const automaticPermissionReplies = new Map<string, Promise<boolean>>();
   let permissionSynchronization: { ready: Promise<void>; complete: Promise<void> } | null = null;
   let initializationOperation: Promise<void> | null = null;
   let startupStatusSnapshot: { workspace: number; snapshot: SessionStatusSnapshot } | null = null;
@@ -3625,11 +3630,20 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         : client.session.respondPermission(sessionId, permissionId, response),
     respondAutomaticPermission: (sessionId, permissionId, response, lease) => {
       const currentLease = lease ?? permissionAutomationLease;
-      return currentLease === undefined
-        ? Promise.reject(new Error('Permission automation lease is required'))
-        : client.session.respondPermission(sessionId, permissionId, response, {
-            permissionAutomationLease: currentLease,
-          });
+      if (currentLease === undefined) {
+        return Promise.reject(new Error('Permission automation lease is required'));
+      }
+      // The host rejects replies under an old lease, so a new lease must send its own.
+      const key = `${String(currentLease)}:${response}:${permissionId}`;
+      const existing = automaticPermissionReplies.get(key);
+      if (existing) return existing;
+      const reply = client.session
+        .respondPermission(sessionId, permissionId, response, {
+          permissionAutomationLease: currentLease,
+        })
+        .finally(() => automaticPermissionReplies.delete(key));
+      automaticPermissionReplies.set(key, reply);
+      return reply;
     },
     canAutomatePermissions: () => permissionAutomationOwner,
     removePermission: (permissionId, options) => {

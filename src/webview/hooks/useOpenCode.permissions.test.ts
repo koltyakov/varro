@@ -1374,6 +1374,43 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
+  it('sends a new full-access reply when the lease rotates during the first one', async () => {
+    const bridge = captureBridgeHandler();
+    const serverEventHandlers = captureServerEventHandlers();
+    configureReconciliationMocks();
+    const pending = permissionListItem('perm-lease');
+    clientMocks.permissionList.mockResolvedValue([pending]);
+    const stale = deferred<void>();
+    clientMocks.sessionRespondPermission.mockReturnValueOnce(stale.promise);
+    clientMocks.sessionRespondPermission.mockResolvedValue(undefined);
+
+    const { stateModule, hookModule } = await loadModules();
+    flushSolid();
+    stateModule.setPermissionModeForSession('session-1', 'full');
+    flushSolid();
+    const dispose = mountUseOpenCode(hookModule);
+    flushSolid();
+
+    try {
+      serverEventHandlers.get('permission.asked')?.({ properties: pending });
+      flushSolid();
+      await waitFor(() => expect(clientMocks.sessionRespondPermission).toHaveBeenCalledOnce());
+
+      bridge.send({ type: 'permission-automation/update', payload: { owner: true, lease: 2 } });
+      flushSolid();
+      await waitFor(() =>
+        expect(clientMocks.sessionRespondPermission.mock.calls).toEqual([
+          ['session-1', 'perm-lease', 'once', { permissionAutomationLease: 1 }],
+          ['session-1', 'perm-lease', 'once', { permissionAutomationLease: 2 }],
+        ])
+      );
+    } finally {
+      stale.resolve();
+      dispose();
+      flushSolid();
+    }
+  });
+
   it('reconciles visible prompts once when a non-owner acquires automation', async () => {
     const bridge = captureBridgeHandler();
     const serverEventHandlers = captureServerEventHandlers();

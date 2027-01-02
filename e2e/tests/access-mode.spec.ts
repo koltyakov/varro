@@ -34,6 +34,34 @@ test('full access mode sends a bash request without showing a permission prompt'
   expect(promptCount).toBe(1);
 });
 
+test('answers each pending permission once when switching to full access', async ({ page }) => {
+  await page.goto('/e2e/harness/index.html?scenario=grouped-permissions');
+  await expect(page.locator('.permission-prompt-count')).toContainText('2');
+
+  await page.getByRole('button', { name: 'Default permissions' }).click();
+  await page.getByText('Allow commands and edits without prompts').click();
+
+  await expect(page.getByRole('button', { name: 'Full access permissions' })).toBeVisible();
+  await expect(page.locator('.permission-prompt')).toHaveCount(0);
+  // The mode change and the permission sync that it triggers both answer the first request.
+  await expect
+    .poll(() =>
+      getE2EState(page, () => {
+        const value = (
+          window as Window & {
+            __varroE2E?: {
+              permissionResponses: Array<{ permissionId: string; response: string }>;
+            };
+          }
+        ).__varroE2E;
+        return value?.permissionResponses.map(
+          ({ permissionId, response }) => `${permissionId}: ${response}`
+        );
+      })
+    )
+    .toEqual(['permission-group-1: once', 'permission-group-2: once']);
+});
+
 test('restores full access mode after reload', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=full-access');
 

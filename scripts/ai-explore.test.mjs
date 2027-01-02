@@ -88,6 +88,15 @@ test('a violation fails the run, reports its first state and counts as exercised
   );
 });
 
+test('an action that the time limit interrupted is not a state', () => {
+  // Bombadil ends the trace with this line when a run stops before the action's state is recorded.
+  const interrupted =
+    '{"action":{"Scroll":{"origin":{"x":158.0,"y":245.0},"delta":{"x":0.0,"y":10.0}}},"action_template_key":"9425dc150ef7ab26","error":{"kind":"time_limit"}}';
+  assert.deepEqual(scenario([everything, interrupted]), scenario([everything]));
+  const broken = [state(0), state(1, {}, ['noConsoleErrors'])];
+  assert.deepEqual(scenario([...broken, interrupted]), scenario(broken));
+});
+
 test('runs that ended with an error block the result and keep their reason', () => {
   const log = `  0      9       0
 Fuzzing finished after time limit with errors and no violations reported in 10 runs!
