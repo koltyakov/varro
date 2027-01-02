@@ -928,7 +928,8 @@ for (const mainThreadWheel of [false, true]) {
       const item = [...element.querySelectorAll<HTMLElement>('.rendered-markdown li')].find(
         (candidate) => {
           const rect = candidate.getBoundingClientRect();
-          return rect.top >= bounds.top + 20 && rect.bottom < bounds.bottom;
+          // Match the product's inset: it holds the first block at least 8 px into the view.
+          return rect.top >= bounds.top + 8 && rect.bottom < bounds.bottom;
         }
       );
       if (!item) return null;

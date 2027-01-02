@@ -215,7 +215,8 @@ for (const input of ['wheel', 'native key'] as const) {
     expect(initial).toBeLessThan(60);
     const promptTop = await card.evaluate(offset);
 
-    await page.setViewportSize({ width: 360, height: 720 });
+    // Narrow enough to add a line to the answer with both macOS and Linux font metrics.
+    await page.setViewportSize({ width: 320, height: 720 });
     const samples = await heading.evaluate(async (node) => {
       const container = node.closest('.interactive-list')!;
       const positions: (number | null)[] = [];

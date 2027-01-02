@@ -276,10 +276,11 @@ export function MessageRow(
     if (rowRef) props.observeMeasuredRow?.(rowRef, messageId, true);
   });
   createEffect(
-    () => !!props.renderEmpty,
+    () => !!props.renderEmpty || props.quotaResetMessageId === messageId,
     (empty) => {
       // A new row's only part can be a tool that stays hidden at first. That is known just
-      // after the mount, before the entrance starts.
+      // after the mount, before the entrance starts. Quota reset controls can also replace a
+      // failed row's error during its entrance, which would keep growing the emptied row.
       if (!empty) return;
       disposeEntrance?.();
       setEntrancePending(false);
