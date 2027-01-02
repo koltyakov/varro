@@ -38,6 +38,15 @@ const themes = [
     focused: null,
     accent: 'rgb(243, 133, 24)',
   },
+  {
+    name: 'Light High Contrast',
+    kind: 'high-contrast-light',
+    sidebar: '#ffffff',
+    foreground: '#000000',
+    selection: null,
+    focused: null,
+    accent: 'rgb(15, 74, 133)',
+  },
 ];
 
 const running = 'session-running';
@@ -56,23 +65,37 @@ async function publishTabs(frame: Frame, activeSessionId?: string) {
   } satisfies ExtensionMessage);
 }
 
-async function expectTabAboveTimestamp(row: Locator) {
-  const aligned = await row.evaluate((item) => {
-    const mark = item.querySelector('.session-item-editor-tab svg')!.getBoundingClientRect();
+async function expectTabInStats(row: Locator) {
+  const layout = await row.evaluate((item) => {
+    const stats = item.querySelector('.session-item-stats-meta')!;
+    const text = stats.querySelector('.session-item-stats-text')!.getBoundingClientRect();
+    const icon = stats.querySelector('.session-item-editor-tab svg')!;
+    const mark = icon.getBoundingClientRect();
+    const line = stats.getBoundingClientRect();
     const age = item.querySelector('.session-item-age')!.getBoundingClientRect();
-    return (
-      mark.bottom <= age.top &&
-      Math.abs(mark.right - age.right) < 1 &&
-      mark.width === 16 &&
-      mark.height === 16 &&
-      item.scrollWidth <= item.clientWidth
-    );
+    const box = item.getBoundingClientRect();
+    return {
+      size: [mark.width, mark.height],
+      monochrome: getComputedStyle(icon).color === getComputedStyle(stats).color,
+      gap: mark.left - text.right,
+      aligned: Math.abs(mark.top + mark.height / 2 - (line.top + line.height / 2)) < 1,
+      fits: mark.right <= line.right && item.scrollWidth <= item.clientWidth,
+      ageCentered: Math.abs(age.top + age.height / 2 - (box.top + box.height / 2)) < 1,
+    };
   });
-  expect(aligned).toBe(true);
+  expect(layout.gap).toBeGreaterThanOrEqual(0);
+  expect(layout.gap).toBeLessThan(12);
+  expect(layout).toMatchObject({
+    size: [12, 12],
+    monochrome: true,
+    aligned: true,
+    fits: true,
+    ageCentered: true,
+  });
 }
 
 for (const theme of themes) {
-  test(`embedded session list: ${theme.name} marks the active chat above the timestamp`, async ({
+  test(`embedded session list: ${theme.name} marks the active chat in the statistics`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1450, height: 1000 });
@@ -85,11 +108,10 @@ for (const theme of themes) {
     const active = page.locator('.session-item.active');
     await expect(active.locator('.session-item-main')).toHaveAttribute('aria-current', 'page');
     const icon = active.getByRole('img', { name: 'Active chat' });
-    await expect(icon).toHaveCSS('color', theme.accent);
     await expect(icon.locator('path').last()).toHaveAttribute('fill', 'currentColor');
-    await expectTabAboveTimestamp(active);
+    await expectTabInStats(active);
     await expect(active.locator('.session-item-title')).toHaveCSS('font-weight', '600');
-    if (theme.kind === 'high-contrast') {
+    if (!theme.selection) {
       await expect(active).toHaveCSS('box-shadow', /0px 0px 0px 1px inset/);
     }
   });
@@ -107,7 +129,7 @@ for (const theme of themes) {
           route.fulfill({
             contentType: 'text/html',
             body: `<style>body{margin:0}iframe{border:0;width:min(${sidebar}px, 100vw - 20px);height:100vh}</style>
-            <iframe name="sidebar" src="/e2e/harness/index.html?scenario=status-filters&theme=${theme.kind}"></iframe>`,
+            <iframe name="sidebar" src="/e2e/harness/index.html?scenario=status-filters&locationAlignment=1&theme=${theme.kind}"></iframe>`,
           })
         );
         await page.goto('/session-host');
@@ -126,7 +148,7 @@ for (const theme of themes) {
         const row = (id: string) => frame.locator(`.session-item[data-session-id="${id}"]`);
         const icon = (id: string) => row(id).locator('.session-item-editor-tab');
         const active = frame.locator('.session-item.active');
-        await expect(row(running)).toBeVisible();
+        await expect(row(running).locator('.session-item-stats-meta')).toContainText('5m 58s');
         await expect(frame.locator('.session-list-scroll').first()).toHaveCSS(
           'width',
           `${Math.min(sidebar, viewport - 20)}px`
@@ -147,8 +169,6 @@ for (const theme of themes) {
         await expect(active.locator('.session-item-main')).toHaveAttribute('aria-current', 'page');
         if (theme.selection) await expect(active).toHaveCSS('background-color', theme.selection);
         else await expect(active).toHaveCSS('box-shadow', `${theme.accent} 0px 0px 0px 1px inset`);
-        await expect(icon(other)).toHaveCSS('color', theme.accent);
-        await expect(icon(running)).not.toHaveCSS('color', theme.accent);
         await expect(row(running).locator('.session-item-indicator.is-running')).toBeVisible();
         await expect(icon('session-attention')).toHaveCount(0);
         const timeOffset = await row('session-attention').evaluate((item) => {
@@ -163,7 +183,7 @@ for (const theme of themes) {
             'fill',
             id === background ? 'none' : 'currentColor'
           );
-          await expectTabAboveTimestamp(row(id));
+          await expectTabInStats(row(id));
         }
         expect(await geometry()).toEqual(before);
         await frame.locator('#root').screenshot({
@@ -171,8 +191,11 @@ for (const theme of themes) {
         });
         await publishTabs(frame, running);
         await expect(active).toHaveAttribute('data-session-id', running);
-        await expect(icon(running)).toHaveCSS('color', theme.accent);
-        await expect(icon(other)).not.toHaveCSS('color', theme.accent);
+        await active.locator('.session-item-stats-text').evaluate((stats) => {
+          stats.prepend('A very long workspace folder name '.repeat(5));
+        });
+        await expectTabInStats(active);
+        await expectTabInStats(row(other));
         await active.locator('.session-item-main').focus();
         if (theme.focused) await expect(active).toHaveCSS('background-color', theme.focused);
         await publishTabs(frame);

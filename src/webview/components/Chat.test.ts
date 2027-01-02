@@ -5220,7 +5220,6 @@ describe('header status badges', () => {
       (item) => item.querySelector('.session-item-title')?.textContent?.trim() === 'plan-1'
     );
     const trailing = planRow?.querySelector('.session-item-trailing');
-    // The time has a wrapper of its own, so compare the document order.
     const order = Array.from(
       trailing?.querySelectorAll(
         '.session-item-plan-tag, .session-item-subagents, .session-item-age'

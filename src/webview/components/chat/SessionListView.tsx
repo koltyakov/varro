@@ -4695,100 +4695,121 @@ function SessionListItem(props: {
             </Show>
           </span>
           <span class="session-item-meta session-item-stats-meta">
-            <Show when={props.folderLabel}>
-              <span class="session-item-folder" title={props.session.directory}>
-                <SessionFolderIcon session={props.session} />
-                <span>{props.folderLabel}</span>
-              </span>
-              {' · '}
-            </Show>
-            <Show
-              when={ralphSummary()}
-              fallback={
-                <Show
-                  when={!props.isSummaryLoading}
-                  fallback={
-                    <span
-                      class="session-item-meta-skeleton"
-                      role="status"
-                      aria-label="Loading session statistics"
-                    />
-                  }
-                >
+            <span class="session-item-stats-text">
+              <Show when={props.folderLabel}>
+                <span class="session-item-folder" title={props.session.directory}>
+                  <SessionFolderIcon session={props.session} />
+                  <span>{props.folderLabel}</span>
+                </span>
+                {' · '}
+              </Show>
+              <Show
+                when={ralphSummary()}
+                fallback={
                   <Show
-                    when={summaryStats()}
-                    fallback={props.summaryFailed ? 'Statistics unavailable' : null}
+                    when={!props.isSummaryLoading}
+                    fallback={
+                      <span
+                        class="session-item-meta-skeleton"
+                        role="status"
+                        aria-label="Loading session statistics"
+                      />
+                    }
                   >
-                    {(summary) => (
-                      <Show
-                        when={!summary().filesTruncated}
-                        fallback={
-                          props.diffSummary?.historyLimit === 'session'
-                            ? 'Session too large to summarize'
-                            : 'Large change set'
-                        }
-                      >
-                        <Show when={props.diffSummary?.historyLimit === 'subagent'}>
-                          <span title="Some subagent histories were too large to include in file and token totals">
-                            Partial
-                          </span>
-                          {' · '}
+                    <Show
+                      when={summaryStats()}
+                      fallback={props.summaryFailed ? 'Statistics unavailable' : null}
+                    >
+                      {(summary) => (
+                        <Show
+                          when={!summary().filesTruncated}
+                          fallback={
+                            props.diffSummary?.historyLimit === 'session'
+                              ? 'Session too large to summarize'
+                              : 'Large change set'
+                          }
+                        >
+                          <Show when={props.diffSummary?.historyLimit === 'subagent'}>
+                            <span title="Some subagent histories were too large to include in file and token totals">
+                              Partial
+                            </span>
+                            {' · '}
+                          </Show>
+                          {summary().files} file
+                          {summary().files !== 1 ? 's' : ''}
+                          <Show when={summary().additions > 0 || summary().deletions > 0}>
+                            {' · '}
+                            <span class="diff-lines-added">
+                              +{formatEditCount(summary().additions)}
+                            </span>{' '}
+                            <span class="diff-lines-removed">
+                              -{formatEditCount(summary().deletions)}
+                            </span>
+                          </Show>
                         </Show>
-                        {summary().files} file
-                        {summary().files !== 1 ? 's' : ''}
-                        <Show when={summary().additions > 0 || summary().deletions > 0}>
-                          {' · '}
-                          <span class="diff-lines-added">
-                            +{formatEditCount(summary().additions)}
-                          </span>{' '}
-                          <span class="diff-lines-removed">
-                            -{formatEditCount(summary().deletions)}
-                          </span>
-                        </Show>
-                      </Show>
-                    )}
+                      )}
+                    </Show>
                   </Show>
-                </Show>
-              }
-            >
-              {(summary) => (
-                <>
-                  {summary().files} file{summary().files !== 1 ? 's' : ''} changed
-                  {' · '}
-                  {summary().iterations} iteration{summary().iterations !== 1 ? 's' : ''}
-                </>
-              )}
-            </Show>
-            <Show when={props.tokens !== null}>
-              {' · '}
-              <span>{formatSessionTokens(props.tokens!)} tokens</span>
-            </Show>
-            <Show when={workedDurationMs()}>
-              {(durationMs) => (
-                <>
-                  {' · '}
-                  <span title={`${formatDuration(durationMs())} total time worked`}>
-                    {formatDuration(durationMs())}
+                }
+              >
+                {(summary) => (
+                  <>
+                    {summary().files} file{summary().files !== 1 ? 's' : ''} changed
+                    {' · '}
+                    {summary().iterations} iteration{summary().iterations !== 1 ? 's' : ''}
+                  </>
+                )}
+              </Show>
+              <Show when={props.tokens !== null}>
+                {' · '}
+                <span>{formatSessionTokens(props.tokens!)} tokens</span>
+              </Show>
+              <Show when={workedDurationMs()}>
+                {(durationMs) => (
+                  <>
+                    {' · '}
+                    <span title={`${formatDuration(durationMs())} total time worked`}>
+                      {formatDuration(durationMs())}
+                    </span>
+                  </>
+                )}
+              </Show>
+              <Show when={sessionCost()}>
+                {(cost) => (
+                  <>
+                    {' · '}
+                    <span class="session-item-cost" title="Total cost including subagents">
+                      ${cost()}
+                    </span>
+                  </>
+                )}
+              </Show>
+              <Show when={modelDetails()}>
+                {(details) => (
+                  <span class="session-item-model-meta">
+                    {' · '}
+                    <FormattedModelName name={details().modelName} showFastTooltip={false} />
+                    {` · ${details().reasoningLabel}`}
                   </span>
-                </>
-              )}
-            </Show>
-            <Show when={sessionCost()}>
-              {(cost) => (
-                <>
-                  {' · '}
-                  <span class="session-item-cost" title="Total cost including subagents">
-                    ${cost()}
-                  </span>
-                </>
-              )}
-            </Show>
-            <Show when={modelDetails()}>
-              {(details) => (
-                <span class="session-item-model-meta">
-                  {' · '}
-                  <FormattedModelName name={details().modelName} showFastTooltip={false} />
-                  {` · ${details().reasoningLabel}`}
+                )}
+              </Show>
+            </span>
+            <Show when={tabLabel()}>
+              {(label) => (
+                <span class="session-item-editor-tab" role="img" aria-label={label()}>
+                  <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M1.5 3.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 2.5v3h6.5"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.2"
+                      stroke-linejoin="round"
+                    />
+                    <path
+                      d="M2 3h6v3h6v7H2z"
+                      fill={props.editorTab === 'background' ? 'none' : 'currentColor'}
+                    />
+                  </svg>
                 </span>
               )}
             </Show>
@@ -4873,32 +4894,11 @@ function SessionListItem(props: {
             <span class="session-item-subagents-count">{props.subagentCount}</span>
           </button>
         </Show>
-        <span class="session-item-stamp">
-          <Show when={tabLabel()}>
-            {(label) => (
-              <span class="session-item-editor-tab" role="img" aria-label={label()}>
-                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                  <path
-                    d="M1.5 3.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 2.5v3h6.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.2"
-                    stroke-linejoin="round"
-                  />
-                  <path
-                    d="M2 3h6v3h6v7H2z"
-                    fill={props.editorTab === 'background' ? 'none' : 'currentColor'}
-                  />
-                </svg>
-              </span>
-            )}
-          </Show>
-          <span
-            class="session-item-age"
-            title={new Date(props.session.time.updated).toLocaleString()}
-          >
-            {formatRelativeAge(props.session.time.updated, props.ageNow())}
-          </span>
+        <span
+          class="session-item-age"
+          title={new Date(props.session.time.updated).toLocaleString()}
+        >
+          {formatRelativeAge(props.session.time.updated, props.ageNow())}
         </span>
       </div>
       <Show when={showActions()}>
