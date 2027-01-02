@@ -821,6 +821,7 @@ describe('mount bridge helpers', () => {
         showChangedFiles: true,
         showAutoApproveDots: true,
         busySendMode: 'steer',
+        defaultOpenMode: 'editor',
         followupsEnabled: false,
         shellTitlesEnabled: false,
         remoteImages: 'ask',
@@ -857,6 +858,7 @@ describe('mount bridge helpers', () => {
     expect(state.autoAttachProblems).toBe(false);
     expect(state.autoAttachActiveFile).toBe(false);
     expect(state.busySendMode).toBe('steer');
+    expect(state.defaultOpenMode).toBe('editor');
     expect(document.documentElement.style.getPropertyValue('--varro-chat-font-size')).toBe('16px');
     expect(document.documentElement.style.getPropertyValue('--varro-chat-editor-font-size')).toBe(
       '15px'

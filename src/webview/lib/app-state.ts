@@ -39,6 +39,7 @@ import type {
   SchedulesSummary,
   QuotaContinuation,
   BusySendMode,
+  DefaultChatOpenMode,
   DraftScope,
   DesktopSessionPaneSide,
   EditorContext,
@@ -57,7 +58,7 @@ import type {
   WebviewThemeKind,
   WorkspaceStatusEventSummary,
 } from '../../shared/protocol';
-import { isPermissionMode } from '../../shared/protocol';
+import { isDefaultChatOpenMode, isPermissionMode } from '../../shared/protocol';
 import type { ConnectionNotices } from '../../shared/connection-notices';
 import type { LearnedPromptCacheLifetimes } from '../../shared/prompt-cache-lifetime';
 import { DEFAULT_PROMPT_CACHE_WARNING_TOKENS } from '../../shared/provider-limit-config';
@@ -159,6 +160,7 @@ export interface AppState {
   autoAttachProblems: boolean;
   autoAttachActiveFile: boolean;
   busySendMode: BusySendMode;
+  defaultOpenMode: DefaultChatOpenMode;
   draftScope: DraftScope;
   promptCompletionModel: string;
   followupsEnabled: boolean;
@@ -527,6 +529,9 @@ export function createAppState(): AppStateInstance {
     autoAttachProblems: initialWebviewState.autoAttachProblems ?? false,
     autoAttachActiveFile: initialWebviewState.autoAttachActiveFile ?? true,
     busySendMode: initialWebviewState.busySendMode === 'steer' ? 'steer' : 'queue',
+    defaultOpenMode: isDefaultChatOpenMode(initialWebviewState.defaultOpenMode)
+      ? initialWebviewState.defaultOpenMode
+      : 'sidebar',
     promptCompletionModel: initialWebviewState.promptCompletionModel ?? '',
     followupsEnabled: initialWebviewState.followupsEnabled ?? true,
     shellTitlesEnabled: initialWebviewState.shellTitlesEnabled ?? true,

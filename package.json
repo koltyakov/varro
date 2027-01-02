@@ -759,8 +759,32 @@
             "default": "right",
             "markdownDescription": "Where to show the sessions pane on wide screens. With Varro focused, press `Ctrl+L` (`Cmd+L` on macOS) to cycle from right to left to hidden and back to right."
           },
-          "varro.chat.maxWidth": {
+          "varro.chat.defaultOpenMode": {
             "order": 11,
+            "type": "string",
+            "enum": [
+              "sidebar",
+              "editor",
+              "window",
+              "terminal"
+            ],
+            "enumItemLabels": [
+              "Side Bar",
+              "Editor Tab",
+              "New Window",
+              "Terminal"
+            ],
+            "enumDescriptions": [
+              "Select the chat in the Side Bar where the list is.",
+              "Open the chat in an editor tab.",
+              "Open the chat in its own window.",
+              "Open the chat in a terminal running OpenCode."
+            ],
+            "default": "sidebar",
+            "description": "Where a single-click on a chat in the session list opens it. Right-click actions and Alt+click keep their current behavior."
+          },
+          "varro.chat.maxWidth": {
+            "order": 12,
             "type": "string",
             "enum": [
               "narrow",
@@ -778,7 +802,7 @@
             "description": "Maximum width of the chat messages and input. In smaller windows, the chat fits the available space."
           },
           "varro.chat.inputMaxWidth": {
-            "order": 12,
+            "order": 13,
             "type": "string",
             "enum": [
               "matchChat",
@@ -798,7 +822,7 @@
             "description": "Limit the width of the chat input and the panels above it. They stay centered and never grow wider than the conversation."
           },
           "varro.chat.fontSize": {
-            "order": 13,
+            "order": 14,
             "type": [
               "number",
               "null"
@@ -809,13 +833,13 @@
             "markdownDescription": "Font size for Varro chat text, for example `13.5`. Set to `null` to use VS Code's `chat.fontSize` setting."
           },
           "varro.chat.answerScrollGestures": {
-            "order": 14,
+            "order": 15,
             "type": "boolean",
             "default": true,
             "description": "Hold Ctrl (Cmd on macOS) and scroll over an answer to jump to its start or end. Disable this if you use the same gesture for zoom."
           },
           "varro.chat.autoHideScrollbar": {
-            "order": 15,
+            "order": 16,
             "type": "boolean",
             "default": false,
             "description": "Hide scrollbars in narrow chats and narrow session lists until the pointer moves near the right edge."

@@ -633,6 +633,7 @@ export class WebviewSession {
       promptCacheWarningTokens: config.promptCacheWarningTokens,
       autoAttachProblems: config.autoAttachProblems,
       autoAttachActiveFile: config.autoAttachActiveFile,
+      defaultOpenMode: config.defaultOpenMode,
       desktopSessionPaneSide: config.desktopSessionPaneSide,
       defaultPermissionMode: config.defaultPermissionMode,
       chatMaxWidth: config.chatMaxWidth,

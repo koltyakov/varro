@@ -1,4 +1,4 @@
-import { flush as flushSolid } from 'solid-js';
+import { flush as flushSolid, type ComponentProps } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -172,8 +172,8 @@ function seedSessions(sessions: Session[]) {
   flushSolid();
 }
 
-function renderSessionList() {
-  cleanup = render(() => <SessionListView />, container);
+function renderSessionList(props: ComponentProps<typeof SessionListView> = {}) {
+  cleanup = render(() => <SessionListView {...props} />, container);
   flushSolid();
 }
 
@@ -2375,6 +2375,7 @@ describe('SessionListView model details', () => {
   it('opens an Alt-clicked session row in an editor tab', () => {
     const send = installBridgeSender();
     applyState(storePath('sessions', [session('session-1', Date.now())]));
+    applyState(storePath('defaultOpenMode', 'window'));
     vi.mocked(selectSession).mockClear();
 
     renderSessionList();
@@ -2420,6 +2421,99 @@ describe('SessionListView model details', () => {
     expect(openInEditor()).toMatchObject({
       payload: { sessionId: 'session-1', model: undefined },
     });
+  });
+
+  it('opens a clicked session row in an editor tab for the editor default', () => {
+    const send = installBridgeSender();
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    applyState(storePath('defaultOpenMode', 'editor'));
+    vi.mocked(selectSession).mockClear();
+
+    renderSessionList();
+    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'session/open-in-editor',
+      payload: {
+        sessionId: 'session-1',
+        directory: '/repo',
+        rootSessionId: 'session-1',
+        title: 'session-1',
+        model: undefined,
+      },
+    });
+    expect(selectSession).not.toHaveBeenCalled();
+  });
+
+  it('opens a clicked session row in its own window for the window default', () => {
+    const send = installBridgeSender();
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    applyState(storePath('defaultOpenMode', 'window'));
+    vi.mocked(selectSession).mockClear();
+
+    renderSessionList();
+    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'session/open-in-editor',
+      payload: {
+        sessionId: 'session-1',
+        directory: '/repo',
+        rootSessionId: 'session-1',
+        title: 'session-1',
+        model: undefined,
+        inWindow: true,
+      },
+    });
+    expect(selectSession).not.toHaveBeenCalled();
+  });
+
+  it('opens a clicked session row in OpenCode for the terminal default', () => {
+    const send = installBridgeSender();
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    applyState(storePath('defaultOpenMode', 'terminal'));
+    vi.mocked(selectSession).mockClear();
+
+    renderSessionList();
+    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+
+    expect(send).toHaveBeenCalledWith({
+      type: 'session/open-in-opencode',
+      payload: { sessionId: 'session-1', directory: '/repo' },
+    });
+    expect(selectSession).not.toHaveBeenCalled();
+  });
+
+  it('falls back to sidebar activation when the configured default mode is unavailable', () => {
+    Object.assign(window, { __initialWebviewState: { hostCapabilities: { editors: false } } });
+    const send = installBridgeSender();
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    applyState(storePath('defaultOpenMode', 'editor'));
+    vi.mocked(selectSession).mockClear();
+
+    renderSessionList();
+    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+
+    expect(selectSession).toHaveBeenCalledOnce();
+    expect(selectSession).toHaveBeenCalledWith('session-1', { directory: '/repo' });
+    expect(send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'session/open-in-editor' })
+    );
+  });
+
+  it('keeps embedded session lists activating chats in place', () => {
+    const send = installBridgeSender();
+    applyState(storePath('sessions', [session('session-1', Date.now())]));
+    applyState(storePath('defaultOpenMode', 'editor'));
+    vi.mocked(selectSession).mockClear();
+
+    renderSessionList({ embedded: true });
+    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+
+    expect(selectSession).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'session/open-in-editor' })
+    );
   });
 
   it('reveals an editor when its session is selected from the sidebar', () => {

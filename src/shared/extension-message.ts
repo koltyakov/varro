@@ -9,6 +9,7 @@ import {
 import {
   isChatMaxWidth,
   isComposerMaxWidth,
+  isDefaultChatOpenMode,
   isDesktopSessionPaneSide,
   isPermissionMode,
   isSafePersistedSessionId,
@@ -509,6 +510,8 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
         config.busySendMode = payload.busySendMode;
       if (payload.draftScope === 'shared' || payload.draftScope === 'perSession')
         config.draftScope = payload.draftScope;
+      if (isDefaultChatOpenMode(payload.defaultOpenMode))
+        config.defaultOpenMode = payload.defaultOpenMode;
       if (
         payload.remoteImages === 'off' ||
         payload.remoteImages === 'ask' ||
