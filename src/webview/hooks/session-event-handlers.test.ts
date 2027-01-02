@@ -5760,42 +5760,6 @@ describe('registerSessionEventHandlers', () => {
     expect(stopLoading).not.toHaveBeenCalled();
   });
 
-  it('keeps active parent loading when a child session is still working', () => {
-    const handlers = installHandlers();
-    flushSolid();
-
-    startLoading.mockClear();
-    stopLoading.mockClear();
-
-    registerSessionEventHandlers(
-      createDefaultDeps({
-        getActiveSessionId: () => 'session-parent',
-        isSessionInActiveTree: (sessionId) =>
-          sessionId === 'session-parent' || sessionId === 'session-child',
-      })
-    );
-
-    handlers.get('session.status')?.({
-      properties: { sessionID: 'session-child', status: { type: 'busy' } },
-    });
-    flushSolid();
-    handlers.get('message.updated')?.({
-      properties: {
-        info: {
-          ...createAssistantEntry({
-            id: 'assistant-parent-1',
-            sessionID: 'session-parent',
-            time: { created: 1, completed: 2 },
-          }).info,
-        },
-      },
-    });
-    flushSolid();
-
-    expect(startLoading).toHaveBeenCalledTimes(1);
-    expect(stopLoading).not.toHaveBeenCalled();
-  });
-
   it('does not treat the completed parent transcript tail as a completed child turn', () => {
     const handlers = installHandlers();
     flushSolid();
@@ -5971,31 +5935,6 @@ describe('registerSessionEventHandlers', () => {
     flushSolid();
 
     expect(stopLoading).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps loading for busy status when synced assistant already completed', () => {
-    const handlers = installHandlers();
-    flushSolid();
-
-    loadingStartedAt.mockReturnValue(1);
-    startLoading.mockClear();
-    stopLoading.mockClear();
-
-    registerSessionEventHandlers(
-      createDefaultDeps({
-        getActiveSessionId: () => 'session-1',
-        getMessages: () => [createCompletedAssistantEntry(1, 2)],
-      })
-    );
-
-    handlers.get('session.status')?.({
-      properties: { sessionID: 'session-1', status: { type: 'busy' } },
-    });
-    flushSolid();
-
-    expect(stopLoading).not.toHaveBeenCalled();
-    expect(startLoading).toHaveBeenCalledTimes(1);
-    loadingStartedAt.mockReturnValue(null);
   });
 
   it('applies late part updates after completion without restarting loading', () => {

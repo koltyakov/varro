@@ -119,6 +119,11 @@ describe('local chat starters', () => {
     ];
     const context = { workspaceFolders, activeFile, activeWorkspacePath: root };
     const changes = { ...feature, changed: true, fileStatus: 'changed' } as const;
+    const scope = (folder: string | null) =>
+      chatStarters({ ...editor, ...context }, folder, true, { ...project, ...changes }).scope;
+    expect(scope(null)).toBe('login.ts');
+    expect(scope('/api')).toBe('login.ts');
+    expect(scope(root)).toBe('login.ts · feature/login');
     expect(ids(context, changes, true, null)).toEqual([
       'file.explain',
       'file.callers',

@@ -493,23 +493,29 @@ describe('External session permissions', () => {
   });
 
   it('skips Varro chats, helpers, children, other workspaces and existing selections', async () => {
-    const { create, emit, read, root, patch } = await setup('auto');
-    await create({ ...root, metadata: { varro: { workspaceScope: 'folder' } } });
-    await create({ ...root, metadata: { varroInternal: 'permission-judge' } });
-    await create({ ...root, parentID: 'parent' });
-    await create({ id: 'unrelated', directory: '/other' });
+    const { create, emit, root, patch, server } = await setup('auto');
+    server.request.mockClear();
+    await create({ ...root, id: 'varro', metadata: { varro: { workspaceScope: 'folder' } } });
+    await create({ ...root, id: 'helper', metadata: { varroInternal: 'permission-judge' } });
+    await create({ ...root, id: 'child', parentID: 'parent' });
+    await create({ ...root, id: 'unrelated', directory: '/other' });
+    const selected = { ...root, id: 'selected' };
     emit({
       type: 'session.updated',
       properties: {
         info: {
-          ...root,
+          ...selected,
           metadata: { varro: { permissionMode: 'default' } },
         },
       },
     });
+    await create(selected);
+    const paths = server.request.mock.calls.map(([, path]) => String(path));
+    expect(paths.filter((path) => path.startsWith('/session/'))).toEqual([]);
+
+    // The same event for a plain session of this workspace installs the rules.
     await create();
-    expect(read).not.toHaveBeenCalled();
-    expect(patch).not.toHaveBeenCalled();
+    expect(patch).toHaveBeenCalledOnce();
   });
 
   it('checks the canonical record before changing a session with a partial creation event', async () => {
@@ -1592,6 +1598,8 @@ describe('SidebarProvider permission replay', () => {
       const faults: { request: string; lost: boolean; times: number }[] = [];
       let afterRequest = (_request: string): void => {};
       const patches: PermissionRule[][] = [];
+      /** The denials in force when each message or slash command arrived. */
+      const denialsWhenSent: PermissionRule[][] = [];
       const server = createServer({
         apiVersion,
         request: vi.fn(
@@ -1610,6 +1618,8 @@ describe('SidebarProvider permission replay', () => {
             if (path.startsWith('/session/session-1/prompt_async')) agent = body?.agent ?? agent;
             const name = body?.reply ? `${method} ${path} ${body.reply}` : `${method} ${path}`;
             requests.push(name);
+            if (/\/(?:prompt_async|command)(?:\?|$)/.test(path))
+              denialsWhenSent.push(rules.filter((rule) => rule.action === 'deny'));
             const fault = faults.find(({ request, times }) => request === name && times > 0);
             if (fault) fault.times -= 1;
             if (fault && !fault.lost) return Promise.reject(new Error('socket closed'));
@@ -1710,6 +1720,7 @@ describe('SidebarProvider permission replay', () => {
       };
       return {
         patches,
+        denialsWhenSent,
         messages,
         requests,
         faults,
@@ -2256,11 +2267,14 @@ describe('SidebarProvider permission replay', () => {
         interrupted.faults.push({ request: 'PATCH /session/session-1', lost: false, times: 0 });
         interrupted.onRequest(() => (interrupted.faults[0]!.times = 9));
         await interrupted.saveOwn([denial], true);
+        expect(interrupted.denials()).toEqual([]);
 
         const session = await createSessionRules(interrupted.rules(), {
           metadata: interrupted.metadata(),
         });
-        await session[action]();
+        const response = await session[action]();
+        if (action === 'send') expect(session.denialsWhenSent).toEqual([[denial]]);
+        else expect(response).toEqual(responseWith([denial]));
         expect(session.denials()).toEqual([denial]);
         expect(await session.listOwn()).toEqual(responseWith([denial]));
       });

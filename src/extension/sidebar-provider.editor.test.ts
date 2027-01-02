@@ -2692,21 +2692,22 @@ describe('SidebarProvider editor panels', () => {
   it('elects one permission automation owner in each endpoint workspace', async () => {
     const { provider, posted } = await createRepoAProvider();
     await provider.handleMessage({ type: 'ready' });
-    const editor = await openNewEditorPanel(provider);
-    editor.receive({ type: 'workspace/select', payload: { path: '/repo-b', requestId: 1 } });
-    editor.receive({ type: 'ready' });
+    const { first, second } = await restoreTwoEditors(provider, ['/repo-b', '/repo-b']);
+    const { endpoints } = provider as unknown as { endpoints: Set<{ ready: boolean }> };
+    const readyViews = () => [...endpoints].filter((endpoint) => endpoint.ready).length;
+    first.receive({ type: 'ready' });
+    await waitFor(() => expect(readyViews()).toBe(2));
+    second.receive({ type: 'ready' });
+    await waitFor(() => expect(readyViews()).toBe(3));
 
-    await waitFor(() => {
-      const sidebarOwner = (posted as Array<{ type?: string; payload?: { owner?: boolean } }>)
+    const isOwner = (messages: unknown[]) =>
+      (messages as Array<{ type?: string; payload?: { owner?: boolean } }>)
         .filter((message) => message.type === 'permission-automation/update')
         .at(-1)?.payload?.owner;
-      const editorOwner = editor.panel.webview.postMessage.mock.calls
-        .map(([message]) => message as { type?: string; payload?: { owner?: boolean } })
-        .filter((message) => message.type === 'permission-automation/update')
-        .at(-1)?.payload?.owner;
-      expect(sidebarOwner).toBe(true);
-      expect(editorOwner).toBe(true);
-    });
+    const isEditorOwner = ({ panel }: typeof first) =>
+      isOwner(panel.webview.postMessage.mock.calls.map(([message]) => message));
+    expect(isOwner(posted)).toBe(true);
+    expect([isEditorOwner(first), isEditorOwner(second)]).toEqual([true, false]);
   });
 
   it('advances the permission automation lease when an owner changes workspaces', async () => {

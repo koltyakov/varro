@@ -370,13 +370,13 @@ describe('PermissionSettingsPanel', () => {
     expect(mocks.removeServerMemory).not.toHaveBeenCalled();
     const confirmation = container.querySelector('.permission-memory-confirm')!;
     expect(confirmation.textContent).toContain('Its origin is unknown');
-    confirmation.querySelectorAll<HTMLButtonElement>('button')[1]!.click();
+    clickButton(confirmation, 'Cancel');
     flushSolid();
     expect(container.querySelector('.permission-memory-confirm')).toBeNull();
     expect(mocks.removeServerMemory).not.toHaveBeenCalled();
     container.querySelector<HTMLButtonElement>('[aria-label="Retract server allowance"]')!.click();
     flushSolid();
-    container.querySelector<HTMLButtonElement>('.permission-memory-confirm button')!.click();
+    clickButton(container.querySelector('.permission-memory-confirm'), 'Remove saved approval');
     flushSolid();
     await flush();
     flushSolid();
@@ -557,7 +557,7 @@ describe('PermissionSettingsPanel', () => {
     mocks.loadServerMemory.mockResolvedValue({ supported: true, rules: [rule] });
     mocks.updateServerMemory.mockResolvedValue({
       supported: true,
-      rules: [{ ...rule, pattern: 'git diff *' }],
+      rules: [{ ...rule, permission: 'read', pattern: 'docs/*' }],
     });
     cleanup = render(() => <PermissionSettingsPanel />, container);
     flushSolid();
@@ -565,12 +565,8 @@ describe('PermissionSettingsPanel', () => {
     flushSolid();
     container.querySelector<HTMLButtonElement>('[aria-label="Edit server allowance"]')!.click();
     flushSolid();
-    const input = container.querySelector<HTMLInputElement>(
-      '[aria-label="Saved resource pattern"]'
-    )!;
-    input.value = 'git diff *';
-    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    flushSolid();
+    setField(container, 'Saved permission name', 'read');
+    setField(container, 'Saved resource pattern', 'docs/*');
     container.querySelector<HTMLButtonElement>('[aria-label="Save server allowance"]')!.click();
     flushSolid();
     await flush();
@@ -578,10 +574,14 @@ describe('PermissionSettingsPanel', () => {
     expect(mocks.updateServerMemory).toHaveBeenCalledWith(
       null,
       'saved-1',
-      { permission: 'bash', pattern: 'git diff *' },
+      { permission: 'read', pattern: 'docs/*' },
       { directory: undefined }
     );
-    expect(container.textContent).toContain('git diff *');
+    expect(
+      [...container.querySelectorAll('.permission-memory-rule code')].map(
+        (value) => value.textContent
+      )
+    ).toEqual(['read', 'docs/*']);
     expect(container.querySelector('[aria-label="Saved resource pattern"]')).toBeNull();
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.saveSessionRules).not.toHaveBeenCalled();
@@ -1079,7 +1079,65 @@ describe('PermissionSettingsPanel', () => {
     expect(showPermissionSettings()).toBe(false);
   });
 
-  it('writes no layer while any edited rule is incomplete', async () => {
+  it.each(['Current session rules', 'Project rules', 'Global config rules'])(
+    'writes no layer while any edited rule is incomplete: %s',
+    async (incomplete) => {
+      setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://a' }));
+      activateSession();
+      mocks.loadSessionRules.mockResolvedValue([
+        { permission: 'bash', pattern: 'npm test *', action: 'allow' },
+      ]);
+      mocks.loadServerMemory.mockResolvedValue({
+        supported: true,
+        rules: [
+          {
+            id: 'saved-1',
+            projectID: 'project-1',
+            permission: 'bash',
+            pattern: 'git status *',
+            editable: true,
+          },
+        ],
+      });
+      mocks.updateServerMemory.mockResolvedValueOnce({ supported: true, rules: [] });
+      mocks.saveGlobal.mockResolvedValueOnce({
+        targetPath: '/global.json',
+        supportsPatterns: true,
+        rules: [],
+      });
+      const writes = [
+        mocks.saveSessionRules,
+        mocks.updateServerMemory,
+        mocks.save,
+        mocks.saveGlobal,
+      ];
+      await mountPanel();
+      for (const title of ['Current session rules', 'Project rules', 'Global config rules'])
+        setField(findSection(title), 'Pattern', 'edited *');
+      clickButton(container, 'Edit server allowance');
+      flushSolid();
+      setField(container, 'Saved resource pattern', 'edited *');
+      clickButton(findSection(incomplete), 'Add rule');
+      flushSolid();
+
+      clickButton(bar(), 'Save changes');
+      await settle();
+      for (const write of writes) expect(write).not.toHaveBeenCalled();
+      expect(findSection(incomplete).textContent).toContain(
+        'Every rule needs a permission name and pattern'
+      );
+
+      // Without the incomplete rule, the same edits reach every layer.
+      const added = findSection(incomplete).querySelectorAll('.permission-config-rule')[1]!;
+      clickButton(added, 'Remove rule');
+      flushSolid();
+      clickButton(bar(), 'Save changes');
+      await settle();
+      for (const write of writes) expect(write).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('clears the complaint about an incomplete rule once the edits are undone', async () => {
     activateSession();
     await mountPanel();
     setField(findSection('Project rules'), 'Pattern', 'git diff*');
@@ -1087,11 +1145,7 @@ describe('PermissionSettingsPanel', () => {
     flushSolid();
     clickButton(bar(), 'Save changes');
     await settle();
-    expect(findSection('Current session rules').textContent).toContain(
-      'Every rule needs a permission name and pattern'
-    );
-    expect(mocks.save).not.toHaveBeenCalled();
-    expect(mocks.saveSessionRules).not.toHaveBeenCalled();
+    expect(findSection('Current session rules').querySelector('[role="alert"]')).not.toBeNull();
 
     clickButton(findSection('Current session rules'), 'Remove rule');
     setField(findSection('Project rules'), 'Pattern', 'git status*');
@@ -1122,6 +1176,10 @@ describe('PermissionSettingsPanel', () => {
     expect(findSection('Current session rules').textContent).toContain(
       'These rules changed while you were editing'
     );
+    expect(
+      findSection('Current session rules').querySelector<HTMLInputElement>('[aria-label="Pattern"]')
+        ?.value
+    ).toBe('npm run *');
     clickButton(bar(), 'Discard');
     flushSolid();
     expect(

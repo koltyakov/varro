@@ -105,9 +105,18 @@ describe('LocalImages', () => {
     await expect(
       images.load(join(temp, 'linked-folder', 'secret.png'), '/workspace', signal, true)
     ).rejects.toThrow('not in an open workspace');
-    await expect(images.load('shot.png', '/workspace', signal, true)).rejects.toThrow(
-      'not in an open workspace'
-    );
+    const workingDirectory = process.cwd();
+    process.chdir(temp);
+    try {
+      await expect(images.load('shot.png', '/workspace', signal, true)).rejects.toThrow(
+        'not in an open workspace'
+      );
+    } finally {
+      process.chdir(workingDirectory);
+    }
+    await expect(
+      images.load(join(temp, 'shot.png'), '/workspace', signal, true)
+    ).resolves.toMatchObject({ path: join(temp, 'shot.png') });
   });
 
   it('rejects network share paths before resolving them', async () => {

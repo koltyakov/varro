@@ -45,10 +45,10 @@ describe('useSecondClock', () => {
     const consumer = createRoot((dispose) => ({ dispose, now: useSecondClock(enabled) }));
     flushSolid();
 
+    const idleValue = consumer.now();
     vi.advanceTimersByTime(5_000);
     flushSolid();
-    const idleValue = consumer.now();
-    expect(idleValue).toBeLessThan(55_000);
+    expect(consumer.now()).toBe(idleValue);
 
     setEnabled(true);
     flushSolid();

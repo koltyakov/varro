@@ -49,6 +49,8 @@ import {
   setSelectedAgent,
   getPersistedSelectedAgent,
   getSelectedAgentForSession,
+  clearSelectedAgentForSession,
+  clearSelectedModelForSession,
   setSelectedModel,
   applySessionSelectedModelsSnapshot,
   setInputText,
@@ -490,6 +492,66 @@ let defaultBridgeSend: ((message: WebviewMessage) => void) | undefined;
 let restoreImageLoading: (() => void) | undefined;
 
 beforeEach(() => {
+  // Mock defaults belong here: set after each test, they are missing when a test runs first.
+  sendMessageMock.mockReset();
+  queuedMessageWasAdmittedMock.mockReset();
+  queuedMessageWasAdmittedMock.mockImplementation(
+    async (sessionId: string, messageId: string, workspaceDirectory?: string) => {
+      let before: string | undefined;
+      do {
+        const messages = await client.session.messages(sessionId, {
+          limit: 200,
+          before,
+          directory: workspaceDirectory,
+        });
+        if (messages.some((message) => message.info.id === messageId)) return true;
+        before = messages.nextCursor;
+      } while (before);
+      return false;
+    }
+  );
+  loadOlderSessionPromptsMock.mockReset();
+  loadOlderSessionPromptsMock.mockResolvedValue(false);
+  refreshProviderLimitMock.mockReset();
+  refreshProviderLimitMock.mockResolvedValue(undefined);
+  serverEventsOnMock.mockClear();
+  runSlashCommandByNameMock.mockReset();
+  runSlashCommandByNameMock.mockResolvedValue(true);
+  abortSessionMock.mockReset();
+  compactSessionMock.mockClear();
+  initSessionMock.mockClear();
+  reviewSessionMock.mockClear();
+  continueInterruptedSessionMock.mockReset();
+  editMessageMock.mockReset();
+  editMessageMock.mockResolvedValue(true);
+  forkSessionMock.mockReset();
+  forkSessionMock.mockResolvedValue('forked-session');
+  redoSessionMock.mockReset();
+  showSessionActionFeedbackMock.mockReset();
+  vi.mocked(client.varro.matchCopiedSelection).mockClear();
+  undoSessionMock.mockReset();
+  vi.mocked(client.varro.session.setTodo).mockReset();
+  vi.mocked(client.varro.session.setTodo).mockImplementation(async (sessionId) => [sessionId]);
+  vi.mocked(client.varro.session.diffSummary).mockReset();
+  vi.mocked(client.varro.session.diffSummary).mockResolvedValue({
+    files: 0,
+    additions: 0,
+    deletions: 0,
+    tokens: 0,
+    durationMs: 0,
+    activeStartedAt: null,
+  });
+  vi.mocked(client.varro.resolveWorkspacePath).mockClear();
+  vi.mocked(client.varro.workspaceProblems).mockReset();
+  vi.mocked(client.varro.workspaceProblems).mockResolvedValue({ total: 0, diagnostics: [] });
+  vi.mocked(client.session.list).mockReset();
+  vi.mocked(client.session.list).mockResolvedValue({ items: [], hasMore: false });
+  vi.mocked(client.session.get).mockReset();
+  vi.mocked(client.session.get).mockRejectedValue(new Error('Session not found'));
+  vi.mocked(client.session.messages).mockReset();
+  vi.mocked(client.session.messages).mockResolvedValue([]);
+  vi.mocked(client.session.status).mockReset();
+  vi.mocked(client.session.status).mockResolvedValue({});
   const imageLoad = vi
     .spyOn(imageLoading, 'loadImage')
     .mockResolvedValue(document.createElement('img'));
@@ -515,7 +577,7 @@ beforeEach(() => {
   fixture<{ __sendToExtension?: (message: WebviewMessage) => void }>(window).__sendToExtension =
     defaultBridgeSend;
   setConnectionInitialized(true);
-  flushSolid();
+  setStateAndFlush('autoAttachProblems', true);
 });
 
 afterEach(() => {
@@ -542,158 +604,28 @@ afterEach(() => {
     '__initialWebviewState'
   );
   flushSolid();
-  setInputTextAndFlush('');
-  setStateAndFlush('hiddenMcps', []);
-  setStateAndFlush('hiddenSkills', []);
-  setConnectionInitialized(false);
-  flushSolid();
-  setIsLoadingAndFlush(false);
-  setLoadingLastActivityAt(null);
-  flushSolid();
-  setLoadingStartedAt(null);
-  flushSolid();
-  setShowChangedFiles(false);
-  flushSolid();
-  setStateAndFlush('showAutoApproveDots', false);
-  setStateAndFlush('busySendMode', 'queue');
-  setStateAndFlush('draftScope', 'shared');
-  setShowModelPicker(false);
-  flushSolid();
-  setManualWorkspaceSelection(false);
-  flushSolid();
-  setStateAndFlush('pendingWorkspaceSelectionPath', null);
-  setStateAndFlush('workspaceSelectionRequestId', null);
-  setError(null);
-  flushSolid();
-  setStateAndFlush('providerRefreshPending', false);
-  setStateAndFlush('workspaceCatalogReloadPending', false);
-  resetProviderConnectionState();
-  flushSolid();
-  discardSideQuestions();
-  flushSolid();
-  setStateAndFlush('activeSessionId', null);
-  setStateAndFlush('messagesLoading', false);
+  for (const sessionId of new Set(['session-1', ...state.sessions.map((item) => item.id)])) {
+    clearSelectedModelForSession(sessionId);
+    clearSelectedAgentForSession(sessionId);
+  }
+  // Reset the whole store, never a list of keys: a key missing from a list leaks into every later
+  // test, and writing {} through storePath merges into the old record instead of clearing it.
+  localStorage.clear();
+  resetDefaultAppState();
+  // The message lookup is cached by array and version, and the reset rewinds the version.
   setStateAndFlush('messages', []);
-  setStateAndFlush('sessions', []);
-  setStateAndFlush('questions', []);
-  setStateAndFlush('permissions', []);
-  setStateAndFlush('providers', []);
-  setStateAndFlush('agents', []);
-  setStateAndFlush('allAgents', []);
-  setStateAndFlush('providerDefaults', {});
-  setStateAndFlush('selectedAgent', null);
-  setStateAndFlush('selectedModel', null);
-  replaceStateAndFlush('sessionSelectedModels', {});
-  setStateAndFlush('modelVariantSelections', {});
-  replaceStateAndFlush('providerLimits', {});
-  setStateAndFlush('quotaContinuations', null);
-  setStateAndFlush('mcpStatus', {});
-  replaceStateAndFlush('sessionStatus', {});
+  setInputTextAndFlush('');
+  // State kept outside the store.
+  resetProviderConnectionState();
+  discardSideQuestions();
   resetSessionStatusSnapshotTracking();
-  flushSolid();
-  setStateAndFlush('failedSessionIds', []);
-  setStateAndFlush('sessionUsageLimits', {});
-  setStateAndFlush('sessionPermissionModes', {});
-  setStateAndFlush('sessionAutoPermissionActivity', {});
-  setStateAndFlush('clipboardImages', []);
-  setStateAndFlush('nativePdfs', []);
   resetPastedImageIndex();
-  flushSolid();
-  setStateAndFlush('droppedFiles', []);
-  setStateAndFlush('terminalSelection', null);
-  setStateAndFlush('attachedDiagnostics', null);
-  setStateAndFlush('inlineProblems', []);
-  setStateAndFlush('issuesEnabled', true);
-  setStateAndFlush('autoAttachProblems', true);
-  setStateAndFlush('autoAttachActiveFile', true);
-  setStateAndFlush('promptCompletionModel', '');
-  setStateAndFlush('debugShowQuotaWarning', false);
-  setStateAndFlush('editorContext', {
-    databaseContext: undefined,
-    extensionContexts: undefined,
-    workspaceFolders: undefined,
-    workspacePath: null,
-    activeWorkspacePath: null,
-    activeFile: null,
-    selection: null,
-    diagnostics: [],
-    diagnosticCounts: undefined,
-  });
-  setStateAndFlush('queuedMessages', []);
-  setStateAndFlush('queuedMessageDispatchingId', null);
-  setStateAndFlush('failedQueuedMessageIds', []);
   setQueuedMessageEdit(null);
-  flushSolid();
-  setStateAndFlush('todos', []);
-  setStateAndFlush('hiddenProviders', []);
-  setStateAndFlush('hiddenModels', []);
   setSessionHistoryPrompts('session-1', []);
-  flushSolid();
   resetMessageEditState();
   flushSolid();
-  sendMessageMock.mockReset();
-  queuedMessageWasAdmittedMock.mockReset();
-  queuedMessageWasAdmittedMock.mockImplementation(
-    async (sessionId: string, messageId: string, workspaceDirectory?: string) => {
-      let before: string | undefined;
-      do {
-        const messages = await client.session.messages(sessionId, {
-          limit: 200,
-          before,
-          directory: workspaceDirectory,
-        });
-        if (messages.some((message) => message.info.id === messageId)) return true;
-        before = messages.nextCursor;
-      } while (before);
-      return false;
-    }
-  );
-  loadOlderSessionPromptsMock.mockReset();
-  loadOlderSessionPromptsMock.mockResolvedValue(false);
-  refreshProviderLimitMock.mockReset();
-  refreshProviderLimitMock.mockResolvedValue(undefined);
   serverEventHandlers.clear();
-  flushSolid();
-  serverEventsOnMock.mockClear();
-  runSlashCommandByNameMock.mockReset();
-  runSlashCommandByNameMock.mockResolvedValue(true);
-  abortSessionMock.mockReset();
-  compactSessionMock.mockClear();
-  initSessionMock.mockClear();
-  reviewSessionMock.mockClear();
-  continueInterruptedSessionMock.mockReset();
-  editMessageMock.mockReset();
-  editMessageMock.mockResolvedValue(true);
-  forkSessionMock.mockReset();
-  forkSessionMock.mockResolvedValue('forked-session');
-  redoSessionMock.mockReset();
-  showSessionActionFeedbackMock.mockReset();
   dismissComposerNotice();
-  vi.mocked(client.varro.matchCopiedSelection).mockClear();
-  undoSessionMock.mockReset();
-  vi.mocked(client.varro.session.setTodo).mockReset();
-  vi.mocked(client.varro.session.setTodo).mockImplementation(async (sessionId) => [sessionId]);
-  setStateAndFlush('todoSessionIds', []);
-  vi.mocked(client.varro.session.diffSummary).mockReset();
-  vi.mocked(client.varro.session.diffSummary).mockResolvedValue({
-    files: 0,
-    additions: 0,
-    deletions: 0,
-    tokens: 0,
-    durationMs: 0,
-    activeStartedAt: null,
-  });
-  vi.mocked(client.varro.resolveWorkspacePath).mockClear();
-  vi.mocked(client.varro.workspaceProblems).mockReset();
-  vi.mocked(client.varro.workspaceProblems).mockResolvedValue({ total: 0, diagnostics: [] });
-  vi.mocked(client.session.list).mockReset();
-  vi.mocked(client.session.list).mockResolvedValue({ items: [], hasMore: false });
-  vi.mocked(client.session.get).mockReset();
-  vi.mocked(client.session.get).mockRejectedValue(new Error('Session not found'));
-  vi.mocked(client.session.messages).mockReset();
-  vi.mocked(client.session.messages).mockResolvedValue([]);
-  vi.mocked(client.session.status).mockReset();
-  vi.mocked(client.session.status).mockResolvedValue({});
   setExpandedDiffOverlay(testDiffOverlayOwner, false);
   flushSolid();
 });
@@ -7397,7 +7329,6 @@ describe('ChatInput', () => {
       editorContext: {
         workspacePath: '/repo',
         workspaceFolders: undefined,
-        activeWorkspacePath: null,
         activeFile: {
           path: '/repo/src/menus.css',
           relativePath: 'src/menus.css',
@@ -7649,22 +7580,21 @@ describe('ChatInput', () => {
         },
       },
     ]);
-    let capturedModel: unknown;
-    sendMessageMock.mockImplementation(async (_text, options) => {
-      capturedModel = options?.queuedContext?.editorContext.queuedModel;
-      expect(options).toMatchObject({
-        selectedModel: { providerID: 'custom', modelID: 'shared', variant: 'original' },
-        targetSessionId: 'session-1',
-        workspaceDirectory: '/repo-a',
-      });
-      return true;
-    });
+    sendMessageMock.mockResolvedValue(true);
 
     renderChatInput();
     await vi.advanceTimersByTimeAsync(300);
     await settle();
 
-    expect(capturedModel).toMatchObject({
+    expect(sendMessageMock).toHaveBeenCalledOnce();
+    const [text, options] = sendMessageMock.mock.calls[0]!;
+    expect(text).toBe('Describe the attachment');
+    expect(options).toMatchObject({
+      selectedModel: { providerID: 'custom', modelID: 'shared', variant: 'original' },
+      targetSessionId: 'session-1',
+      workspaceDirectory: '/repo-a',
+    });
+    expect(options?.queuedContext?.editorContext.queuedModel).toMatchObject({
       capabilities: {
         vision: true,
         tools: true,
@@ -7672,6 +7602,7 @@ describe('ChatInput', () => {
       },
       selection: { providerID: 'custom', modelID: 'shared', variant: 'original' },
     });
+    expect(state.queuedMessages).toEqual([]);
     expect(state.providers[0]?.models.shared?.capabilities).toMatchObject({
       vision: false,
       toolcall: false,
@@ -8249,42 +8180,6 @@ describe('ChatInput', () => {
       expect(state.queuedMessages).toEqual([]);
     }
   );
-
-  it('does not resend an admitted queued message found on an older history page', async () => {
-    vi.useFakeTimers();
-    setStateAndFlush('activeSessionId', 'session-1');
-    setState(storePath('sessionStatus', 'session-1', { type: 'idle' }));
-    flushSolid();
-    setStateAndFlush('queuedMessages', [
-      {
-        id: 'q1',
-        messageId: 'msg_admitted',
-        sessionId: 'session-1',
-        text: 'Already admitted',
-      },
-    ]);
-    // SAFETY: Session message pages are arrays with optional cursor metadata.
-    const firstPage = [] as Awaited<ReturnType<typeof client.session.messages>>;
-    firstPage.nextCursor = 'cursor-older';
-    vi.mocked(client.session.messages)
-      .mockResolvedValueOnce(firstPage)
-      .mockResolvedValueOnce([admittedUserEntry('msg_admitted')]);
-
-    renderChatInput();
-    await vi.advanceTimersByTimeAsync(300);
-    await settle();
-
-    expect(client.session.messages).toHaveBeenNthCalledWith(1, 'session-1', {
-      limit: 200,
-      before: undefined,
-    });
-    expect(client.session.messages).toHaveBeenNthCalledWith(2, 'session-1', {
-      limit: 200,
-      before: 'cursor-older',
-    });
-    expect(sendMessageMock).not.toHaveBeenCalled();
-    expect(state.queuedMessages).toEqual([]);
-  });
 
   it('groups queued rows with separate attachment and image metadata', () => {
     showLoadingSession1();
@@ -9870,7 +9765,7 @@ describe('ChatInput', () => {
     async (outcome) => {
       setupQueuedSteerRetry(1);
       const item = {
-        id: 'q1',
+        id: `q-renew-${outcome}`,
         sessionId: 'session-1',
         messageId: 'msg_original',
         text: 'Retry me',
@@ -10121,7 +10016,7 @@ describe('ChatInput', () => {
   it('restores a queued row when steering it reports a send error', async () => {
     setupLoadingActiveTurn();
     setStateAndFlush('queuedMessages', [
-      { id: 'q1', sessionId: 'session-1', text: 'test 2' },
+      { id: 'q-restored', sessionId: 'session-1', text: 'test 2' },
       { id: 'q2', sessionId: 'session-1', text: 'test 3' },
     ]);
     sendMessageMock.mockResolvedValueOnce(false);
@@ -10131,8 +10026,8 @@ describe('ChatInput', () => {
     clickSelectorAndFlush('[aria-label="Send as Steer"]');
     await settle();
 
-    expect(sendMessageMock).toHaveBeenCalledWith('test 2', queuedSteerOptions('q1'));
-    expect(state.queuedMessages.map((item) => item.id)).toEqual(['q1', 'q2']);
+    expect(sendMessageMock).toHaveBeenCalledWith('test 2', queuedSteerOptions('q-restored'));
+    expect(state.queuedMessages.map((item) => item.id)).toEqual(['q-restored', 'q2']);
     expect(container?.querySelector('[aria-label="Retry send as Steer"]')).not.toBeNull();
   });
 
@@ -10237,7 +10132,9 @@ describe('ChatInput', () => {
     async (outcome) => {
       if (outcome === 'times out') vi.useFakeTimers();
       setupLoadingActiveTurn();
-      setStateAndFlush('queuedMessages', [{ id: 'q1', sessionId: 'session-1', text: 'Retry me' }]);
+      setStateAndFlush('queuedMessages', [
+        { id: `q-claim-${outcome}`, sessionId: 'session-1', text: 'Retry me' },
+      ]);
       defaultBridgeSend = (message) => {
         if (outcome === 'times out' || message.type !== 'queued-messages/claim') return;
         queueMicrotask(() => applyQueuedMessageClaimResult({ ...message.payload, granted: false }));
@@ -10263,7 +10160,9 @@ describe('ChatInput', () => {
     'shows steering send feedback when the send %s',
     async (result) => {
       setupLoadingActiveTurn();
-      setStateAndFlush('queuedMessages', [{ id: 'q1', sessionId: 'session-1', text: 'Retry me' }]);
+      setStateAndFlush('queuedMessages', [
+        { id: `q-send-${result}`, sessionId: 'session-1', text: 'Retry me' },
+      ]);
       sendMessageMock.mockImplementationOnce(async () => {
         if (result === 'throws') throw new Error('Backend unavailable');
         if (result === 'reports error') setError('Backend unavailable');
@@ -10286,7 +10185,7 @@ describe('ChatInput', () => {
   it('does not show a late steering history error in another session', async () => {
     setupLoadingActiveTurn();
     setStateAndFlush('queuedMessages', [
-      { id: 'q1', sessionId: 'session-1', messageId: 'msg_original', text: 'Retry me' },
+      { id: 'q-late-error', sessionId: 'session-1', messageId: 'msg_original', text: 'Retry me' },
     ]);
     let rejectHistory: ((error: Error) => void) | undefined;
     queuedMessageWasAdmittedMock.mockImplementationOnce(
@@ -11498,12 +11397,11 @@ describe('ChatInput', () => {
       { id: 'q3', sessionId: 'session-2', text: 'other session' },
       { id: 'q4', sessionId: 'session-1', text: 'other view', ownerViewId: 'editor-other' },
     ]);
+    let pausedAtInterrupt: string[] = [];
     abortSessionMock.mockImplementationOnce(async () => {
-      await Promise.resolve();
-      expect(state.queuedMessages.filter((item) => item.paused).map((item) => item.id)).toEqual([
-        'q1',
-        'q2',
-      ]);
+      // Publishing idle flushes pending writes, so only messages parked by now stay unsent.
+      flushSolid();
+      pausedAtInterrupt = state.queuedMessages.filter((item) => item.paused).map((item) => item.id);
       setState(storePath('sessionStatus', 'session-1', { type: 'idle' }));
       setIsLoading(false);
     });
@@ -11534,6 +11432,7 @@ describe('ChatInput', () => {
     await settle();
 
     expect(abortSessionMock).toHaveBeenCalledTimes(1);
+    expect(pausedAtInterrupt).toEqual(['q1', 'q2']);
     expect(sendMessageMock).not.toHaveBeenCalled();
     expect(runSlashCommandByNameMock).not.toHaveBeenCalled();
     expect(state.queuedMessages).toHaveLength(4);
@@ -12206,26 +12105,6 @@ describe('ChatInput', () => {
       flushSolid();
     }
   );
-
-  it('sends busy composer input as a steer on modifier enter', async () => {
-    setupLoadingActiveTurn();
-    setInputTextAndFlush('Change direction');
-
-    renderChatInput();
-
-    const editor = container?.querySelector<HTMLDivElement>('.rich-composer');
-    editor?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true })
-    );
-    await settle();
-
-    expect(sendMessageMock).toHaveBeenCalledWith('Change direction', {
-      delivery: 'steer',
-      onStopped: expect.any(Function),
-      onUnconfirmed: expect.any(Function),
-    });
-    expect(state.queuedMessages).toEqual([]);
-  });
 
   it.each([
     ['queue', 'plain', 'queue'],
@@ -13197,7 +13076,7 @@ describe('ChatInput', () => {
     );
     setInputTextAndFlush('/problems ');
     renderChatInput();
-    container!.querySelector<HTMLElement>('.rich-composer')!.focus();
+    keyUpInDraft(' ');
     await settle();
     setInputTextAndFlush('A different draft');
     setStateAndFlush('activeSessionId', 'other-session');
@@ -13239,7 +13118,7 @@ describe('ChatInput', () => {
     vi.mocked(client.varro.workspaceProblems).mockResolvedValue({ total: 2, diagnostics });
     setInputTextAndFlush('Explain /problems ');
     renderChatInput();
-    container!.querySelector<HTMLElement>('.rich-composer')!.focus();
+    keyUpInDraft(' ');
     await settle();
     const choices = container!.querySelectorAll<HTMLButtonElement>('.completion-problems');
     expect(choices).toHaveLength(3);

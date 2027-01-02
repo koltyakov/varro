@@ -3010,12 +3010,14 @@ describe('state helpers', () => {
     const stateModule = await loadState();
     const childBefore = { info: userMessage('child-before', 'child-1', 2), parts: [] };
     const childAfter = { info: userMessage('child-after', 'child-1', 4), parts: [] };
+    const childBetween = { info: userMessage('child-between', 'child-1', 4), parts: [] };
     const messages = [
       { info: userMessage('user-1', 'session-1', 1), parts: [] },
       childBefore,
       { info: assistantMessage('assistant-1', 'session-1', 3, 'default', 'user-1'), parts: [] },
       childAfter,
       { info: userMessage('user-2', 'session-1', 3), parts: [] },
+      childBetween,
       { info: assistantMessage('assistant-2', 'session-1', 5, 'default', 'user-2'), parts: [] },
     ];
     stateModule.setMessagesIncremental(messages);
@@ -3032,25 +3034,27 @@ describe('state helpers', () => {
       'child-before',
       'assistant-1',
       'child-after',
+      'child-between',
     ]);
     expect(stateModule.state.messages[1]).toBe(retainedEntries.get('child-before'));
     expect(stateModule.state.messages[3]).toBe(retainedEntries.get('child-after'));
+    expect(stateModule.state.messages[4]).toBe(retainedEntries.get('child-between'));
 
-    const updatedChildAfter = {
-      ...stateModule.state.messages[3]!,
+    const updatedChildBetween = {
+      ...stateModule.state.messages[4]!,
       parts: [
         {
           id: 'child-live-part',
           sessionID: 'child-1',
-          messageID: 'child-after',
+          messageID: 'child-between',
           type: 'text' as const,
           text: 'Still live',
         },
       ],
     };
-    stateModule.upsertMessage(updatedChildAfter);
+    stateModule.upsertMessage(updatedChildBetween);
     flushSolid();
-    const liveChildAfter = stateModule.state.messages[3];
+    const liveChildBetween = stateModule.state.messages[4];
     stateModule.removeMessage('session-1', 'user-1');
     flushSolid();
 
@@ -3062,9 +3066,10 @@ describe('state helpers', () => {
       'assistant-1',
       'child-after',
       'user-2',
+      'child-between',
       'assistant-2',
     ]);
-    expect(stateModule.state.messages[2]).toBe(liveChildAfter);
+    expect(stateModule.state.messages[4]).toBe(liveChildBetween);
   });
 
   it('removes one recycled child tree without disturbing unrelated rows or streaming', async () => {
@@ -3080,6 +3085,7 @@ describe('state helpers', () => {
       { info: userMessage('parent-message', 'session-1', 1), parts: [] },
       { info: userMessage('child-remove-message', 'child-remove', 2), parts: [] },
       { info: userMessage('child-keep-message', 'child-keep', 3), parts: [unrelatedPart] },
+      { info: userMessage('grandchild-remove-message', 'grandchild-remove', 4), parts: [] },
     ]);
     flushSolid();
     const retained = new Map(

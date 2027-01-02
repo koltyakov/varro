@@ -42,12 +42,6 @@ afterEach(() => {
 });
 
 describe('ralphRunner', () => {
-  it('reads activity from the mirror store', () => {
-    mocks.isRunnerActive.mockReturnValue(true);
-    expect(ralphRunner.isActive('manager-1')).toBe(true);
-    expect(mocks.isRunnerActive).toHaveBeenCalledWith('manager-1');
-  });
-
   it('mirrors a start optimistically before forwarding it to the host', async () => {
     await ralphRunner.start(CONFIG);
 

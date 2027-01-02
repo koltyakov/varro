@@ -486,17 +486,26 @@ describe('parseExtensionMessage', () => {
     } as const;
 
     expectAccepted(message);
-    expectRejected({
+
+    const withContext = <Context>(queuedContext: Context) => ({
       ...message,
-      payload: {
-        messages: [
-          {
-            ...message.payload.messages[0],
-            queuedContext: { visionDelegationAvailable: 'yes' },
-          },
-        ],
-      },
+      payload: { messages: [{ ...message.payload.messages[0], queuedContext }] },
     });
+    const queuedContext = {
+      editorContext: {
+        workspacePath: '/repo',
+        activeFile: null,
+        selection: null,
+        diagnostics: [],
+      },
+      currentDocumentEnabled: true,
+      issuesEnabled: true,
+      visionDelegationAvailable: false,
+    };
+    expectAccepted(withContext(queuedContext));
+    expectRejected(withContext({ ...queuedContext, issuesEnabled: 'yes' }));
+    expectRejected(withContext({ ...queuedContext, visionDelegationAvailable: 'yes' }));
+    expectRejected(withContext('context'));
   });
 
   it('parses host permission mode snapshots', () => {
@@ -618,27 +627,38 @@ describe('parseExtensionMessage', () => {
   });
 
   it('parses permission ownership and recovery updates', () => {
-    expectAccepted({
-      type: 'permission-automation/update',
-      payload: { owner: true, lease: 3 },
-    });
+    for (const payload of [
+      { owner: true, lease: 3 },
+      { owner: false, lease: 4 },
+    ])
+      expectAccepted({ type: 'permission-automation/update', payload });
+    for (const payload of [
+      { owner: 'yes', lease: 3 },
+      { owner: true, lease: -1 },
+      { owner: true, lease: 1.5 },
+      { owner: true },
+    ])
+      expectRejected({ type: 'permission-automation/update', payload });
     expectAccepted({
       type: 'permission/actionable',
       payload: { permissionId: 'perm-1' },
     });
+    expect(
+      parseExtensionMessage({
+        type: 'recovery/interrupted-sessions',
+        payload: { claimId: 3, sessionIds: ['session-1', 'session-2', 'session-1'] },
+      })
+    ).toEqual({
+      type: 'recovery/interrupted-sessions',
+      payload: { claimId: 3, sessionIds: ['session-1', 'session-2'] },
+    });
+  });
+
+  it('parses schedule summaries', () => {
     expectAccepted({ type: 'schedules/summary', payload: { count: 2, running: 1 } });
     expectAccepted({ type: 'schedules/summary', payload: null });
     for (const payload of [{ count: -1, running: 0 }, { count: 1.5, running: 0 }, { count: 1 }])
       expectRejected({ type: 'schedules/summary', payload });
-    expect(
-      parseExtensionMessage({
-        type: 'recovery/interrupted-sessions',
-        payload: { claimId: 3, sessionIds: ['session-1', 'session-1'] },
-      })
-    ).toEqual({
-      type: 'recovery/interrupted-sessions',
-      payload: { claimId: 3, sessionIds: ['session-1'] },
-    });
   });
 
   it('parses Ralph migration acknowledgements and rejects malformed markers', () => {

@@ -384,11 +384,33 @@ describe('NativeNotifications', () => {
   it.each(['0\n', '4294967296\n', '12; touch /bad\n', 'default\n'])(
     'never closes an invalid Linux notification ID: %j',
     async (output) => {
-      const run = vi.fn<RunCommand>(async () => output);
+      const closed: string[] = [];
+      const finish: Array<() => void> = [];
+      const printed = [output, '12\n'];
+      const run = vi.fn<RunCommand>(
+        (command) =>
+          new Promise<string>((resolve) => {
+            const stdout = printed[finish.length]!;
+            finish.push(() => resolve(stdout));
+            command.onStarted?.(() => {
+              closed.push(stdout);
+              resolve(stdout);
+              return true;
+            });
+            command.onStdout?.(stdout);
+          })
+      );
       const notifications = linuxNotifications(run);
-      await notifications.show(NOTIFICATION);
-      await notifications.dismiss();
-      expect(run).toHaveBeenCalledOnce();
+      const invalid = notifications.show(NOTIFICATION);
+      const valid = notifications.show(NOTIFICATION);
+      await waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+      const dismissal = notifications.dismiss();
+      await valid;
+      expect(closed).toEqual(['12\n']);
+      // The user closes the other notification, which ends its command.
+      finish[0]!();
+      await Promise.all([invalid, dismissal]);
+      expect(closed).toEqual(['12\n']);
     }
   );
 

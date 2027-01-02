@@ -694,9 +694,20 @@ describe('routing-state helpers', () => {
         selectedModelForSession: null,
         providers,
         providerDefaults: { openai: 'gpt-4o', anthropic: 'claude' },
-        fallbackSelectedModel: null,
+        fallbackSelectedModel: { providerID: 'anthropic', modelID: 'claude' },
       })
     ).toEqual({ providerID: 'openai', modelID: 'gpt-4o' });
+
+    expect(
+      getUsageLimitNoticeContext({
+        sessionId: 'session-1',
+        selectedModelForSession: null,
+        providers,
+        providerDefaults: { openai: 'gpt-4o', anthropic: 'claude' },
+        // Not the first provider, whose default applies when nothing is selected.
+        fallbackSelectedModel: { providerID: 'anthropic', modelID: 'claude' },
+      })
+    ).toEqual({ providerID: 'anthropic', modelID: 'claude' });
   });
 
   it('uses the recorded model for a subagent and the composer choice for a primary chat', () => {

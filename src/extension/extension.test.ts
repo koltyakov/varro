@@ -253,15 +253,9 @@ type ViewContributions = {
 };
 
 // Model the editor registration contract, not a successful move command: Cursor rejects
-// Secondary, container registration is first-wins, and saved view moves override defaults.
-// See ViewsExtensionHandler.addCustomViewContainers/addViews and
-// ViewDescriptorService.regroupViews in the editor's workbench sources.
-function registerChatContribution(
-  contributions: ViewContributions,
-  acceptsSecondary: boolean,
-  savedViewContainer?: string,
-  savedContainerLocations: Record<string, string> = {}
-) {
+// Secondary and container registration is first-wins. See
+// ViewsExtensionHandler.addCustomViewContainers/addViews in the editor's workbench sources.
+function registerChatContribution(contributions: ViewContributions, acceptsSecondary: boolean) {
   const containerLocations = new Map<string, string>([['workbench.view.explorer', 'activitybar']]);
   for (const [location, containers] of Object.entries(contributions.viewsContainers)) {
     if (location === 'secondarySidebar' && !acceptsSecondary) continue;
@@ -270,21 +264,13 @@ function registerChatContribution(
       if (!containerLocations.has(containerId)) containerLocations.set(containerId, location);
     }
   }
-  for (const [container, location] of Object.entries(savedContainerLocations)) {
-    containerLocations.set(container, location);
-  }
   for (const [container, views] of Object.entries(contributions.views)) {
     if (!views.some(({ id }) => id === 'varro.chat')) continue;
     const declaredContainer = `workbench.view.extension.${container}`;
     const defaultContainer = containerLocations.has(declaredContainer)
       ? declaredContainer
       : 'workbench.view.explorer';
-    const currentContainer = savedViewContainer ?? defaultContainer;
-    return {
-      defaultContainer,
-      currentContainer,
-      location: containerLocations.get(currentContainer),
-    };
+    return { defaultContainer, location: containerLocations.get(defaultContainer) };
   }
   throw new Error('The manifest does not declare varro.chat');
 }
@@ -307,12 +293,10 @@ describe('view registration in restricted forks', () => {
     };
     expect(registerChatContribution(rejectedContributions, false)).toEqual({
       defaultContainer: 'workbench.view.explorer',
-      currentContainer: 'workbench.view.explorer',
       location: 'activitybar',
     });
     expect(registerChatContribution(packageJson.contributes, false)).toEqual({
       defaultContainer: 'workbench.view.extension.varro',
-      currentContainer: 'workbench.view.extension.varro',
       location: 'activitybar',
     });
   });
@@ -320,36 +304,7 @@ describe('view registration in restricted forks', () => {
   it('keeps native Secondary registration when the host accepts it', () => {
     expect(registerChatContribution(packageJson.contributes, true)).toEqual({
       defaultContainer: 'workbench.view.extension.varro',
-      currentContainer: 'workbench.view.extension.varro',
       location: 'secondarySidebar',
-    });
-  });
-
-  it.each([
-    ['workbench.view.explorer', 'activitybar'],
-    ['workbench.view.extension.varro-primary', 'activitybar'],
-    ['workbench.views.service.panel.saved-varro', 'panel'],
-    ['workbench.views.service.sidebar.saved-varro', 'activitybar'],
-    ['workbench.view.extension.other-extension', 'activitybar'],
-  ])('preserves an intentional saved placement in %s', (container, location) => {
-    expect(
-      registerChatContribution(packageJson.contributes, false, container, { [container]: location })
-    ).toEqual({
-      defaultContainer: 'workbench.view.extension.varro',
-      currentContainer: container,
-      location,
-    });
-  });
-
-  it('preserves a user-relocated Varro container instead of resetting it to Primary', () => {
-    expect(
-      registerChatContribution(packageJson.contributes, false, undefined, {
-        'workbench.view.extension.varro': 'panel',
-      })
-    ).toEqual({
-      defaultContainer: 'workbench.view.extension.varro',
-      currentContainer: 'workbench.view.extension.varro',
-      location: 'panel',
     });
   });
 });
@@ -903,48 +858,35 @@ describe('extension activation', () => {
     }
   );
 
-  it.each([undefined, 'workbench.view.explorer', 'workbench.views.service.panel.saved-varro'])(
-    'does not force an upgrade move after rejected Secondary registration with saved location %s',
-    async (savedContainer) => {
-      envMock.appName = 'Cursor';
-      envMock.uriScheme = 'cursor';
-      const registration = registerChatContribution(
-        packageJson.contributes,
-        false,
-        savedContainer,
-        {
-          'workbench.views.service.panel.saved-varro': 'panel',
-        }
-      );
-      const globalState = createGlobalState(
-        (key: string) =>
-          key === 'layout.initialSidebarReveal.v1' || key === 'layout.cursorPrimarySidebar.v1'
-      );
-      sidebarProviderMock.mockImplementationOnce(() => {
-        latestSidebarProviderInstance.current!.view.visible = false;
-      });
-      executeCommandMock.mockImplementation((command: string) => {
-        if (command === 'varro.chat.focus') {
-          latestSidebarProviderInstance.current!.view.visible = registration.location !== undefined;
-        }
-        return Promise.resolve();
-      });
-      const { activate } = await import('./extension');
-      await activate(extensionContext({ globalState }));
+  it('does not force an upgrade move after a rejected Secondary registration', async () => {
+    envMock.appName = 'Cursor';
+    envMock.uriScheme = 'cursor';
+    const registration = registerChatContribution(packageJson.contributes, false);
+    const globalState = createGlobalState(
+      (key: string) =>
+        key === 'layout.initialSidebarReveal.v1' || key === 'layout.cursorPrimarySidebar.v1'
+    );
+    sidebarProviderMock.mockImplementationOnce(() => {
+      latestSidebarProviderInstance.current!.view.visible = false;
+    });
+    executeCommandMock.mockImplementation((command: string) => {
+      if (command === 'varro.chat.focus') {
+        latestSidebarProviderInstance.current!.view.visible = registration.location !== undefined;
+      }
+      return Promise.resolve();
+    });
+    const { activate } = await import('./extension');
+    await activate(extensionContext({ globalState }));
 
-      expect(layoutCommands()).toEqual([]);
-      const reveal = registeredRevealer();
-      await reveal();
-      await reveal();
+    expect(layoutCommands()).toEqual([]);
+    const reveal = registeredRevealer();
+    await reveal();
+    await reveal();
 
-      expect(registration.currentContainer).toBe(
-        savedContainer ?? 'workbench.view.extension.varro'
-      );
-      expect(layoutCommands()).toEqual([['varro.chat.focus'], ['varro.chat.focus']]);
-      expect(getCommandsMock).not.toHaveBeenCalled();
-      expect(globalState.update).not.toHaveBeenCalled();
-    }
-  );
+    expect(layoutCommands()).toEqual([['varro.chat.focus'], ['varro.chat.focus']]);
+    expect(getCommandsMock).not.toHaveBeenCalled();
+    expect(globalState.update).not.toHaveBeenCalled();
+  });
 
   it.each(primarySidebarHosts)(
     'recovers a hidden secondary view in %s after a persisted migration',

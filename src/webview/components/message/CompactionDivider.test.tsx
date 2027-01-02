@@ -153,22 +153,31 @@ describe('CompactionDivider', () => {
     expect(time?.classList.contains('is-visible')).toBe(false);
   });
 
-  it('keeps the timestamp visible when configured', () => {
+  it.each([
+    { auto: true, visible: '.message-compaction-divider.is-completion-time-visible time' },
+    { auto: false, visible: '.message-sent-time.is-visible' },
+  ])('keeps the timestamp visible when configured, auto=$auto', ({ auto, visible }) => {
+    const timestamp = new Date(2026, 0, 2, 13, 45).getTime();
     cleanup = render(
       () =>
         CompactionDivider({
-          part: compactionPart({ auto: true }),
-          timestamp: 1_000,
+          part: compactionPart({ auto }),
+          timestamp,
           showTimestamp: true,
         }),
       container!
     );
     flushSolid();
 
-    expect(
-      container
-        ?.querySelector('.message-compaction-divider')
-        ?.classList.contains('is-completion-time-visible')
-    ).toBe(true);
+    const expectVisible = () => {
+      const time = container!.querySelector<HTMLTimeElement>(visible);
+      expect(time?.textContent).toMatch(/^(?:13|0?1):45/);
+      expect(Date.parse(time!.dateTime)).toBe(timestamp);
+    };
+    expectVisible();
+
+    container!.firstElementChild!.dispatchEvent(new MouseEvent('mouseleave'));
+    flushSolid();
+    expectVisible();
   });
 });

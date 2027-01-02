@@ -2458,7 +2458,6 @@ describe('ContextProvider', () => {
     vscodeMock.workspace.getWorkspaceFolder.mockReturnValue(
       vscodeMock.workspace.workspaceFolders[0]
     );
-    vscodeMock.workspace.asRelativePath = vi.fn(() => 'src/app.ts');
     vscodeMock.languages.getDiagnostics.mockReturnValue([
       {
         severity: DiagnosticSeverity.Error,
@@ -2688,6 +2687,7 @@ describe('ContextProvider', () => {
     };
     vscodeMock.workspace.workspaceFolders = [first, second];
     vscodeMock.workspace.getWorkspaceFolder.mockReturnValue(first);
+    vscodeMock.workspace.asRelativePath.mockReturnValue('app.ts');
     vscodeMock.languages.getDiagnostics.mockReturnValue([
       {
         severity: DiagnosticSeverity.Error,

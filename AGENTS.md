@@ -39,6 +39,7 @@ Follow [OpenCode version bumps](docs/opencode-version-bumps.md) and [demo record
 
 After code changes run `npm run lint` (fix), `npm run fmt`, the narrowest relevant tests,
 `npm run typecheck` if types changed, then `npm run typecheck:suggestions`. Report every command and result.
+Follow [writing tests](docs/development.md#writing-tests): a test must fail when the behavior in its title breaks.
 Colocate `*.test.ts`/`*.test.tsx` (`npm run test -- <path>`). Use `e2e/tests/*.spec.ts` for `npm run test:e2e -- <path>`.
 Check layer changes with `npm run check:architecture` and documentation with `npm run test -- scripts/docs-links.test.mjs`.
 

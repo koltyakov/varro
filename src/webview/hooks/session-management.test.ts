@@ -685,22 +685,35 @@ describe('session management helpers', () => {
   });
 
   it('reloads the recycle bin when emptying it fails part way', async () => {
-    const loadRecycleBin = vi.fn(async () => {});
+    const entry = (id: string): RecycleBinEntry => ({
+      rootID: id,
+      deletedAt: 1,
+      expiresAt: 2,
+      root: session(id),
+      sessions: [session(id)],
+    });
+    let remoteEntries = [entry('session-1'), entry('session-2')];
+    let shownEntries = remoteEntries;
     const setError = vi.fn();
 
     await emptyRecycleBinWithDependencies(
       {
-        emptyRecycleBin: vi.fn().mockRejectedValue(new Error('busy')),
-        loadRecycleBin,
+        emptyRecycleBin: async () => {
+          remoteEntries = remoteEntries.slice(1);
+          throw new Error('busy');
+        },
+        loadRecycleBin: async () => {
+          shownEntries = remoteEntries;
+        },
         clearDeletedSessionState: vi.fn(),
         setError,
         logError: vi.fn(),
       },
-      []
+      shownEntries
     );
 
     expect(setError).toHaveBeenCalledWith('busy');
-    expect(loadRecycleBin).toHaveBeenCalledOnce();
+    expect(shownEntries.map((item) => item.rootID)).toEqual(['session-2']);
   });
 
   it('keeps the state of a chat that the host declined to delete', async () => {
@@ -768,14 +781,16 @@ describe('session management helpers', () => {
 
       const result = await forkSessionWithDependencies(
         {
-          getActiveSessionId: () => 'session-1',
+          // Another chat is open, with its own model and mode.
+          getActiveSessionId: () => 'session-2',
           getWorkspaceGeneration: () => 0,
           getNewChatDraftGeneration: () => 0,
           forkRemoteSession,
-          getEffectiveSessionModel: () => sourceModel,
+          getEffectiveSessionModel: (id) =>
+            id === 'session-1' ? sourceModel : { providerID: 'anthropic', modelID: 'claude' },
           setSelectedModel,
           publishSessionModel,
-          getPermissionModeForSession: () => 'full',
+          getPermissionModeForSession: (id) => (id === 'session-1' ? 'full' : 'auto'),
           setPermissionModeForSession,
           setPendingSessionPermissionMode,
           persistConfirmedPermissionModeForSession,

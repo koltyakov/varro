@@ -313,11 +313,9 @@ describe('Ralph verification provenance', () => {
     harness.listMessages.mockResolvedValue(messages);
     settlePromptsViaIdle(harness, { immediate: true });
     await harness.runner.start(createConfig({ iterations: 1 }));
-    expect(harness.store.getRun('manager-1')?.iterations[0]).toMatchObject({
-      status: 'passed',
-      verification: { lint: 'pass' },
-      verificationEvidence: {},
-    });
+    const iteration = harness.store.getRun('manager-1')?.iterations[0];
+    expect(iteration).toMatchObject({ status: 'passed', verification: { lint: 'pass' } });
+    expect(iteration?.verificationEvidence).toStrictEqual({});
     expect(harness.createSession).toHaveBeenCalledTimes(1);
   });
 });

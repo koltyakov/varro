@@ -1,5 +1,7 @@
 /* oxlint-disable anti-slop/no-module-mocking -- Keep the expected failures out of the test output. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readPermissionRules } from '../shared/permission-rules';
+import { asRecord } from '../shared/type-utils';
 import type { OpenCodeServer } from './server';
 
 const mocks = vi.hoisted(() => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -116,12 +118,16 @@ describe('DictationPolishService', () => {
     expect(request).toHaveBeenCalledWith(
       'POST',
       '/session',
-      expect.objectContaining({
-        metadata: { varroInternal: 'dictation-polish' },
-        permission: expect.arrayContaining([{ permission: '*', pattern: '*', action: 'deny' }]),
-      }),
+      expect.objectContaining({ metadata: { varroInternal: 'dictation-polish' } }),
       { directory: '/repo' }
     );
+    const session = asRecord(request.mock.calls.find(([, path]) => path === '/session')?.[2]);
+    const rules = readPermissionRules(session?.permission);
+    expect(rules).toContainEqual({ permission: '*', pattern: '*', action: 'deny' });
+    // The only exception returns the answer.
+    expect(rules.filter((rule) => rule.action !== 'deny')).toEqual([
+      { permission: 'StructuredOutput', pattern: '*', action: 'allow' },
+    ]);
     expect(calls().at(-1)).toBe('DELETE /session/helper');
     expect(hidden.isHidden('helper')).toBe(true);
   });

@@ -109,7 +109,7 @@
     "dompurify": "3.5.3",
     "highlight.js": "11.13.0",
     "jsonc-parser": "3.3.1",
-    "katex": "0.19.6",
+    "katex": "0.19.8",
     "marked": "18.4.5",
     "mermaid": "^13.0.0",
     "solid-js": "2.0.6"
@@ -127,7 +127,7 @@
     "esbuild": "0.28.2",
     "iconoir": "7.12.2",
     "jsdom": "31.3.0",
-    "material-icon-theme": "5.41.0",
+    "material-icon-theme": "5.42.0",
     "oxfmt": "0.85.0",
     "oxlint": "1.100.0",
     "oxlint-plugin-anti-slop": "github:dmmulroy/anti-slop#v0.1.2",
@@ -140,13 +140,13 @@
   },
   "overrides": {
     "@azure/identity": {
-      "@azure/msal-node": "7.2.5"
+      "@azure/msal-node": "7.2.6"
     },
     "@opencode-ai/sdk": {
       "cross-spawn": "7.1.2"
     },
     "@vscode/vsce": {
-      "minimatch": "11.0.31"
+      "minimatch": "11.0.33"
     }
   },
   "contributes": {

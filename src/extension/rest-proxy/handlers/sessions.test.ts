@@ -1,5 +1,7 @@
 /* oxlint-disable anti-slop/no-unknown-returns, anti-slop/require-safety-comment-for-type-assertion -- These proxy tests deliberately exercise malformed HTTP payloads and partial VS Code and service boundaries. */
 import {
+  deferred,
+  settle,
   workspaceContext,
   createCallbacks,
   serverWith,
@@ -578,36 +580,43 @@ describe('RestProxy sessions', () => {
       directory: '/repo',
       title: 'Running session',
     };
+    const abort = deferred<boolean>();
     const serverRequest = vi.fn(async (method: string, path: string) => {
       if (method === 'GET' && path === '/session/status') {
         return { 'running-session': { type: 'busy' } };
       }
       if (method === 'GET' && path === '/session?limit=1000000') return [runningSession];
-      if (method === 'POST' && path === '/session/running-session/abort') return true;
+      if (method === 'POST' && path === '/session/running-session/abort') return abort.promise;
       throw new Error(`Unexpected request: ${method} ${path}`);
     });
     const sessionTrash = {
       ...createCallbacks().sessionTrash,
       moveToTrash: vi.fn(() => Promise.resolve({ sessions: [runningSession] })),
     };
-    const { proxy } = createProxy({
+    const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
       sessionTrash: sessionTrash as never,
     });
 
-    await proxy.handleRequest(
+    const recycled = proxy.handleRequest(
       makePayload(116, 'DELETE', '/session/running-session?directory=%2Frepo')
     );
 
-    expect(serverRequest).toHaveBeenCalledWith(
-      'POST',
-      '/session/running-session/abort',
-      { hold: true },
-      expect.objectContaining({ directory: '/repo' })
+    await settle(() =>
+      expect(serverRequest).toHaveBeenCalledWith(
+        'POST',
+        '/session/running-session/abort',
+        { hold: true },
+        expect.objectContaining({ directory: '/repo' })
+      )
     );
-    expect(serverRequest.mock.invocationCallOrder.at(-1)).toBeLessThan(
-      sessionTrash.moveToTrash.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER
-    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(sessionTrash.moveToTrash).not.toHaveBeenCalled();
+
+    abort.resolve(true);
+    await recycled;
+    expect(sessionTrash.moveToTrash).toHaveBeenCalledWith('running-session', [runningSession]);
+    expectApiResponse(callbacks, { id: 116, data: true });
   });
 
   it.each([

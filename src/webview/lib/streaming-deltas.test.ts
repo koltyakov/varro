@@ -158,20 +158,18 @@ describe('createStreamingDeltaQueue', () => {
   });
 
   it('takeAll resets flushScheduled so next scheduleFlush queues again', () => {
-    const { scheduleFrame, drain } = captureSchedule();
-    const flush = vi.fn();
-    const q = createStreamingDeltaQueue(flush, scheduleFrame);
+    const { scheduleFrame, pendingCount } = captureSchedule();
+    const q = createStreamingDeltaQueue(vi.fn(), scheduleFrame);
 
     q.set(textDelta({ messageId: 'm1', partId: 'p1', text: 'a' }));
     q.scheduleFlush();
-    drain();
-    expect(flush).toHaveBeenCalledTimes(1);
+    expect(pendingCount()).toBe(1);
 
+    // Taking the deltas early leaves the first frame pending.
     q.takeAll();
     q.set(textDelta({ messageId: 'm2', partId: 'p2', text: 'b' }));
     q.scheduleFlush();
-    drain();
-    expect(flush).toHaveBeenCalledTimes(2);
+    expect(pendingCount()).toBe(2);
   });
 });
 

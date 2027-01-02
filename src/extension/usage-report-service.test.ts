@@ -550,8 +550,9 @@ describe('UsageReportService', () => {
         processed: index * 1000,
       });
     }
+    await vi.advanceTimersByTimeAsync(49_999);
     expect(worker.terminate).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(50_000);
+    await vi.advanceTimersByTimeAsync(1);
     await rejected;
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -1084,9 +1085,9 @@ describe('UsageReportService', () => {
 
   it('sorts by prompts then total tokens descending and omits zero-token models', async () => {
     const usage = [
-      assistant('large', NOW.getTime(), {
-        modelID: 'large',
-        tokens: tokenDetails(3_000),
+      assistant('small', NOW.getTime(), {
+        modelID: 'alpha-small',
+        tokens: tokenDetails(20),
       }),
       assistant('frequent-1', NOW.getTime(), {
         modelID: 'frequent',
@@ -1096,9 +1097,9 @@ describe('UsageReportService', () => {
         modelID: 'frequent',
         tokens: tokenDetails(10),
       }),
-      assistant('small', NOW.getTime(), {
-        modelID: 'small',
-        tokens: tokenDetails(20),
+      assistant('large', NOW.getTime(), {
+        modelID: 'zeta-large',
+        tokens: tokenDetails(3_000),
       }),
       assistant('zero', NOW.getTime(), {
         modelID: 'zero',
@@ -1118,8 +1119,8 @@ describe('UsageReportService', () => {
 
     const section = reportSection(reportContent(), 'Today');
     const frequentIndex = section.indexOf('| provider-a | frequent |');
-    const largeIndex = section.indexOf('| provider-a | large |');
-    const smallIndex = section.indexOf('| provider-a | small |');
+    const largeIndex = section.indexOf('| provider-a | zeta-large |');
+    const smallIndex = section.indexOf('| provider-a | alpha-small |');
     expect(frequentIndex).toBeGreaterThan(-1);
     expect(largeIndex).toBeGreaterThan(frequentIndex);
     expect(smallIndex).toBeGreaterThan(largeIndex);

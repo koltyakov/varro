@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-known-value-widening, anti-slop/no-module-mocking, anti-slop/no-runtime-typeof, anti-slop/no-shape-in-symbol-names, anti-slop/no-unknown-parameters, anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion -- These tests model malformed transport payloads and inspect module-boundary calls with minimal service fixtures. */
 import type * as vscode from 'vscode';
 import type * as nodeFsPromises from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import packageJson from '../../package.json';
@@ -373,7 +374,8 @@ describe('CommitMessageService', () => {
     async (native) => {
       const trace = vi.spyOn(extensionConfig, 'readPromptTrace').mockReturnValue(true);
       configurePromptTrace(extensionConfig.readPromptTrace);
-      setGitRepositories([createRepository()]);
+      const repository = createRepository('/repo-b');
+      setGitRepositories([createRepository('/repo-a'), repository]);
       const request = createRequest();
       const original = request.getMockImplementation()!;
       request.mockImplementation((...args) => {
@@ -388,18 +390,18 @@ describe('CommitMessageService', () => {
           { request, apiVersion: native ? 2 : 1 },
           createHiddenSessions(),
           async () => {},
-          () => '/repo',
+          () => '/repo-a',
           () => ({ providerID: 'openai', modelID: 'active-chat-model' })
         );
-        await service.generate();
+        await service.generate({ rootUri: repository.rootUri } as vscode.SourceControl);
         const body = requestBody(request, native ? '/api/experimental/generate' : '/message?');
-        expect(body).toMatchObject({
-          [native ? 'prompt' : 'system']: expect.stringMatching(
-            /^VARRO_TRACE_V1 \{"purpose":"commit-message","workspaceID":"[a-f0-9]{64}"/
-          ),
+        const [header] = String(body?.[native ? 'prompt' : 'system']).split('\n');
+        expect(header).toMatch(/^VARRO_TRACE_V1 \{/);
+        expect(JSON.parse(header!.slice('VARRO_TRACE_V1 '.length))).toEqual({
+          purpose: 'commit-message',
+          workspaceID: createHash('sha256').update('/repo-b').digest('hex'),
+          helperSessionID: native ? undefined : 'helper-1',
         });
-        expect(body?.[native ? 'prompt' : 'system']).not.toContain('"sessionID"');
-        if (!native) expect(body?.system).toContain('"helperSessionID":"helper-1"');
       } finally {
         trace.mockRestore();
         configurePromptTrace(() => false);

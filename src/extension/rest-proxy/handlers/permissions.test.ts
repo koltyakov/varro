@@ -26,6 +26,7 @@ import type { Persistence } from '../../../shared/persistence';
 describe('RestProxy permissions', () => {
   it('routes leased auto-approve judge requests after server startup', async () => {
     const judgeResult = { decision: 'allow' as const, reason: 'safe' };
+    const startup = deferred<string>();
     const serverRequest = vi.fn((method: string, path: string) => {
       if (method === 'GET' && path === '/session/session-1?directory=%2Frepo') {
         return Promise.resolve({ id: 'session-1', directory: '/repo' });
@@ -34,6 +35,7 @@ describe('RestProxy permissions', () => {
     });
     const { proxy, callbacks } = createProxy({
       getStatus: vi.fn(() => ({ state: 'stopped' as const })),
+      ensureServerStarted: vi.fn(() => startup.promise),
       server: serverWith(serverRequest),
       autoApproveJudge: {
         judge: vi.fn(() => Promise.resolve(judgeResult)),
@@ -41,7 +43,7 @@ describe('RestProxy permissions', () => {
       },
     });
 
-    await proxy.handleRequest({
+    const request = proxy.handleRequest({
       ...makePayload(81, 'POST', '/varro/permission/judge', {
         permission: { id: 'perm-1', type: 'bash', sessionID: 'session-1' },
         model: { providerID: 'openai', modelID: 'gpt-4.1' },
@@ -49,8 +51,14 @@ describe('RestProxy permissions', () => {
       }),
       permissionAutomationLease: 0,
     });
-
+    // Every mock answers at once, so a request that does not wait is done after this turn.
+    await new Promise((resolve) => setImmediate(resolve));
     expect(callbacks.ensureServerStarted).toHaveBeenCalledOnce();
+    expect(serverRequest).not.toHaveBeenCalled();
+    expect(callbacks.autoApproveJudge.judge).not.toHaveBeenCalled();
+
+    startup.resolve('http://127.0.0.1:4096');
+    await request;
     expect(callbacks.autoApproveJudge.judge).toHaveBeenCalledWith(
       {
         permission: { id: 'perm-1', type: 'bash', sessionID: 'session-1' },

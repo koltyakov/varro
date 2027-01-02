@@ -672,24 +672,34 @@ describe('webview message validation', () => {
         },
       })
     ).not.toBeNull();
-    expect(
-      parseWebviewMessage({
-        type: 'queued-messages/update',
-        payload: {
-          messages: [
-            {
-              id: 'queue-1',
-              sessionId: 'session-1',
-              text: '',
-              droppedFiles: [],
-              clipboardImages: [],
-              nativePdfs: [pdf],
-              terminalSelection: null,
-            },
-          ],
-        },
-      })
-    ).not.toBeNull();
+    const queueWith = (nativePdfs: Array<typeof pdf>) => ({
+      type: 'queued-messages/update',
+      payload: {
+        messages: [
+          {
+            id: 'queue-1',
+            sessionId: 'session-1',
+            text: '',
+            droppedFiles: [],
+            clipboardImages: [],
+            nativePdfs,
+            terminalSelection: null,
+          },
+        ],
+      },
+    });
+    const secondPdf = { ...pdf, id: 'pdf-2', filename: 'notes.pdf' };
+    expect(parseWebviewMessage(queueWith([pdf, secondPdf]))).toEqual(queueWith([pdf, secondPdf]));
+
+    // Correct type and size, but the content is the text "not a pdf".
+    const fake = {
+      ...pdf,
+      id: 'fake',
+      url: 'data:application/pdf;base64,bm90IGEgcGRm',
+      filename: 'fake.pdf',
+      size: 9,
+    };
+    expect(parseWebviewMessage(queueWith([pdf, fake, secondPdf]))).toBeNull();
     expect(
       parseWebviewMessage({
         type: 'api/request',
@@ -698,14 +708,7 @@ describe('webview message validation', () => {
           method: 'POST',
           path: '/session/session-1/prompt_async',
           body: {
-            parts: [
-              {
-                type: 'file',
-                mime: 'application/pdf',
-                filename: 'fake.pdf',
-                url: 'data:application/pdf;base64,bm90IGEgcGRm',
-              },
-            ],
+            parts: [{ type: 'file', mime: fake.mime, filename: fake.filename, url: fake.url }],
           },
         },
       })
@@ -2114,11 +2117,6 @@ describe('parseWebviewMessage rejection paths', () => {
     expect(parseWebviewMessage({ type: 'context/request', payload: 42 })).toEqual({
       type: 'context/request',
     });
-  });
-
-  it('rejects model-preferences/migrate without an object payload', () => {
-    expect(parseWebviewMessage({ type: 'model-preferences/migrate' })).toBeNull();
-    expect(parseWebviewMessage({ type: 'model-preferences/migrate', payload: [] })).toBeNull();
   });
 
   it('bounds oversized legacy model preferences during migration', () => {

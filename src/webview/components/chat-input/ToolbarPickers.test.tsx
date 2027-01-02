@@ -417,13 +417,21 @@ describe('ToolbarPickers', () => {
 
     toggleButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
-    options[2]?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    flushSolid();
+    for (const [name, mode] of [
+      ['Full access', 'full'],
+      ['Default', 'default'],
+      ['Auto approve', 'auto'],
+    ] as const) {
+      onSelect.mockClear();
+      const option = [...options].find((item) => item.textContent?.startsWith(name));
+      option?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      flushSolid();
+      expect(onSelect, name).toHaveBeenCalledExactlyOnceWith(mode);
+    }
     popoverRef?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     flushSolid();
 
     expect(onToggle).toHaveBeenCalledOnce();
-    expect(onSelect).toHaveBeenCalledWith('full');
     expect(parentClick).toHaveBeenCalledTimes(1);
   });
 

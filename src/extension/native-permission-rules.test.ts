@@ -68,6 +68,8 @@ describe('resolveAgentPermissionEffect', () => {
     [['git fetch origin', 'npm test'], 'ask'],
   ])('combines the last match for %j as %s', (resources, effect) => {
     expect(resolveAgentPermissionEffect(gitRules, 'shell', resources)).toBe(effect);
+    // The strictest result wins wherever its resource is listed.
+    expect(resolveAgentPermissionEffect(gitRules, 'shell', resources.toReversed())).toBe(effect);
   });
 
   it('follows a later agent rule over an earlier configured grant', () => {

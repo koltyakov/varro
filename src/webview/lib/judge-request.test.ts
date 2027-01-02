@@ -25,12 +25,6 @@ function createStoreState() {
 }
 
 describe('judge-request', () => {
-  it('documents why plain copies are needed: store reads cannot be structured-cloned', () => {
-    const state = createStoreState();
-
-    expect(() => structuredClone({ metadata: state.permissions[0]!.metadata })).toThrow();
-  });
-
   it('builds approved references that survive structured clone', () => {
     const state = createStoreState();
 

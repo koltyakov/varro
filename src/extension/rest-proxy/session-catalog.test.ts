@@ -761,7 +761,7 @@ describe('RestProxy session-catalog', () => {
       }
       throw new Error(`Unexpected path: ${path}`);
     });
-    const { proxy } = createProxy({
+    const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
       sessionState: callbackPart('sessionState', {
         getSessionWorkspaceMatch: vi.fn(() => undefined),
@@ -775,6 +775,7 @@ describe('RestProxy session-catalog', () => {
     await request;
 
     expect(peakLookups).toBe(4);
+    expectApiResponse(callbacks, { id: 224, data: permissions });
   });
 
   it('uses each root session snapshot to filter aggregate statuses', async () => {

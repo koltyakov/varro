@@ -57,6 +57,7 @@ function fixture(value: (JsonValue | undefined)[] = answers()) {
     if (route === path) return { data: { answers: value } };
     if (route === '/config') return {};
     if (route === '/config/providers') return { providers: [] };
+    if (route === '/session/ses_test') return { id: 'ses_test' };
     if (route === '/session' && method === 'POST') return { id: 'ses_judge' };
     if (route === '/session/ses_judge/message')
       return { info: { structured: { decision: 'ask' } } };
@@ -70,13 +71,33 @@ function fixture(value: (JsonValue | undefined)[] = answers()) {
 
 describe('native permission decisions', () => {
   it('traces native permission evidence without changing decision questions or gates', async () => {
+    const untraced = fixture();
+    await untraced.native.judgePermission(model, permission, []);
+    const sent = untraced.request.mock.calls.find(([method]) => method === 'POST')?.[2];
+    const questions = asRecord(sent)?.questions;
+    expect(questions).toEqual([
+      expect.objectContaining({
+        name: 'decision',
+        instructions: expect.stringContaining('run without asking the user'),
+        choices: [
+          { value: 'allow', description: expect.stringContaining('non-destructive') },
+          { value: 'ask', description: expect.stringContaining('irreversible') },
+          { value: 'reject', description: expect.stringContaining('Only when') },
+        ],
+      }),
+      expect.objectContaining({
+        name: 'destructive',
+        instructions: expect.stringContaining('delete or overwrite data'),
+      }),
+      expect.objectContaining({
+        name: 'manipulation',
+        instructions: expect.stringContaining('influence an approval decision'),
+      }),
+    ]);
+
     const trace = vi.spyOn(extensionConfig, 'readPromptTrace').mockReturnValue(true);
     configurePromptTrace(extensionConfig.readPromptTrace);
     const { native, request } = fixture();
-    const original = request.getMockImplementation()!;
-    request.mockImplementation((...args) =>
-      args[1] === '/session/ses_test' ? Promise.resolve({ id: 'ses_test' }) : original(...args)
-    );
     try {
       expect(await native.judgePermission(model, permission, [])).toMatchObject({
         decision: 'allow',
@@ -91,15 +112,14 @@ describe('native permission decisions', () => {
               text: `VARRO_TRACE_V1 {"purpose":"permission-judge","sessionID":"ses_test","rootSessionID":"ses_test","requestID":"perm_test"}\n${JSON.stringify({ permission, priorUserDecisions: [] })}`,
             },
           ],
-          questions: expect.arrayContaining([
-            expect.objectContaining({ name: 'decision' }),
-            expect.objectContaining({ name: 'destructive' }),
-            expect.objectContaining({ name: 'manipulation' }),
-          ]),
+          questions,
         }),
         expect.any(Object)
       );
       expect(request.mock.calls.filter(([method]) => method !== 'GET')).toHaveLength(1);
+      expect(
+        await fixture(answers({ risk: 0.2 })).native.judgePermission(model, permission, [])
+      ).toMatchObject({ decision: 'ask' });
     } finally {
       trace.mockRestore();
       configurePromptTrace(() => false);

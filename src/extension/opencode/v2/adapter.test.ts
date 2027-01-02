@@ -2271,21 +2271,20 @@ describe('v2 provider disconnect', () => {
             connections: [
               { id: 'cred-1', type: 'credential' },
               { id: 'env-1', type: 'environment' },
+              { id: 'cred-2', type: 'credential' },
             ],
           },
         };
-      if (method === 'DELETE' && path === '/api/credential/cred-1') return true;
+      if (method === 'DELETE' && path.startsWith('/api/credential/')) return true;
       throw new Error(`Unexpected request: ${method} ${path}`);
     });
     const adapter = new OpenCodeV2Adapter(wire);
 
     await expect(adapter.request('DELETE', '/auth/openai', undefined)).resolves.toBe(true);
-    expect(wire).toHaveBeenCalledWith(
-      'DELETE',
-      '/api/credential/cred-1',
-      undefined,
-      expect.anything()
-    );
+    const deleted = wire.mock.calls
+      .filter(([method]) => method === 'DELETE')
+      .map(([, path]) => path);
+    expect(deleted.toSorted()).toEqual(['/api/credential/cred-1', '/api/credential/cred-2']);
   });
 
   it('still explains when only environment connections keep a provider available', async () => {
@@ -4238,18 +4237,20 @@ describe('v2 transcript and permission projection', () => {
   });
 
   it('commits a staged rewind and returns the refreshed session', async () => {
-    const calls: string[] = [];
+    let committed = false;
     const adapter = new OpenCodeV2Adapter(async (method, path) => {
-      calls.push(`${method} ${path}`);
-      if (method === 'POST' && path === '/api/session/ses_one/revert/commit') return undefined;
+      if (method === 'POST' && path === '/api/session/ses_one/revert/commit') {
+        committed = true;
+        return undefined;
+      }
       if (method === 'GET' && path === '/api/session/ses_one')
         return {
           data: {
             id: 'ses_one',
             projectID: 'project-1',
             location: { directory: '/repo' },
-            title: 'Session',
-            time: { created: 1, updated: 2 },
+            title: committed ? 'After the rewind' : 'Before the rewind',
+            time: { created: 1, updated: committed ? 3 : 2 },
           },
         };
       return { data: [] };
@@ -4257,11 +4258,7 @@ describe('v2 transcript and permission projection', () => {
 
     await expect(
       adapter.request('POST', '/session/ses_one/revert-commit', undefined)
-    ).resolves.toMatchObject({ id: 'ses_one' });
-    expect(calls.slice(0, 2)).toEqual([
-      'POST /api/session/ses_one/revert/commit',
-      'GET /api/session/ses_one',
-    ]);
+    ).resolves.toMatchObject({ id: 'ses_one', title: 'After the rewind', time: { updated: 3 } });
   });
 
   it.each([true, undefined])(

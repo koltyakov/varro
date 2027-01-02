@@ -1896,19 +1896,29 @@ describe('SessionSendOperations', () => {
     flushSolid();
     const sendAsync = vi.fn<SendAsync>(async () => {});
     const ensureSessionPermission = vi.fn(async () => true);
-    const operations = createOperations(sendAsync, ensureSessionPermission);
-
-    await operations.sendMessage('retry queued prompt', {
-      messageId: 'msg_queued_retry',
+    const syncSessionMcps = vi.fn(async () => {});
+    const operations = createOperations(sendAsync, ensureSessionPermission, { syncSessionMcps });
+    const target = {
       targetSessionId: 'session-1',
       workspaceDirectory: '/repo-a',
-      queuedMessageDispatch: { itemId: 'queue-1', lease: 3 },
       preserveComposer: true,
+    };
+
+    await operations.sendMessage('direct prompt', { ...target, messageId: 'msg_direct' });
+    flushSolid();
+    expect(ensureSessionPermission).toHaveBeenCalledOnce();
+    expect(syncSessionMcps).toHaveBeenCalledOnce();
+
+    await operations.sendMessage('retry queued prompt', {
+      ...target,
+      messageId: 'msg_queued_retry',
+      queuedMessageDispatch: { itemId: 'queue-1', lease: 3 },
     });
     flushSolid();
 
-    expect(ensureSessionPermission).not.toHaveBeenCalled();
-    expect(sendAsync).toHaveBeenCalledWith(
+    expect(ensureSessionPermission).toHaveBeenCalledOnce();
+    expect(syncSessionMcps).toHaveBeenCalledOnce();
+    expect(sendAsync).toHaveBeenLastCalledWith(
       'session-1',
       expect.objectContaining({ messageID: 'msg_queued_retry' }),
       { directory: '/repo-a' }

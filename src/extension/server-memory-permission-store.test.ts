@@ -8,13 +8,16 @@ import { logger } from './logger';
 vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
 
 function storage(initial?: unknown) {
-  let stored = initial;
+  // Installed versions already store approvals under this key.
+  const stored = new Map<string, unknown>([['varro.serverMemoryPermissions', initial]]);
   return fixture<Persistence>({
-    get: () => structuredClone(stored),
-    set: vi.fn((_key: string, value: unknown) => {
-      stored = structuredClone(value);
+    get: (key: string) => structuredClone(stored.get(key)),
+    set: vi.fn((key: string, value: unknown) => {
+      stored.set(key, structuredClone(value));
     }),
-    remove: vi.fn(),
+    remove: vi.fn((key: string) => {
+      stored.delete(key);
+    }),
   });
 }
 
@@ -62,6 +65,8 @@ describe('saved permission observations', () => {
   });
 
   it('rejects malformed storage and never restores legacy allowances', () => {
+    const valid = storage([{ server: 'server', rule }]);
+    expect(new ServerMemoryPermissionStore(valid).get('server', 'project-1')).toEqual([rule]);
     for (const value of [
       null,
       {},

@@ -1326,11 +1326,15 @@ describe('QuestionPrompt single-select', () => {
     renderQuestionPrompt(request());
     flushSolid();
 
-    const event = pressKey(optionByLabel('Option A'), 'Enter');
-    flushSolid();
+    for (const key of ['Enter', ' ']) {
+      for (const checked of ['true', 'false']) {
+        const event = pressKey(optionByLabel('Option A'), key);
+        flushSolid();
 
-    expect(event.defaultPrevented).toBe(true);
-    expect(optionByLabel('Option A').getAttribute('aria-checked')).toBe('true');
+        expect(event.defaultPrevented).toBe(true);
+        expect(optionByLabel('Option A').getAttribute('aria-checked')).toBe(checked);
+      }
+    }
   });
 
   it('ignores keys other than Enter and Space on an option', () => {

@@ -133,17 +133,21 @@ describe('pinned provider limit status bar', () => {
 
   it('follows custom provider order and puts hidden providers last without sorting by alias', async () => {
     mocks.configuration.displayMode = 'all';
-    const { bar, preferences } = setup();
+    const { bar, preferences } = setup({ anthropic: 'Zed', openai: 'Work' });
     preferences.providerOrder = ['anthropic', 'openai'];
     bar.updateConnection('/repo');
-    await settle(() => expect(mocks.item.text).toMatch(/^Anthropic:/));
+    const customOrder = 'Zed: 5h 50%, w 78% · Work: 5h 50%, w 78%';
+    const anthropicLast = 'Work: 5h 50%, w 78% · Zed: 5h 50%, w 78%';
+    await settle(() => expect(mocks.item.text).toBe(customOrder));
     preferences.hiddenProviders = ['anthropic'];
     bar.preferencesChanged();
-    expect(mocks.item.text).toMatch(/^Work:/);
+    expect(mocks.item.text).toBe(anthropicLast);
     preferences.hiddenProviders = [];
+    bar.preferencesChanged();
+    expect(mocks.item.text).toBe(customOrder);
     preferences.hiddenModels = ['anthropic:claude'];
     bar.preferencesChanged();
-    expect(mocks.item.text).toMatch(/^Work:/);
+    expect(mocks.item.text).toBe(anthropicLast);
   });
 
   it('shows each window reset estimate in details only and updates it with live quotas', async () => {

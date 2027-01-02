@@ -456,8 +456,10 @@ describe('sendMessage', () => {
         })),
       })
     );
+    const rulesSaved = deferred<void>();
     clientMocks.sessionUpdate.mockImplementation(async (_id, body, options) => {
       if (options?.directory !== created.directory) throw new Error('404 Session not found');
+      await rulesSaved.promise;
       return { ...created, ...body };
     });
     clientMocks.varroSessionUpdatePermissionMode.mockImplementation(async () => {
@@ -466,14 +468,22 @@ describe('sendMessage', () => {
       return created;
     });
     clientMocks.sessionGet.mockResolvedValue(created);
-    clientMocks.sessionMessages.mockResolvedValue([]);
     clientMocks.sessionSendAsync.mockResolvedValue(undefined);
+    serveAcceptedPrompts();
 
-    expect(
-      await hookModule.sendMessage('List workspace projects', {
+    vi.useFakeTimers();
+    try {
+      const sending = hookModule.sendMessage('List workspace projects', {
         newSessionWorkspace: { scope: 'workspace', directory: '/workspace' },
-      })
-    ).toBe(true);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(clientMocks.sessionUpdate).toHaveBeenCalledOnce();
+      expect(clientMocks.sessionSendAsync).not.toHaveBeenCalled();
+      rulesSaved.resolve();
+      expect(await sending).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
     flushSolid();
     expect(clientMocks.varroSessionUpdatePermissionMode).toHaveBeenCalledWith(created.id, 'full', {
       directory: '/workspace',
@@ -486,9 +496,6 @@ describe('sendMessage', () => {
         permission: expect.arrayContaining([{ permission: '*', pattern: '*', action: 'allow' }]),
       }),
       { directory: '/workspace' }
-    );
-    expect(clientMocks.sessionUpdate.mock.invocationCallOrder[0]).toBeLessThan(
-      clientMocks.sessionSendAsync.mock.invocationCallOrder[0]!
     );
     expect(clientMocks.sessionSendAsync).toHaveBeenCalledWith(
       created.id,

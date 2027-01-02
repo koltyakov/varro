@@ -124,10 +124,11 @@ describe('SidebarProvider session message responses', () => {
   );
 
   it('blocks automation when a server-confirmed permission mode is not durable', async () => {
+    let isDiskFull = true;
     const workspaceState = {
       get: vi.fn(() => undefined),
       update: vi.fn((key: string) =>
-        key === 'varro.sessionPermissionModes'
+        isDiskFull && key === 'varro.sessionPermissionModes'
           ? Promise.reject(new Error('disk full'))
           : Promise.resolve()
       ),
@@ -140,23 +141,34 @@ describe('SidebarProvider session message responses', () => {
       workspaceState: workspaceState as never,
     });
     const { posted } = attachTestView(provider);
-
-    await expect(
-      (
-        provider as unknown as {
-          updateConfirmedPermissionMode(sessionId: string, mode: 'full'): Promise<void>;
-        }
-      ).updateConfirmedPermissionMode('session-1', 'full')
-    ).rejects.toThrow('Permission mode was not saved');
-
-    expect(posted).toContainEqual({
+    const internals = provider as unknown as {
+      updateConfirmedPermissionMode(sessionId: string, mode: 'full'): Promise<void>;
+    };
+    const syncs = () =>
+      posted.filter((message) => asRecord(message)?.type === 'permission-modes/sync');
+    const blocked = {
       type: 'permission-modes/sync',
-      payload: {
-        modes: { 'session-1': 'default' },
-        recoveringSessionIds: ['session-1'],
-      },
+      payload: { modes: { 'session-1': 'default' }, recoveringSessionIds: ['session-1'] },
+    };
+
+    await expect(internals.updateConfirmedPermissionMode('session-1', 'full')).rejects.toThrow(
+      'Permission mode was not saved'
+    );
+
+    expect(syncs()).not.toEqual([]);
+    for (const sync of syncs()) expect(sync).toEqual(blocked);
+    const patches = server.request.mock.calls.filter(([method]) => method === 'PATCH');
+    expect(patches.at(-1)?.[2]).toMatchObject({
+      metadata: { varro: { permissionMode: 'default' } },
+      permission: getSafeDefaultPermissionRules(),
     });
-    expect(server.request).toHaveBeenCalledTimes(4);
+
+    isDiskFull = false;
+    await internals.updateConfirmedPermissionMode('session-1', 'full');
+    expect(syncs().at(-1)).toEqual({
+      type: 'permission-modes/sync',
+      payload: { modes: { 'session-1': 'full' } },
+    });
   });
 
   it('keeps remote metadata authoritative over a stale local migration', async () => {

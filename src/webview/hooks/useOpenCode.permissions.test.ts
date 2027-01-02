@@ -200,6 +200,18 @@ describe('useOpenCode permission and config flows', () => {
         expect(stateModule.state.permissions).toHaveLength(2);
         expect(clientMocks.varroJudgePermission).not.toHaveBeenCalled();
         expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+
+        clientMocks.sessionRespondPermission.mockResolvedValue(undefined);
+        await hookModule.respondPermission('session-1', 'perm-1', 'once');
+        flushSolid();
+        expect(stateModule.state.permissions.map((item) => item.id)).toEqual(['perm-event']);
+        await hookModule.respondPermission('session-1', 'perm-event', 'reject');
+        flushSolid();
+        expect(stateModule.state.permissions).toEqual([]);
+        expect(clientMocks.sessionRespondPermission.mock.calls).toEqual([
+          ['session-1', 'perm-1', 'once'],
+          ['session-1', 'perm-event', 'reject'],
+        ]);
       } finally {
         dispose();
         flushSolid();
@@ -3342,35 +3354,35 @@ describe('useOpenCode permission and config flows', () => {
     const serverEventHandlers = captureServerEventHandlers();
     configureReconciliationMocks();
     clientMocks.permissionList.mockResolvedValue([permissionListItem()]);
-    let resolveJudge: ((value: { decision: 'allow'; reason: string }) => void) | undefined;
-    clientMocks.varroJudgePermission.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveJudge = resolve;
-        })
-    );
+    const review = deferred<{ decision: 'allow'; reason: string }>();
+    clientMocks.varroJudgePermission.mockReturnValue(review.promise);
 
     const { stateModule, dispose } = await mountRuntimeInAutoMode();
+    vi.useFakeTimers();
 
     try {
       serverEventHandlers.get('server.connected')?.({});
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
-      await waitFor(() => expect(clientMocks.varroJudgePermission).toHaveBeenCalledTimes(1));
-      flushSolid();
+      expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+      expect(stateModule.state.permissions).toEqual([]);
 
       stateModule.setPermissionModeForSession('session-1', 'default');
       flushSolid();
-      resolveJudge?.({ decision: 'allow', reason: 'Allowed.' });
+      review.resolve({ decision: 'allow', reason: 'Allowed.' });
+      // Let the verdict run to completion, including any reply it would send.
+      await vi.advanceTimersByTimeAsync(0);
       flushSolid();
-
-      await Promise.resolve();
-      flushSolid();
-      await Promise.resolve();
-      flushSolid();
+      expect(stateModule.state.sessionAutoPermissionCounts['session-1']).toEqual({
+        inFlight: 0,
+        approved: 0,
+        rejected: 0,
+      });
       expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
     } finally {
       dispose();
       flushSolid();
+      vi.useRealTimers();
     }
   });
 

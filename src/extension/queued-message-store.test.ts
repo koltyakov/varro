@@ -197,6 +197,14 @@ describe('QueuedMessageStore', () => {
     const blocker = new Promise<void>((resolve) => {
       releaseBlocker = resolve;
     });
+    let releaseSnapshot!: () => void;
+    const snapshot = new Promise<void>((resolve) => {
+      releaseSnapshot = resolve;
+    });
+    let startSnapshot!: () => void;
+    const snapshotStarted = new Promise<void>((resolve) => {
+      startSnapshot = resolve;
+    });
     vi.mocked(persistence.set)
       .mockImplementationOnce(() => blocker)
       .mockImplementationOnce((key, value) => {
@@ -204,7 +212,9 @@ describe('QueuedMessageStore', () => {
       })
       .mockRejectedValueOnce(new Error('first queue write failed'))
       .mockRejectedValueOnce(new Error('second queue write failed'))
-      .mockImplementationOnce((key, value) => {
+      .mockImplementationOnce(async (key, value) => {
+        startSnapshot();
+        await snapshot;
         storage.set(key, value);
       })
       .mockImplementationOnce((key, value) => {
@@ -225,10 +235,15 @@ describe('QueuedMessageStore', () => {
     );
 
     releaseBlocker();
-    await expect(admission).resolves.toBe(true);
-    await Promise.all([blockingUpdate, removal, store.dispose()]);
+    const saving = snapshotStarted
+      .then(() => new Promise((resolve) => setImmediate(resolve)))
+      .then(() => 'saving');
+    await expect(Promise.race([admission, saving])).resolves.toBe('saving');
 
+    releaseSnapshot();
+    await expect(admission).resolves.toBe(true);
     expect(storage.get('varro.queuedMessages')).toEqual([{ ...second, messageId: 'message-2' }]);
+    await Promise.all([blockingUpdate, removal, store.dispose()]);
   });
 
   it('rolls back an owned queue removal when persistence fails', async () => {
@@ -350,6 +365,14 @@ describe('QueuedMessageStore', () => {
     expect(
       store.claimDispatch('editor-b', 'session-1', 'queue-1', isTestViewEligible)
     ).not.toBeNull();
+
+    // Once the first view owns the message again, only its new lease may send it.
+    await store.transferOwner('editor-b', 'editor-a');
+    const secondClaim = store.claimDispatch('editor-a', 'session-1', 'queue-1', isTestViewEligible);
+    const admit = (lease: number) =>
+      store.beginDispatchAdmission('editor-a', 'session-1', 'queue-1', lease, 2, 'message-1');
+    await expect(admit(firstClaim!.lease)).resolves.toBe(false);
+    await expect(admit(secondClaim!.lease)).resolves.toBe(true);
   });
 
   it('keeps an active admission exclusive through view release and ownership transfer', async () => {

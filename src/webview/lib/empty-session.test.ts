@@ -101,10 +101,11 @@ describe('shouldPruneEmptySession', () => {
   });
 
   it('returns false when isQueued returns true', () => {
-    const session = makeSession({ time: { created: 0, updated: 0 } });
-    expect(shouldPruneEmptySession(session, makeOptions({ isQueued: vi.fn(() => true) }))).toBe(
-      false
-    );
+    const queued = makeSession({ id: 'queued', time: { created: 0, updated: 0 } });
+    const other = makeSession({ id: 'other', time: { created: 0, updated: 0 } });
+    const options = makeOptions({ isQueued: vi.fn((id: string) => id === 'queued') });
+    expect(shouldPruneEmptySession(queued, options)).toBe(false);
+    expect(shouldPruneEmptySession(other, options)).toBe(true);
   });
 
   it('returns false when isAwaitingInput returns true', () => {

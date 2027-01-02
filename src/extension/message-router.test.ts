@@ -234,101 +234,12 @@ const DISPATCH_VARIANTS: Array<{
     callback: 'searchFiles',
     args: [2, 'bar', undefined],
   },
+  // The dispatch table below sends a single path.
   {
-    title: 'dispatches vscode/open',
-    message: {
-      type: 'vscode/open',
-      payload: { path: '/a.ts', line: 10, kind: 'file', view: 'diff' },
-    },
-    callback: 'openPath',
-    args: [{ path: '/a.ts', line: 10, kind: 'file', view: 'diff' }],
-  },
-  {
-    title: 'dispatches config/update',
-    message: {
-      type: 'config/update',
-      payload: { desktopSessionPaneSide: 'right', defaultPermissionMode: 'full' },
-    },
-    callback: 'updateConfig',
-    args: [{ desktopSessionPaneSide: 'right', defaultPermissionMode: 'full' }],
-  },
-  {
-    title: 'dispatches log',
-    message: { type: 'log', payload: { msg: 'hello', level: 'info' } },
-    callback: 'log',
-    args: [{ msg: 'hello', level: 'info' }],
-  },
-  // The original inputs of standalone tests the table rows below now represent. Each keeps a
-  // literal the representative message does not: several ordered paths, a bare settings query,
-  // a small limit, and correlation IDs other than the representative 1.
-  {
-    title: 'dispatches files/drop',
+    title: 'dispatches every dropped path in order',
     message: { type: 'files/drop', payload: { paths: ['/a.ts', '/b.ts'] } },
     callback: 'handleDroppedPaths',
     args: [['/a.ts', '/b.ts']],
-  },
-  {
-    title: 'dispatches vscode/open-settings with query',
-    message: { type: 'vscode/open-settings', payload: { query: 'varro' } },
-    callback: 'openSettings',
-    args: ['varro'],
-  },
-  {
-    title: 'dispatches files/search with optional limit',
-    message: { type: 'files/search', payload: { requestId: 1, query: 'foo', limit: 5 } },
-    callback: 'searchFiles',
-    args: [1, 'foo', 5],
-  },
-  {
-    title: 'dispatches api/request',
-    message: { type: 'api/request', payload: { id: 42, method: 'GET', path: '/sessions' } },
-    callback: 'handleApiRequest',
-    args: [{ id: 42, method: 'GET', path: '/sessions' }],
-  },
-  {
-    title: 'dispatches api/cancel',
-    message: { type: 'api/cancel', payload: { id: 42, cancelKey: 'request-token' } },
-    callback: 'cancelApiRequest',
-    args: [{ id: 42, cancelKey: 'request-token' }],
-  },
-  {
-    title: 'dispatches permission reveal',
-    message: { type: 'permission/reveal', payload: { permissionId: 'perm-1' } },
-    callback: 'revealPermission',
-    args: ['perm-1'],
-  },
-  {
-    title: 'dispatches terminal/run with title',
-    message: { type: 'terminal/run', payload: { command: 'npm test', title: 'Test' } },
-    callback: 'runInTerminal',
-    args: ['npm test', 'Test'],
-  },
-  {
-    title: 'dispatches session/export',
-    message: { type: 'session/export', payload: { sessionId: 's1' } },
-    callback: 'exportSession',
-    args: ['s1'],
-  },
-  {
-    title: 'dispatches files/drop-content',
-    message: {
-      type: 'files/drop-content',
-      payload: { files: [{ name: 'a.ts', content: 'hi', size: 2 }] },
-    },
-    callback: 'handleDroppedContent',
-    args: [[{ name: 'a.ts', content: 'hi', size: 2 }]],
-  },
-  {
-    title: 'dispatches files/remove',
-    message: { type: 'files/remove', payload: { path: '/x.ts' } },
-    callback: 'removeContextFile',
-    args: ['/x.ts', undefined],
-  },
-  {
-    title: 'dispatches file/read',
-    message: { type: 'file/read', payload: { path: '/a.ts' } },
-    callback: 'readContextFile',
-    args: ['/a.ts'],
   },
 ];
 

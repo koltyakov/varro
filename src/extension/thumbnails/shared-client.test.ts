@@ -194,13 +194,23 @@ describe('cross-process thumbnail service', () => {
       await expect(second.convert(gif, 'gif', new AbortController().signal)).resolves.toMatch(
         /^data:image\/webp/
       );
-      await expect(
-        second.convert(
-          'A'.repeat((24 * 1024 * 1024 * 4) / 3 + 4),
-          'png',
-          new AbortController().signal
-        )
-      ).resolves.toBeNull();
+      // A full queue refuses a valid image, while an oversized one is still skipped.
+      const queue = new AbortController();
+      const queued = Array.from({ length: 9 }, () => second.convert(gif, 'gif', queue.signal));
+      await Promise.all([
+        expect(second.convert(gif, 'gif', new AbortController().signal)).rejects.toThrow(
+          'queue is full'
+        ),
+        expect(
+          second.convert(
+            'A'.repeat((24 * 1024 * 1024 * 4) / 3 + 4),
+            'png',
+            new AbortController().signal
+          )
+        ).resolves.toBeNull(),
+      ]);
+      queue.abort();
+      await Promise.allSettled(queued);
       await expect(second.convert('AAAA', 'png', new AbortController().signal)).resolves.toBeNull();
     } finally {
       first.dispose();

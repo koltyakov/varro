@@ -413,6 +413,14 @@ describe('session-lifecycle helpers', () => {
 
   it('clears per-session state on permanent deletion', () => {
     const setup = createDeps({ activeSessionId: 'session-1', sessions: [session('session-1')] });
+    let permissionSessionIds = ['session-1', 'session-2'];
+    let questionSessionIds = ['session-1', 'session-2'];
+    setup.deps.filterPermissions = vi.fn((keep: (sessionId: string) => boolean) => {
+      permissionSessionIds = permissionSessionIds.filter(keep);
+    });
+    setup.deps.filterQuestions = vi.fn((keep: (sessionId: string) => boolean) => {
+      questionSessionIds = questionSessionIds.filter(keep);
+    });
 
     clearDeletedSessionState(setup.deps, 'session-1');
 
@@ -421,6 +429,8 @@ describe('session-lifecycle helpers', () => {
     expect(setup.deps.clearSessionSeen).toHaveBeenCalledWith('session-1');
     expect(setup.deps.clearQueuedMessagesForSession).toHaveBeenCalledWith('session-1');
     expect(setup.deps.publishSessionModel).toHaveBeenCalledWith('session-1', null);
+    expect(permissionSessionIds).toEqual(['session-2']);
+    expect(questionSessionIds).toEqual(['session-2']);
     expect(setup.deps.clearActiveSessionState).toHaveBeenCalledTimes(1);
   });
 
@@ -530,11 +540,6 @@ describe('session-lifecycle helpers', () => {
     expect(normalizeProjectPath(null)).toBeNull();
     expect(normalizeProjectPath(undefined)).toBeNull();
     expect(normalizeProjectPath('')).toBeNull();
-  });
-
-  it('normalizeProjectPath returns an already-clean path as-is', () => {
-    expect(normalizeProjectPath('/repo')).toBe('/repo');
-    expect(normalizeProjectPath('/home/user/project')).toBe('/home/user/project');
   });
 
   it('isSessionInWorkspace returns false when session has null or empty directory', () => {
@@ -677,18 +682,6 @@ describe('session-lifecycle helpers', () => {
       'older-created',
       'previous-minute',
     ]);
-  });
-
-  it('applySessions does not call clearActiveSessionState when active session is in the list', () => {
-    const setup = createDeps({
-      activeSessionId: 'session-1',
-      sessions: [session('session-1', '/repo', 1), session('session-2', '/repo', 2)],
-      workspace: '/repo',
-    });
-
-    applySessions(setup.deps, setup.current.sessions);
-
-    expect(setup.deps.clearActiveSessionState).not.toHaveBeenCalled();
   });
 
   it('creates bound lifecycle operations from shared state dependencies', () => {

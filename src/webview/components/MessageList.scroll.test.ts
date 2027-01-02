@@ -6054,8 +6054,15 @@ describe('MessageList detached composer shrink', () => {
       flushSolid();
       harness.animationFrames.flush(performance.now() + 16);
       flushSolid();
-      expect(gap() <= 1).toBe(lands);
-      if (!lands) return;
+      if (!lands) {
+        expect(gap()).toBeGreaterThan(1);
+        expect(gap()).toBeLessThan(clipped);
+        settleBottomFollow(harness.animationFrames, harness.list);
+        flushSolid();
+        expect(gap()).toBeLessThanOrEqual(1);
+        return;
+      }
+      expect(gap()).toBeLessThanOrEqual(1);
 
       // Rows mounted at the new end can still correct their estimated heights.
       harness.layout.contentHeight += 5_000;

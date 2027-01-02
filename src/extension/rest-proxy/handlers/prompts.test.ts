@@ -708,28 +708,47 @@ describe('RestProxy prompts', () => {
   });
 
   it('revalidates a queued dispatch immediately before the server request', async () => {
-    const serverRequest = vi.fn();
-    const isQueuedMessageDispatchClaimCurrent = vi.fn(() => false);
+    const serverRequest = vi.fn(async (_method: string, _path: string) => undefined);
+    const isQueuedMessageDispatchClaimCurrent = vi.fn(() => true);
+    const rules = deferred<boolean>();
+    const settleSessionRules = vi
+      .fn(() => rules.promise)
+      .mockImplementationOnce(() => Promise.resolve(false));
     const { proxy, callbacks } = createProxy({
       server: serverWith(serverRequest),
+      settleSessionRules,
       isQueuedMessageDispatchClaimCurrent,
     });
+    const dispatch = (id: number) =>
+      proxy.handleRequest({
+        ...makePayload(id, 'POST', '/session/session-1/prompt_async', {
+          messageID: `message-${id}`,
+          parts: [],
+        }),
+        queuedMessageDispatch: { itemId: 'queue-1', lease: 10 },
+      });
+    const sentPrompts = () => serverRequest.mock.calls.filter(([method]) => method === 'POST');
 
-    await proxy.handleRequest({
-      ...makePayload(305, 'POST', '/session/session-1/prompt_async', {
-        messageID: 'message-305',
-        parts: [],
-      }),
-      queuedMessageDispatch: { itemId: 'queue-1', lease: 10 },
-    });
+    await dispatch(304);
+    expect(sentPrompts()).toHaveLength(1);
 
-    expect(isQueuedMessageDispatchClaimCurrent).toHaveBeenCalledWith(
+    const overtaken = dispatch(305);
+    await settle(() => expect(settleSessionRules).toHaveBeenCalledTimes(2));
+    isQueuedMessageDispatchClaimCurrent.mockReturnValue(false);
+    rules.resolve(false);
+    await overtaken;
+
+    expect(sentPrompts()).toHaveLength(1);
+    expect(isQueuedMessageDispatchClaimCurrent).toHaveBeenLastCalledWith(
       'session-1',
       'queue-1',
       10,
       305
     );
-    expect(serverRequest).not.toHaveBeenCalled();
+    expectApiResponse(callbacks, {
+      id: 305,
+      error: 'Queued message dispatch lease is no longer current',
+    });
     expect(callbacks.releaseQueuedMessageDispatchClaim).toHaveBeenCalledWith(
       'session-1',
       'queue-1',

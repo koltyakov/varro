@@ -5043,7 +5043,8 @@ Port Angeles | 11 | Sun
 
   it('does not revert final rendering when completion briefly regresses', async () => {
     const [completed, setCompleted] = createSignal(false);
-    const content = 'Stable paragraph.\n\nReview `src/shared/protocol.ts`.';
+    // Streaming hides the unmatched backtick, so a revert would hide it again.
+    const content = 'Stable paragraph.\n\nReview `src/shared/protocol.ts` with `git diff';
     openRepoWorkspace();
 
     mount(() =>
@@ -5056,27 +5057,27 @@ Port Angeles | 11 | Sun
     );
     await nextFrame();
     flushSolid();
-    const streamingLink = container?.querySelector('a.file-path-link');
-    expect(streamingLink?.textContent).toBe('src/shared/protocol.ts');
+    expectStreamingIndicator(container!);
+    expect(container?.textContent).not.toContain('git diff');
 
     setCompleted(true);
     flushSolid();
     await nextFrame();
     flushSolid();
+    expect(container?.textContent).toContain('with `git diff');
+    expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
     const finalLink = container?.querySelector('a.file-path-link');
-    expect(finalLink).toBe(streamingLink);
+    expect(finalLink?.textContent).toBe('src/shared/protocol.ts');
 
-    setCompleted(false);
-    flushSolid();
-    await nextFrame();
-    flushSolid();
-    expect(container?.querySelector('a.file-path-link')).toBe(finalLink);
-
-    setCompleted(true);
-    flushSolid();
-    await nextFrame();
-    flushSolid();
-    expect(container?.querySelector('a.file-path-link')).toBe(finalLink);
+    for (const completion of [false, true]) {
+      setCompleted(completion);
+      flushSolid();
+      await nextFrame();
+      flushSolid();
+      expect(container?.textContent).toContain('with `git diff');
+      expect(container?.querySelector('.streaming-markdown-pending')).toBeNull();
+      expect(container?.querySelector('a.file-path-link')).toBe(finalLink);
+    }
   });
 
   it('returns to pending rendering when an explicit live buffer follows finalization', async () => {

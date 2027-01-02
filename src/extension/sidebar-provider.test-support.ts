@@ -9,6 +9,7 @@ import type { UriHandler } from 'vscode';
 
 const mocks = vi.hoisted(() => ({
   configurationValues: new Map<string, unknown>(),
+  userSettings: new Map<string, unknown>(),
   logger: {
     info: vi.fn(),
     warn: vi.fn(),
@@ -173,8 +174,9 @@ export function getServerListener(server: ReturnType<typeof createServer>, event
   return server.on.mock.calls.findLast(([name]) => name === event)?.[1];
 }
 
+/** A value saved in user settings. Writes to any other target do not appear here. */
 export function getConfigurationValue(key: string) {
-  return mocks.configurationValues.get(key);
+  return mocks.userSettings.get(key);
 }
 
 vi.mock('vscode', () => mocks.vscode);
@@ -378,6 +380,7 @@ beforeEach(async () => {
   vi.resetModules();
   vi.clearAllMocks();
   mocks.configurationValues.clear();
+  mocks.userSettings.clear();
   mocks.vscode.window.state.focused = true;
   mocks.vscode.workspace.workspaceFolders = [{ name: 'repo', uri: { fsPath: '/repo' }, index: 0 }];
   mocks.vscode.workspace.getConfiguration.mockReset();
@@ -386,9 +389,13 @@ beforeEach(async () => {
     get: vi.fn((key: string, fallback?: unknown) =>
       mocks.configurationValues.has(key) ? mocks.configurationValues.get(key) : fallback
     ),
-    update: vi.fn((key: string, value: unknown) => {
-      if (value === undefined) mocks.configurationValues.delete(key);
-      else mocks.configurationValues.set(key, value);
+    update: vi.fn((key: string, value: unknown, target?: unknown) => {
+      const stores = [mocks.configurationValues];
+      if (target === mocks.vscode.ConfigurationTarget.Global) stores.push(mocks.userSettings);
+      for (const store of stores) {
+        if (value === undefined) store.delete(key);
+        else store.set(key, value);
+      }
       return Promise.resolve();
     }),
   }));

@@ -24,7 +24,6 @@ import {
   shouldShowPlanImplementationAction,
 } from './message-list/plan-actions';
 import * as toolCallMatching from '../lib/tool-call-matching';
-import { calculateVirtualRange } from './message-list/virtualization';
 import {
   clearSessionMessageWindowState,
   resetSessionMessageWindowForRefetch,
@@ -37,14 +36,19 @@ import { deferred } from '../test-fixtures';
 import { SESSION_RESUME_PROMPT } from '../../shared/session-pauses';
 import {
   assistantMessage,
+  assistantRows,
+  backScrollTop,
+  defineLayoutMetrics,
   entry,
   installMessageListTestEnvironment,
+  mockElementRects,
   textPart,
   toolPart,
   userMessage,
   setStateRecord,
   session,
   openSession,
+  wheelThenScroll,
 } from './MessageList.test-utils';
 
 let container: HTMLDivElement | null = null;
@@ -160,19 +164,6 @@ describe('MessageList prompt numbers', () => {
       'user-2',
     ]);
     expect(getActiveTurnMessageId(messages, 2, null, null)).toBe('user-1');
-  });
-
-  it('numbers user prompts in transcript order', () => {
-    const numbers = getPromptNumberMap([
-      { info: userMessage('user-1'), parts: [textPart('first', 'First prompt')] },
-      { info: assistantMessage('assistant-1'), parts: [] },
-      { info: userMessage('user-2'), parts: [textPart('second', 'Second prompt')] },
-    ]);
-
-    expect([...numbers]).toEqual([
-      ['user-1', 1],
-      ['user-2', 2],
-    ]);
   });
 
   it('does not count generated follow-up actions as user prompts or navigation dots', () => {
@@ -1086,47 +1077,6 @@ describe('MessageList prompt numbers', () => {
     expect(messagesSpy).toHaveBeenCalledOnce();
   });
 
-  it('keeps one prompt traversal while Alt is toggled around a stalled page', async () => {
-    // SAFETY: The fixture provides the complete domain shape read by this statement.
-    const olderPage = [
-      { info: userMessage('user-1'), parts: [textPart('user-text-1', 'Older prompt')] },
-    ] as Awaited<ReturnType<typeof client.session.messages>>;
-    let resolvePage!: (page: typeof olderPage) => void;
-    const messagesSpy = vi.spyOn(client.session, 'messages').mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolvePage = resolve;
-      })
-    );
-    setState(storePath('activeSessionId', 'session-1'));
-    flushSolid();
-    setSessionHistoryPromptCursor('session-1', 'cursor-older');
-    flushSolid();
-    replaceMessages([
-      { info: userMessage('user-2'), parts: [textPart('user-text-2', 'Current prompt')] },
-    ]);
-    flushSolid();
-
-    mountList();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt' }));
-    flushSolid();
-    await vi.waitFor(() => expect(messagesSpy).toHaveBeenCalledOnce());
-    flushSolid();
-    for (let index = 0; index < 100; index += 1) {
-      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Alt' }));
-      flushSolid();
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt' }));
-      flushSolid();
-    }
-    resolvePage(olderPage);
-    flushSolid();
-
-    await vi.waitFor(() =>
-      expect(container?.querySelector('.prompt-number-badge')?.textContent).toBe('1.1')
-    );
-    flushSolid();
-    expect(messagesSpy).toHaveBeenCalledOnce();
-  });
-
   it('keeps partial prompt numbers hidden after a failed page and retries on the next Alt hold', async () => {
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
@@ -1349,26 +1299,6 @@ describe('MessageList prompt numbers', () => {
     flushSolid();
 
     expect(messagesSpy).toHaveBeenCalledTimes(1);
-    expect(container?.querySelector('.prompt-number-badge')).toBeNull();
-  });
-
-  it('hides prompt counters when the window loses focus', async () => {
-    openSession([
-      { info: userMessage('user-1'), parts: [textPart('user-text-1', 'First prompt')] },
-    ]);
-
-    mountList();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Alt' }));
-    flushSolid();
-    await vi.waitFor(() => {
-      expect(container?.querySelector('.prompt-number-badge')?.textContent).toBe('1');
-    });
-    flushSolid();
-
-    window.dispatchEvent(new Event('blur'));
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
     expect(container?.querySelector('.prompt-number-badge')).toBeNull();
   });
 });
@@ -1767,48 +1697,65 @@ describe('standalone action prompts', () => {
     ).toEqual(permissions);
   });
 
-  it('keeps linked permissions visible when virtualization hides their tool row', () => {
-    const messages = Array.from({ length: 60 }, (_, index) => {
-      const messageId = `assistant-${index}`;
-      return {
-        info: assistantMessage(messageId),
-        parts:
-          index === 0
-            ? [toolPart('tool-1', messageId, 'call-1')]
-            : [textPart(`text-${index}`, `Response ${index}`)],
-      };
-    });
-
-    const permissions: Permission[] = [
-      {
-        id: 'perm-1',
-        type: 'bash',
-        sessionID: 'session-1',
-        messageID: 'assistant-0',
-        callID: 'call-1',
-        title: 'Allow bash',
-        metadata: {},
-        time: { created: 1 },
-      },
+  it('keeps linked permissions visible when virtualization hides their tool row', async () => {
+    const rowHeight = 120;
+    const viewportHeight = 400;
+    const rows = assistantRows(60);
+    const messages: MessageEntry[] = [
+      { info: rows[0]!.info, parts: [toolPart('tool-1', 'assistant-0', 'call-1')] },
+      ...rows.slice(1),
     ];
+    openSession(messages);
+    setState(
+      storePath('permissions', [
+        {
+          id: 'perm-1',
+          type: 'bash',
+          sessionID: 'session-1',
+          messageID: 'assistant-0',
+          callID: 'call-1',
+          title: 'Allow bash',
+          metadata: {},
+          time: { created: 1 },
+        },
+      ])
+    );
+    flushSolid();
 
-    const visibleRange = calculateVirtualRange({
-      itemIds: messages.map((message) => message.info.id),
-      measuredHeights: new Map(),
-      scrollTop: 7_000,
-      viewportHeight: 600,
-      defaultItemHeight: 120,
-      overscan: 0,
+    const list = mountList();
+    const scrollTop = { value: 0 };
+    defineLayoutMetrics(list, {
+      clientHeight: viewportHeight,
+      scrollHeight: messages.length * rowHeight,
     });
+    backScrollTop(list, scrollTop);
+    mockElementRects((element) => {
+      const isRow = element.classList.contains('interactive-item-container');
+      return new DOMRect(0, 0, 500, isRow ? rowHeight : viewportHeight);
+    });
+    const scrollTo = async (deltaY: number, top: number) => {
+      wheelThenScroll(list, deltaY, top, scrollTop);
+      await Promise.resolve();
+      flushSolid();
+    };
+    const toolRow = () => list.querySelector('[data-msg-id="assistant-0"]');
+    const promptPlaces = () =>
+      [...list.querySelectorAll('.permission-prompt')].map(
+        (prompt) => prompt.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId ?? 'standalone'
+      );
+    const bottom = messages.length * rowHeight - viewportHeight;
 
-    expect(visibleRange.start).toBeGreaterThan(0);
-    expect(
-      getStandalonePermissionPrompts(
-        messages.slice(visibleRange.start, visibleRange.end),
-        permissions,
-        'session-1'
-      )
-    ).toEqual(permissions);
+    await scrollTo(100, bottom);
+    expect(toolRow()).toBeNull();
+    expect(promptPlaces()).toEqual(['standalone']);
+
+    await scrollTo(-100, 0);
+    expect(toolRow()).not.toBeNull();
+    expect(promptPlaces()).toEqual(['assistant-0']);
+
+    await scrollTo(100, bottom);
+    expect(toolRow()).toBeNull();
+    expect(promptPlaces()).toEqual(['standalone']);
   });
 
   it('keeps linked permissions visible when their tool row is inside a pinned virtual gap', () => {

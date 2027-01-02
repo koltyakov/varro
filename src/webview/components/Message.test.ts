@@ -2836,19 +2836,33 @@ describe('Message assistant final answer rendering', () => {
   });
 
   it('hides the read mode toggle for short final answers', () => {
+    const [answer, setAnswer] = createSignal('Final answer for reading.');
     mount(() =>
       Message({
         info: assistantMessage('message-read-short'),
-        parts: [
-          reasoningPart('reason-1', 'Inspecting'),
-          textPart('text-1', 'Status update.'),
-          textPart('text-2', 'Final answer for reading.'),
-        ],
+        get parts() {
+          return [
+            reasoningPart('reason-1', 'Inspecting'),
+            textPart('text-1', 'Status update.'),
+            textPart('text-2', answer()),
+          ];
+        },
         highlightFinalAnswer: true,
       })
     );
 
+    pressAlt();
+    flushSolid();
+    expect(container?.querySelector('.assistant-message-flow-item-final')?.textContent).toContain(
+      'Final answer for reading.'
+    );
     expect(container?.querySelector('.assistant-read-mode-toggle')).toBeNull();
+
+    // With Alt still held, only the length of the answer keeps the toggle away.
+    setAnswer('Final answer for reading. '.repeat(40));
+    flushSolid();
+    expect(container?.querySelector('.assistant-read-mode-toggle')).not.toBeNull();
+    releaseAlt();
   });
 
   it('opens the final answer in read mode and closes with Escape', () => {

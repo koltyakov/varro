@@ -531,6 +531,7 @@ describe('SessionTrashManager', () => {
       sessions: [session(id, 1_000)],
     });
     const legacy = [entry('expired', 5_000), entry('restored', 5_000)];
+    const migratedAt = Date.now();
     const first = openWindow({ legacy });
     await first.manager.refresh();
     expect(first.values.has(LEGACY_KEY)).toBe(false);
@@ -543,7 +544,9 @@ describe('SessionTrashManager', () => {
 
     expect(deleteSession).not.toHaveBeenCalled();
     expect(second.manager.list().map(({ rootID }) => rootID)).toEqual(['expired']);
-    expect(second.manager.list()[0]?.expiresAt).toBeGreaterThan(Date.now());
+    expect(second.manager.list()[0]?.expiresAt).toBeGreaterThanOrEqual(
+      migratedAt + 24 * 60 * 60 * 1000
+    );
   });
 
   it.each(['delete', 'empty'] as const)(

@@ -3,11 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ContinuationPool } from './continuation-pool';
 import type { QueuedMessageStore } from './queued-message-store';
 import type { SessionStateManager } from './session-state-manager';
+import type { ExtensionMessage } from '../shared/protocol';
 import { createWorkspacePersistence } from './shared-marks.test-support';
 import {
   attachTestView,
   createServer,
   createSidebarProviderInstance,
+  waitFor,
 } from './sidebar-provider.test-support';
 
 const scheduled = {
@@ -77,14 +79,28 @@ describe('Stop in SidebarProvider', () => {
   });
 
   it('holds queued prompts when another Varro app stops the chat', async () => {
-    const { provider, otherApp, paused } = await setup();
+    const { provider, otherApp, paused, posted } = await setup();
+    await provider.handleMessage({ type: 'ready' });
+    const claim = async (requestId: number, sessionId: string, itemId: string) => {
+      await provider.handleMessage({
+        type: 'queued-messages/claim',
+        payload: { requestId, sessionId, itemId },
+      });
+      return waitFor(() => {
+        const result = (posted as ExtensionMessage[]).find(
+          (message) =>
+            message.type === 'queued-messages/claim-result' &&
+            message.payload.requestId === requestId
+        );
+        if (result?.type !== 'queued-messages/claim-result') throw new Error('No claim result');
+        return result.payload.granted;
+      });
+    };
     await otherApp.stop('ses_one', true);
     // Without waiting for the file watcher: a chat becomes idle right after its Stop.
-    await provider.handleMessage({
-      type: 'queued-messages/claim',
-      payload: { requestId: 1, sessionId: 'ses_one', itemId: 'queue-1' },
-    });
-    await vi.waitFor(() => expect(paused()).toEqual(['queue-1']));
+    expect(await claim(1, 'ses_one', 'queue-1')).toBe(false);
+    expect(await claim(2, 'ses_two', 'queue-2')).toBe(true);
+    expect(paused()).toEqual(['queue-1']);
     await otherApp.dispose();
     await provider.dispose();
   });

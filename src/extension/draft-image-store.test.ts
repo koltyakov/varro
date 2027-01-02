@@ -226,12 +226,19 @@ describe('DraftImageStore', () => {
     const secondWrite = new Promise<void>((resolve) => {
       releaseSecondWrite = resolve;
     });
+    let startSecondWrite!: () => void;
+    const secondWriteStarted = new Promise<void>((resolve) => {
+      startSecondWrite = resolve;
+    });
     const persistence: Persistence = {
       get: () => undefined,
       set: vi
         .fn<(key: string, value: unknown) => void | Promise<void>>()
         .mockResolvedValueOnce(undefined)
-        .mockImplementationOnce(() => secondWrite),
+        .mockImplementationOnce(() => {
+          startSecondWrite();
+          return secondWrite;
+        }),
       remove: vi.fn(),
     };
     const store = new DraftImageStore(persistence);
@@ -248,7 +255,8 @@ describe('DraftImageStore', () => {
     const disposal = store.dispose().then(() => {
       disposed = true;
     });
-    await Promise.resolve();
+    await secondWriteStarted;
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(disposed).toBe(false);
     releaseSecondWrite();

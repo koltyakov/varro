@@ -36,6 +36,15 @@ function entry(overrides: EntryOverrides = {}) {
   };
 }
 
+/** A valid entry of `size` sessions, none of which another root shares. */
+function tree(rootID: string, size = 1) {
+  const root = session(rootID);
+  const children = Array.from({ length: size - 1 }, (_, index) =>
+    session(`${rootID}-child-${index}`, rootID)
+  );
+  return entry({ rootID, root, sessions: [root, ...children] });
+}
+
 describe('normalizeRecycleBinEntry', () => {
   it('accepts a connected session tree containing its declared root', () => {
     expect(normalizeRecycleBinEntry(entry())).toMatchObject({
@@ -125,12 +134,16 @@ describe('normalizeRecycleBinEntry', () => {
   });
 
   it('rejects persisted recycle-bin collections above their safety limits', () => {
-    expect(normalizeRecycleBinEntries(Array.from({ length: 1_001 }, () => entry()))).toEqual([]);
-    expect(
-      normalizeRecycleBinEntry(
-        entry({ sessions: Array.from({ length: 10_001 }, () => session('root')) })
-      )
-    ).toBeNull();
+    const entries = Array.from({ length: 1_001 }, (_, index) => tree(`root-${index}`));
+    expect(normalizeRecycleBinEntries(entries.slice(1))).toHaveLength(1_000);
+    expect(normalizeRecycleBinEntries(entries)).toEqual([]);
+
+    expect(normalizeRecycleBinEntry(tree('root', 10_000))?.sessions).toHaveLength(10_000);
+    expect(normalizeRecycleBinEntry(tree('root', 10_001))).toBeNull();
+
+    const fullEntries = Array.from({ length: 5 }, (_, index) => tree(`root-${index}`, 10_000));
+    expect(normalizeRecycleBinEntries(fullEntries)).toHaveLength(5);
+    expect(normalizeRecycleBinEntries([...fullEntries, tree('root-5')])).toEqual([]);
   });
 
   it('rejects every persisted entry involved in an overlap', () => {

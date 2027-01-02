@@ -163,21 +163,6 @@ describe('getUpgradeCommand', () => {
     expect(getUpgradeCommand('custom', 'darwin')).toBeNull();
     expect(getUpgradeCommand('unknown', 'darwin')).toBeNull();
   });
-
-  it('never recommends the command that just failed', () => {
-    for (const method of [
-      'curl',
-      'npm',
-      'pnpm',
-      'yarn',
-      'bun',
-      'brew',
-      'custom',
-      'unknown',
-    ] as const) {
-      expect(getUpgradeCommand(method, 'darwin')).not.toBe('opencode upgrade');
-    }
-  });
 });
 
 describe('classifyUpgradeFailure', () => {

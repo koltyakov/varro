@@ -258,10 +258,23 @@ describe('finishV1RuleReplacement', () => {
     expect(v1.copy()).toBeDefined();
     v1.requests.length = 0;
 
-    const fork = { ...v1.session(), id: 'fork' };
     expect(await finishV1RuleReplacement(v1.server, v1.session())).toBe(v1.session());
-    expect(await finishV1RuleReplacement(v1.server, fork)).toBe(fork);
     expect(v1.requests).toEqual([]);
+  });
+
+  it('restores an unfinished replacement only in its own session, not in a fork', async () => {
+    const v1 = createServer();
+    v1.faults['PATCH rules'] = ['rejected', 'rejected'];
+    await expect(v1.replace()).rejects.toThrow('did not confirm the rules');
+    v1.requests.length = 0;
+
+    const fork = { ...v1.session(), id: 'fork' };
+    await expect(finishV1RuleReplacement(v1.server, fork)).resolves.toBe(fork);
+    expect(v1.requests).toEqual([]);
+
+    await finishV1RuleReplacement(v1.server, v1.session());
+    expect(v1.own()).toEqual([denial]);
+    expect(v1.copy()).toBeUndefined();
   });
 
   it('writes the rules after others that were added to the cleared list', async () => {

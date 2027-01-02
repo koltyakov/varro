@@ -31,6 +31,7 @@ are changing. [Development](development.md) covers setup, commands and CI.
 | Startup, credentials, shared process or reconnect | [Server ownership](server-ownership.md) | [Windows startup and webview readiness](windows-startup.md), [onboarding checks](onboarding-verification.md) |
 | Sandbox or external endpoint | [Docker sandboxes](docker-sandboxes.md) | [Docker and remote servers](docker-server.md) |
 | OpenCode family, upgrade or API difference | [Supported versions and adapters](opencode-v2-support.md) | [Version bumps](opencode-version-bumps.md), [historical evidence](opencode-compatibility-history.md) |
+| Add or fix an automated test | [Writing tests](development.md#writing-tests) | [Test runs](development.md#test-runs) |
 | Interactive editor verification | [Choose the suite](ai-test-workflow.md#choose-the-suite) | [Live setup](ai-fuzzy-verification.md), [scenarios and diff checks](ai-scenarios.md), [action matrix](ai-action-matrix.md), [streaming replay](ai-streaming-verification.md) |
 | Record a demo | [Recording procedure](../scripts/demo/README.md) | [Usage guide](usage.md) |
 

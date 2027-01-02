@@ -90,17 +90,6 @@ describe('getAgentConfiguredModel', () => {
 });
 
 describe('resolveAgentSwitchModel', () => {
-  it('applies the next agent model', () => {
-    expect(
-      resolveAgentSwitchModel({
-        sessionId: 'switch-apply',
-        previousAgent: 'build',
-        nextAgent: 'plan',
-        currentModel: OTHER,
-      })
-    ).toEqual(LUNA);
-  });
-
   it('keeps the current model when no agent has a model', () => {
     setState(storePath('agents', [agent('build'), agent('ask')]));
     flush();

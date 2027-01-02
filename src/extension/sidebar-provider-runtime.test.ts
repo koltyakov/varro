@@ -251,6 +251,8 @@ describe('SidebarProviderRuntime', () => {
     server.request.mockResolvedValue(true);
 
     const firstRun = runtime.cleanupExpiredRecycleBin(RUNNING_STATUS);
+    // Past the interval, only the unfinished first run can hold back another one.
+    now.mockReturnValue(3_500);
     const overlappingRun = runtime.cleanupExpiredRecycleBin(RUNNING_STATUS);
 
     expect(sessionTrash.cleanupExpired).toHaveBeenCalledTimes(1);
@@ -271,13 +273,16 @@ describe('SidebarProviderRuntime', () => {
       'session-3',
     ]);
 
-    now.mockReturnValue(2_500);
     await runtime.cleanupExpiredRecycleBin(RUNNING_STATUS);
-    expect(sessionTrash.cleanupExpired).toHaveBeenCalledTimes(1);
+    expect(sessionTrash.cleanupExpired).toHaveBeenCalledTimes(2);
 
-    now.mockReturnValue(3_500);
+    now.mockReturnValue(4_000);
+    await runtime.cleanupExpiredRecycleBin(RUNNING_STATUS);
+    expect(sessionTrash.cleanupExpired).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(5_000);
     await runtime.cleanupExpiredRecycleBin({ state: 'stopped' });
-    expect(sessionTrash.cleanupExpired).toHaveBeenCalledTimes(1);
+    expect(sessionTrash.cleanupExpired).toHaveBeenCalledTimes(2);
   });
 
   it('keeps an expired entry when a false delete response still leaves the session on the server', async () => {

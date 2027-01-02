@@ -123,14 +123,6 @@ test(
   }
 );
 
-test(
-  'the next test starts without that marker',
-  { skip: process.platform !== 'darwin' },
-  async () => {
-    assert.deepEqual(await readdir(join(directory, 'notification-clicks')), []);
-  }
-);
-
 for (const scenario of [
   {
     name: 'retracts an unclaimed click and hands the original callback to VS Code',

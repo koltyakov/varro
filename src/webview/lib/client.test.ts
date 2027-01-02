@@ -1281,6 +1281,7 @@ describe('client', () => {
 
     await client.config.providerLimit('openai');
     await client.config.providerLimit('openai', 'gpt-4.1');
+    await client.config.providerLimit('openai', null);
 
     expect(bridgeMocks.apiCall).toHaveBeenNthCalledWith(
       1,
@@ -1291,6 +1292,11 @@ describe('client', () => {
       2,
       'GET',
       '/varro/provider-limit?providerID=openai&modelID=gpt-4.1'
+    );
+    expect(bridgeMocks.apiCall).toHaveBeenNthCalledWith(
+      3,
+      'GET',
+      '/varro/provider-limit?providerID=openai'
     );
   });
 
@@ -1762,48 +1768,54 @@ describe('client', () => {
     expect(entry.root.time.compacting).toBeUndefined();
   });
 
-  it('returns null for recycle bin entries with missing required fields', async () => {
+  const recycledSession = (id: string) => ({
+    id,
+    projectID: 'proj-1',
+    directory: '/tmp',
+    title: 'Test',
+    version: '1',
+    time: { created: 100, updated: 200 },
+  });
+  const recycledEntry = (session: { id: string }) => ({
+    rootID: session.id,
+    deletedAt: 1000,
+    expiresAt: 2000,
+    root: session,
+    sessions: [session],
+  });
+
+  it('drops recycle bin entries with missing required fields', async () => {
     const { client } = await loadClient();
     bridgeMocks.apiCall.mockResolvedValue([
-      { rootID: 'root-1', deletedAt: 1000, expiresAt: 2000, root: null, sessions: [] },
-      { rootID: null, deletedAt: 1000, expiresAt: 2000 },
-      { deletedAt: 'not-a-number' },
+      recycledEntry(recycledSession('valid')),
+      ...['rootID', 'deletedAt', 'expiresAt', 'root', 'sessions'].map((field) => ({
+        ...recycledEntry(recycledSession(`without-${field}`)),
+        [field]: undefined,
+      })),
       'not-an-object',
       null,
     ]);
 
     const result = await client.varro.recycleBin.list();
-    expect(result).toEqual([]);
+    expect(result.map((entry) => entry.rootID)).toEqual(['valid']);
   });
 
-  it('returns null for recycle bin sessions with invalid shapes', async () => {
+  it('drops recycle bin sessions with invalid shapes', async () => {
     const { client } = await loadClient();
-    bridgeMocks.apiCall.mockResolvedValue([
-      {
-        rootID: 'sess-1',
-        deletedAt: 1000,
-        expiresAt: 2000,
-        root: { id: 'sess-1' }, // missing required fields
-        sessions: [{ id: 'sess-1' }],
-      },
-      {
-        rootID: 'root-2',
-        deletedAt: 1000,
-        expiresAt: 2000,
-        root: {
-          id: 'sess-2',
-          projectID: 'proj',
-          directory: '/tmp',
-          title: 'T',
-          version: '1',
-          time: { created: 'not-a-number', updated: 200 },
-        },
-        sessions: [],
-      },
-    ]);
+    bridgeMocks.apiCall.mockResolvedValue(
+      [
+        recycledSession('valid'),
+        ...['projectID', 'directory', 'title', 'version', 'time'].map((field) => ({
+          ...recycledSession(`without-${field}`),
+          [field]: undefined,
+        })),
+        { ...recycledSession('bad-created'), time: { created: 'not-a-number', updated: 200 } },
+        { ...recycledSession('bad-updated'), time: { created: 100, updated: 'not-a-number' } },
+      ].map(recycledEntry)
+    );
 
     const result = await client.varro.recycleBin.list();
-    expect(result).toEqual([]);
+    expect(result.map((entry) => entry.rootID)).toEqual(['valid']);
   });
 
   it('handles workspace.failed event with missing properties.message', async () => {
@@ -2023,18 +2035,6 @@ describe('client', () => {
 
     await expect(client.config.disconnectProvider('custom provider')).resolves.toBe(true);
     expect(bridgeMocks.apiCall).toHaveBeenCalledWith('DELETE', '/auth/custom%20provider');
-  });
-
-  it('does not include modelID param when providerLimit is called with null modelID', async () => {
-    const { client } = await loadClient();
-    bridgeMocks.apiCall.mockResolvedValue({ status: 'available' });
-
-    await client.config.providerLimit('openai', null);
-
-    expect(bridgeMocks.apiCall).toHaveBeenCalledWith(
-      'GET',
-      '/varro/provider-limit?providerID=openai'
-    );
   });
 
   it('forwards recycleBin restore, delete, and empty calls', async () => {

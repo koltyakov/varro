@@ -1157,15 +1157,8 @@ describe('shouldShowStickyUserMessagePreview', () => {
   });
 
   it('keeps sticky navigation pending while history anchoring owns scroll', async () => {
-    // This verifies scroll-owner ordering; destination geometry is covered by the alignment cases.
     const animationFrames = installQueuedAnimationFrameMocks();
     flushSolid();
-    const scrollIntoView = vi.fn();
-    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
-      configurable: true,
-      writable: true,
-      value: scrollIntoView,
-    });
     let releaseHistory: (() => void) | undefined;
     const historyPending = new Promise<void>((resolve) => {
       releaseHistory = resolve;
@@ -1176,50 +1169,60 @@ describe('shouldShowStickyUserMessagePreview', () => {
     flushSolid();
     markSessionHistoryLoadFailed('session-1', true);
     flushSolid();
-    setSessionHistoryPrompts('session-1', [
-      { info: userMessage('boundary-user'), parts: [textPart('boundary-text', 'Boundary prompt')] },
-    ]);
+    const boundaryPrompt = textEntry(userMessage('boundary-user'), 'Boundary prompt');
+    setSessionHistoryPrompts('session-1', [boundaryPrompt]);
     flushSolid();
     vi.spyOn(client.session, 'messages').mockImplementation(async () => {
       await historyPending;
-      return [
-        {
-          info: userMessage('boundary-user'),
-          parts: [textPart('boundary-text', 'Boundary prompt')],
-        },
-      ];
+      return [textEntry(assistantMessage('older-answer'), 'Older response'), boundaryPrompt];
     });
-    replaceMessages([
-      {
-        info: assistantMessage('assistant-1'),
-        parts: [textPart('assistant-text', 'Visible response')],
-      },
-    ]);
+    replaceMessages([textEntry(assistantMessage('assistant-1'), 'Visible response')]);
     flushSolid();
-    const rectMap = new Map<Element, DOMRect>();
+
+    // Mounted rows stack from the top, so prepended rows push the visible response down.
+    const rowHeights = new Map([
+      ['older-answer', 300],
+      ['boundary-user', 100],
+      ['assistant-1', 1200],
+    ]);
+    const scrollTop = { value: 0 };
+    const heightAbove = (messageId?: string) => {
+      let height = 0;
+      for (const row of container!.querySelectorAll<HTMLElement>('[data-msg-id]')) {
+        if (row.dataset.msgId === messageId) break;
+        height += rowHeights.get(row.dataset.msgId!)!;
+      }
+      return height;
+    };
+    const rowTop = (messageId: string) => heightAbove(messageId) - scrollTop.value;
     mockElementRects((element) => {
-      return rectMap.get(element) || new DOMRect(0, 20, 500, 320);
+      const messageId = element.closest<HTMLElement>('[data-msg-id]')?.dataset.msgId;
+      if (messageId) return new DOMRect(0, rowTop(messageId), 500, rowHeights.get(messageId));
+      if (element.classList.contains('interactive-list-track'))
+        return new DOMRect(0, -scrollTop.value, 500, heightAbove());
+      return new DOMRect(0, 0, 500, element.classList.contains('interactive-list') ? 500 : 40);
     });
 
-    mountList();
+    const list = mountList();
+    defineLayoutMetrics(list, { clientHeight: 500 }, { scrollHeight: () => heightAbove() });
+    backScrollTop(list, scrollTop);
     await Promise.resolve();
     flushSolid();
-
-    // SAFETY: The rendered DOM fixture provides the browser shape used by this statement.
-    const list = container?.querySelector('.interactive-list') as HTMLDivElement;
-    defineLayoutMetrics(list, { clientHeight: 500, scrollHeight: 1200 });
-    Object.defineProperty(list, 'scrollTop', { configurable: true, writable: true, value: 0 });
-    rectMap.set(list, new DOMRect(0, 0, 500, 500));
+    list.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -100 }));
     flushSolid();
+    scrollTop.value = 400;
+    list.dispatchEvent(new Event('scroll'));
+    const nextFrame = async () => {
+      flushFrame(animationFrames);
+      await Promise.resolve();
+      flushSolid();
+    };
+    await nextFrame();
+
     const retry = container?.querySelector<HTMLButtonElement>('.message-history-banner-retry');
     expect(retry).toBeInstanceOf(HTMLButtonElement);
     retry?.click();
     flushSolid();
-    list.dispatchEvent(new Event('scroll'));
-    flushFrame(animationFrames);
-    await Promise.resolve();
-    flushSolid();
-
     await vi.waitFor(() => {
       expect(client.session.messages).toHaveBeenCalledWith('session-1', {
         limit: 200,
@@ -1227,41 +1230,30 @@ describe('shouldShowStickyUserMessagePreview', () => {
       });
     });
     flushSolid();
-    const sticky = container?.querySelector<HTMLElement>('.latest-user-message-sticky');
-    expect(sticky?.textContent).toContain('Boundary prompt');
-    sticky?.click();
-    flushSolid();
-    expect(sticky?.classList.contains('is-loading')).toBe(true);
+    const sticky = () => container!.querySelector<HTMLElement>('.latest-user-message-sticky');
+    const stickyLoading = () => sticky()?.classList.contains('is-loading') ?? false;
+    const preview = sticky();
+    expect(preview?.textContent).toContain('Boundary prompt');
+    preview?.click();
+    await nextFrame();
+    expect(stickyLoading()).toBe(true);
+    expect(rowTop('assistant-1')).toBe(-400);
 
     releaseHistory?.();
     await vi.waitFor(() => {
-      expect(state.messages.some((message) => message.info.id === 'boundary-user')).toBe(true);
+      flushSolid();
+      expect(container?.querySelector('[data-msg-id="boundary-user"]')).not.toBeNull();
     });
-    flushSolid();
-    expect(sticky?.isConnected).toBe(true);
-    expect(container?.querySelector('.latest-user-message-sticky')).toBe(sticky);
-    expect(sticky?.classList.contains('is-loading')).toBe(true);
-    expect(scrollIntoView).not.toHaveBeenCalled();
+    await nextFrame();
+    // History keeps the visible response in place. The jump would move it.
+    expect(rowTop('assistant-1')).toBe(-400);
+    expect(sticky()).toBe(preview);
+    expect(stickyLoading()).toBe(true);
 
-    animationFrames.flush();
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
-    expect(scrollIntoView).not.toHaveBeenCalled();
-    expect(sticky?.isConnected).toBe(true);
-    expect(sticky?.classList.contains('is-loading')).toBe(true);
-
-    for (let frame = 0; frame < 5; frame += 1) {
-      animationFrames.flush();
-      flushSolid();
-      await Promise.resolve();
-      flushSolid();
-      await Promise.resolve();
-      flushSolid();
-    }
-    expect(scrollIntoView).not.toHaveBeenCalled();
+    for (let frame = 0; frame < 20 && stickyLoading(); frame += 1) await nextFrame();
+    expect(stickyLoading()).toBe(false);
+    // The prompt lands at the 8 px jump inset.
+    expect(rowTop('boundary-user')).toBe(8);
     animationFrames.restore();
     flushSolid();
   });

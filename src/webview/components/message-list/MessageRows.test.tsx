@@ -28,7 +28,7 @@ import {
 } from './MessageRows';
 import type { MessageEntry } from '../../types';
 import type { AssistantDialogSummaryInfo } from './assistant-dialog';
-import { buildLinkedPlanImplementationPrompt, buildPlanImplementationPrompt } from './plan-actions';
+import { buildPlanImplementationPrompt } from './plan-actions';
 
 const forkSessionMock = vi.hoisted(() => vi.fn(async () => 'forked-session'));
 const implementPlanMock = vi.hoisted(() => vi.fn(async () => {}));
@@ -330,10 +330,11 @@ describe('AssistantDialogSummaryForMessage', () => {
     expect(state.activeSessionId).toBeNull();
     expect(planImplementationDraftRequest()).toMatchObject({
       sessionId: null,
-      prompt: buildLinkedPlanImplementationPrompt('session-1'),
+      prompt: expect.stringMatching(
+        /^session:session-1 Implement this plan\b.*\bMake the code changes\b/
+      ),
       attachment: { name: expect.stringMatching(/^plan-[\w-]+\.md$/), text: '1. Change the file' },
     });
-    expect(buildLinkedPlanImplementationPrompt('session-1')).toMatch(/^session:session-1 /);
     expect(implementPlanMock).not.toHaveBeenCalled();
   });
 

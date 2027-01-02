@@ -3022,11 +3022,18 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
   }, 30000);
 
   it('forks, stages and clears a revert, then deletes test sessions', async () => {
-    const messages = (await transport.request('GET', `/session/${sessionID}/message`)) as Array<{
+    const source = asRecord(await transport.request('POST', '/session', { title: 'Fork source' }));
+    if (!isString(source?.id)) throw new Error('Missing source ID');
+    const sourceID = source.id;
+    await transport.request('POST', `/session/${sourceID}/message`, {
+      model: { providerID: 'fixture', modelID: 'fixture' },
+      parts: [{ type: 'text', text: 'Before fork' }],
+    });
+    const messages = (await transport.request('GET', `/session/${sourceID}/message`)) as Array<{
       info: UnknownRecord;
     }>;
     const user = messages.find((message) => message.info.role === 'user')!;
-    const fork = asRecord(await transport.request('POST', `/session/${sessionID}/fork`, {}));
+    const fork = asRecord(await transport.request('POST', `/session/${sourceID}/fork`, {}));
     expect(fork?.id).toBeTruthy();
     const forkMessages = (await transport.request('GET', `/session/${fork?.id}/message`)) as Array<{
       info: UnknownRecord;
@@ -3035,16 +3042,24 @@ describe.skipIf(!binary)('released OpenCode adapter contract', () => {
     expect(await transport.request('DELETE', `/session/${fork?.id}/message/${tail.info.id}`)).toBe(
       true
     );
-    await transport.request('POST', `/session/${sessionID}/revert`, { messageID: user.info.id });
+    await transport.request('POST', `/session/${sourceID}/revert`, { messageID: user.info.id });
     expect(
-      asRecord(asRecord(await transport.request('GET', `/session/${sessionID}`))?.revert)?.messageID
+      asRecord(asRecord(await transport.request('GET', `/session/${sourceID}`))?.revert)?.messageID
     ).toBe(user.info.id);
-    await transport.request('POST', `/session/${sessionID}/unrevert`, {});
+    await transport.request('POST', `/session/${sourceID}/unrevert`, {});
     expect(
-      asRecord(await transport.request('GET', `/session/${sessionID}`))?.revert
+      asRecord(await transport.request('GET', `/session/${sourceID}`))?.revert
     ).toBeUndefined();
+
+    const storedIDs = async () =>
+      ((await transport.request('GET', '/session')) as UnknownRecord[])
+        .map(({ id }) => id)
+        .filter((id) => id === sourceID || id === fork?.id);
+    expect((await storedIDs()).toSorted()).toEqual([sourceID, fork?.id].toSorted());
     expect(await transport.request('DELETE', `/session/${fork?.id}`)).toBe(true);
-    expect(await transport.request('DELETE', `/session/${sessionID}`)).toBe(true);
+    expect(await storedIDs()).toEqual([sourceID]);
+    expect(await transport.request('DELETE', `/session/${sourceID}`)).toBe(true);
+    expect(await storedIDs()).toEqual([]);
   }, 30000);
 
   it('routes a primary request to the configured model and variant while preserving the session selection', async (context) => {

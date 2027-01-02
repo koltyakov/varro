@@ -1084,6 +1084,25 @@ describe('MessageList entrance animation', () => {
     flushSolid();
     expect(list.scrollTop).toBe(6800);
 
+    // A pending chat switch hides the rows, so the appended row mounts after it was marked.
+    const appendWhileHidden = async (id: string) => {
+      setState(storePath('pendingSessionSelectionId', 'session-2'));
+      flushSolid();
+      upsertMessage({
+        info: assistantMessage(id),
+        parts: [{ ...textPart(`text-${id}`, 'Answer'), messageID: id }],
+      });
+      flushSolid();
+      expect(container?.querySelector('[data-msg-id]')).toBeNull();
+      setState(storePath('pendingSessionSelectionId', null));
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      return container?.querySelector(`[data-msg-id="${id}"]`);
+    };
+    const followedRow = await appendWhileHidden('assistant-1');
+    expect(followedRow?.classList).toContain('interactive-item-entering');
+
     list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
     flushSolid();
     list.scrollTop = 6400;
@@ -1092,15 +1111,7 @@ describe('MessageList entrance animation', () => {
     await Promise.resolve();
     flushSolid();
 
-    replaceMessages([
-      { info: userMessage('user-1'), parts: [textPart('text-1', 'First')] },
-      { info: userMessage('user-2'), parts: [textPart('text-2', 'Second')] },
-    ]);
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
-
-    const appendedRow = container?.querySelector('[data-msg-id="user-2"]');
+    const appendedRow = await appendWhileHidden('assistant-2');
     expect(appendedRow).not.toBeNull();
     expect(appendedRow?.classList).not.toContain('interactive-item-entering');
   });

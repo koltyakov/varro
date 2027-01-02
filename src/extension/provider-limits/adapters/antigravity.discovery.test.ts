@@ -205,20 +205,29 @@ describe('antigravity language-server discovery', () => {
   });
 
   it('skips antigravity processes that are not the language server', async () => {
-    mockCommands({
-      ps: [
-        psLine(100, '/Applications/Antigravity.app/Contents/MacOS/Antigravity'),
-        psLine(101, '/bin/sh /tmp/antigravity server installation script --csrf_token=nope'),
-        psLine(102, '/usr/bin/grep antigravity'),
-        psLine(103, 'not-a-pid antigravity language-server'),
-        psLine(104, ''),
-      ].join('\n'),
-    });
+    // lsof reports a live server for every PID, so choosing any of these processes would succeed.
+    const { port, seen } = await startLanguageServer();
+    const lsof = lsofOutput(port);
+    const others = [
+      psLine(100, '/Applications/Antigravity.app/Contents/MacOS/Antigravity'),
+      psLine(101, '/bin/sh /tmp/antigravity server installation script --csrf_token=nope'),
+      psLine(102, '/usr/bin/grep antigravity'),
+      '  not-a-pid /opt/antigravity/language_server',
+      psLine(104, ''),
+    ];
+    mockCommands({ ps: others.join('\n'), lsof });
 
     await expect(fetchLimits()).resolves.toMatchObject({
       status: 'unsupported',
       note: 'Antigravity language server is not running or could not be detected',
     });
+    expect(seen).toEqual([]);
+
+    mockCommands({
+      ps: [...others, psLine(900, '/opt/antigravity/language_server')].join('\n'),
+      lsof,
+    });
+    await expect(fetchLimits()).resolves.toMatchObject({ status: 'available' });
   });
 
   it('reports unsupported when no listening port answers the probe', async () => {

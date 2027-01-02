@@ -101,6 +101,8 @@ describe('session rule helpers', () => {
 
   it('keeps the last rule for a scope at its latest position', () => {
     const ask: PermissionRule = { ...allow, action: 'ask' };
-    expect(mergeLatestPermissionRules([allow, deny, ask])).toEqual([deny, ask]);
+    // Another permission with the same pattern is another scope.
+    const denyEdit: PermissionRule = { ...allow, permission: 'edit', action: 'deny' };
+    expect(mergeLatestPermissionRules([allow, deny, denyEdit, ask])).toEqual([deny, denyEdit, ask]);
   });
 });

@@ -362,14 +362,34 @@ describe('streaming presentation handoff', () => {
     it('keeps cards when reduced motion is switched on and off mid-turn', async () => {
       const setReduced = setReducedMotion(false);
       await openWithRunningTools();
+      upsertPart(running('next'));
+      // Switch while the lower block shows its second tool. Starting over would show the first.
+      for (let frame = 0; frame < 250 && cards()[1] !== 'next'; frame += 1) {
+        await vi.advanceTimersByTimeAsync(16);
+        flushSolid();
+      }
+      expect(cards()).toEqual(['above', 'next']);
+      const items = () =>
+        container!.querySelectorAll<HTMLElement>('.assistant-active-activity-item');
+      const [above, next] = items();
       setReduced(true);
-      await vi.advanceTimersByTimeAsync(4_000);
-      flushSolid();
-      expect(cards()).toEqual(['above', 'below']);
+      for (let frame = 0; frame < 250; frame += 1) {
+        expect(items()).toHaveLength(2);
+        expect(items()[0]).toBe(above);
+        expect(items()[1]).toBe(next);
+        await vi.advanceTimersByTimeAsync(16);
+        flushSolid();
+      }
       setReduced(false);
-      await vi.advanceTimersByTimeAsync(4_000);
-      flushSolid();
-      expect(cards()).toEqual(['above', 'below']);
+      const seen = new Set<string | undefined>();
+      for (let frame = 0; frame < 250; frame += 1) {
+        expect(items()).toHaveLength(2);
+        expect(items()[0]).toBe(above);
+        seen.add(items()[1]!.dataset.activityPartId);
+        await vi.advanceTimersByTimeAsync(16);
+        flushSolid();
+      }
+      expect(seen).toEqual(new Set(['below', 'next']));
     });
 
     it.each([false, true])(

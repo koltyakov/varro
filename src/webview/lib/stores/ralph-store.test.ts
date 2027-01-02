@@ -120,6 +120,13 @@ describe('ralph store host-state mirror', () => {
     expect(ralphStore.consumeLegacyRuns()).toEqual(legacy);
     expect(window.localStorage.getItem(LEGACY_STORAGE_KEY)).not.toBeNull();
 
+    // The host can list a run before it has saved it.
+    ralphStore.applyHostState({ [config.managerSessionId]: createRun(config) }, []);
+    flushSolid();
+    expect(ralphStore.consumeLegacyRuns()).toEqual({
+      [config.managerSessionId]: createRun(config),
+    });
+
     ralphStore.applyHostState(
       {
         [config.managerSessionId]: {

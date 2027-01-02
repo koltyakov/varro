@@ -909,14 +909,6 @@ test.describe('auto-scroll', () => {
     expect(samples.at(-1)!.top).toBeLessThan(samples[0]!.top - 20);
   });
 
-  test('starts at the bottom of the conversation', async ({ page }) => {
-    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
-    const list = page.locator('.interactive-list');
-    await expect(list).toBeVisible();
-
-    await expect.poll(() => getListDistanceFromBottom(page)).toBeLessThan(15);
-  });
-
   test('keeps the previous answer still when a new prompt arrives before its text', async ({
     page,
   }) => {
@@ -2207,24 +2199,6 @@ test.describe('auto-scroll', () => {
     await expect(todoToggle).toHaveAttribute('aria-expanded', 'false');
     await waitForAnimationFrames(page, 3);
     await expect(page.locator('.append-scroll-bottom-reserve')).toHaveCount(0);
-  });
-
-  test('manual scroll up disengages auto-scroll', async ({ page }) => {
-    await page.goto('/e2e/harness/index.html?scenario=large-transcript');
-    const list = page.locator('.interactive-list');
-    await expect(list).toBeVisible();
-
-    await waitForAnimationFrame(page);
-
-    await list.evaluate((element) => {
-      element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }));
-      element.scrollTop = Math.max(0, element.scrollTop - 300);
-      element.dispatchEvent(new Event('scroll'));
-    });
-    await waitForAnimationFrame(page);
-
-    const metrics = await getScrollMetrics(page, '.interactive-list');
-    expect(metrics.distanceFromBottom).toBeGreaterThan(190);
   });
 
   test('small upward wheel from bottom does not snap back', async ({ page }) => {

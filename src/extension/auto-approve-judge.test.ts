@@ -276,6 +276,8 @@ describe('AutoApproveJudge', () => {
         directory: '/owner',
         sessionLocation: ticket.sessionID,
       });
+      // A failed reviewer also asks, so the decision alone does not show who made it.
+      expect(request.mock.calls.filter(([method]) => method !== 'GET')).toEqual([]);
     });
 
     it.each([
@@ -1243,47 +1245,36 @@ describe('AutoApproveJudge', () => {
   });
 
   it('does not locally allow edit permissions outside the workspace or file deletion', async () => {
-    const { root, workspace } = createTemporaryWorkspace();
-    const request = createAskJudgeRequest();
-    const judge = createWorkspaceJudge(request, workspace);
+    const { root, workspace } = createTemporaryWorkspace({ git: true });
+    const judge = createWorkspaceJudge(createAskJudgeRequest(), workspace);
+    const judgeEdit = (filePath: string, type: string) =>
+      judge.judge(
+        {
+          permission: {
+            id: 'perm-edit',
+            type: 'edit',
+            sessionID: 'session-1',
+            title: 'edit file',
+            metadata: { files: [{ filePath, type }] },
+          },
+        },
+        workspace
+      );
+    const inside = join(workspace, 'src', 'old.ts');
 
-    await expect(
-      judge.judge(
-        {
-          permission: {
-            id: 'perm-outside',
-            type: 'edit',
-            sessionID: 'session-1',
-            title: 'edit outside.ts',
-            metadata: { filepath: join(root, 'outside.ts') },
-          },
-        },
-        workspace
-      )
-    ).resolves.toEqual({ decision: 'ask', reason: 'Needs user review.' });
-    await expect(
-      judge.judge(
-        {
-          permission: {
-            id: 'perm-delete',
-            type: 'edit',
-            sessionID: 'session-1',
-            title: 'edit src/old.ts',
-            metadata: {
-              files: [{ filePath: join(workspace, 'src', 'old.ts'), type: 'delete' }],
-            },
-          },
-        },
-        workspace
-      )
-    ).resolves.toEqual({ decision: 'ask', reason: 'Needs user review.' });
-    expect(request).toHaveBeenCalledWith('POST', '/session', expect.any(Object), {
-      directory: workspace,
+    await expect(judgeEdit(inside, 'update')).resolves.toMatchObject({ decision: 'allow' });
+    await expect(judgeEdit(join(root, 'outside.ts'), 'update')).resolves.toEqual({
+      decision: 'ask',
+      reason: 'Needs user review.',
+    });
+    await expect(judgeEdit(inside, 'delete')).resolves.toEqual({
+      decision: 'ask',
+      reason: 'Needs user review.',
     });
   });
 
   it('does not locally allow an edit when any requested path is ambiguous', async () => {
-    const { workspace } = createTemporaryWorkspace();
+    const { workspace } = createTemporaryWorkspace({ git: true });
     const request = createAskJudgeRequest();
     const judge = createWorkspaceJudge(request, workspace);
     const filePath = join(workspace, 'src', 'app.ts');
@@ -1323,7 +1314,7 @@ describe('AutoApproveJudge', () => {
   });
 
   it('does not locally allow relative edit paths that escape the workspace', async () => {
-    const { workspace } = createTemporaryWorkspace();
+    const { workspace } = createTemporaryWorkspace({ git: true });
     const request = createAskJudgeRequest();
     const judge = createWorkspaceJudge(request, workspace);
 
@@ -1907,7 +1898,7 @@ describe('AutoApproveJudge', () => {
   });
 
   it('does not locally allow new files through a symlink outside the workspace', async () => {
-    const { root, workspace } = createTemporaryWorkspace();
+    const { root, workspace } = createTemporaryWorkspace({ git: true });
     const outside = join(root, 'outside');
     const linkedDirectory = join(workspace, 'linked');
     mkdirSync(outside);
@@ -1934,55 +1925,36 @@ describe('AutoApproveJudge', () => {
     });
   });
 
-  it('does not locally allow chained local bash commands', async () => {
-    const request = createAskJudgeRequest();
-    const judge = createWorkspaceJudge(request, '/repo');
+  it.each([
+    [
+      'chained local bash commands',
+      'node --version',
+      ['node --version && rm -rf dist', 'rm -rf dist && node --version'],
+    ],
+    [
+      'chained git commands with unsafe segments',
+      'git status --short',
+      ['git status --short && git reset --hard', 'git reset --hard && git status --short'],
+    ],
+    [
+      'git inspection commands with write-capable flags',
+      'git diff',
+      ['git diff --output=/tmp/diff.patch'],
+    ],
+  ])('does not locally allow %s', async (_case, safeCommand, unsafeCommands) => {
+    const { workspace } = createTemporaryWorkspace();
+    const judge = createWorkspaceJudge(createAskJudgeRequest(), workspace);
 
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-chained',
-          type: 'bash',
-          sessionID: 'session-1',
-          title: 'bash opencode --version && rm -rf dist',
-        },
-      })
-    ).resolves.toEqual({ decision: 'ask', reason: 'Needs user review.' });
-    expect(request).toHaveBeenCalledWith('POST', '/session', expect.any(Object));
-  });
-
-  it('does not locally allow chained git commands with unsafe segments', async () => {
-    const request = createAskJudgeRequest();
-    const judge = createWorkspaceJudge(request, '/repo');
-
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-unsafe-git-chain',
-          type: 'bash',
-          sessionID: 'session-1',
-          title: 'bash git status --short && git reset --hard',
-        },
-      })
-    ).resolves.toEqual({ decision: 'ask', reason: 'Needs user review.' });
-    expect(request).toHaveBeenCalledWith('POST', '/session', expect.any(Object));
-  });
-
-  it('does not locally allow git inspection commands with write-capable flags', async () => {
-    const request = createAskJudgeRequest();
-    const judge = createWorkspaceJudge(request, '/repo');
-
-    await expect(
-      judge.judge({
-        permission: {
-          id: 'perm-git-output',
-          type: 'bash',
-          sessionID: 'session-1',
-          title: 'bash git diff --output=/tmp/diff.patch',
-        },
-      })
-    ).resolves.toEqual({ decision: 'ask', reason: 'Needs user review.' });
-    expect(request).toHaveBeenCalledWith('POST', '/session', expect.any(Object));
+    await expect(judgeBash(judge, 'perm-safe', safeCommand, workspace)).resolves.toEqual({
+      decision: 'allow',
+      reason: 'Safe local command.',
+    });
+    for (const command of unsafeCommands) {
+      await expect(judgeBash(judge, 'perm-unsafe', command, workspace)).resolves.toEqual({
+        decision: 'ask',
+        reason: 'Needs user review.',
+      });
+    }
   });
 
   it.each([
@@ -2559,28 +2531,41 @@ describe('AutoApproveJudge', () => {
     expect(sessions).toHaveLength(4);
   });
 
-  it('writes an audit line for every auto-approve decision', async () => {
+  it('writes an audit line for every configured, local, reviewed and cached decision', async () => {
     mocks.logger.info.mockClear();
     const { workspace } = createTemporaryWorkspace({ git: true });
     const filePath = join(workspace, 'src', 'app.ts');
-    const request = vi.fn();
-    const judge = createWorkspaceJudge(request, workspace);
+    const verdicts = [
+      { decision: 'allow', reason: 'Local build.' },
+      { decision: 'ask', reason: 'Publishes a package.' },
+    ];
+    const { request } = createJudgeServer({
+      config: { permissions: [{ action: 'deploy', resource: '*', effect: 'deny' }] },
+      reply: () => structuredReply(verdicts.shift()!),
+    });
+    const judge = new AutoApproveJudge({ request, apiVersion: 2 }, new HiddenSessionManager());
 
-    await judge.judge(
+    for (const permission of [
+      { id: 'perm-deploy', type: 'deploy', sessionID: 'session-1', pattern: ['*'] },
+      { id: 'perm-edit', type: 'edit', sessionID: 'session-2', metadata: { filepath: filePath } },
+      { ...cargoBuildPermission('perm-build'), sessionID: 'session-3' },
+      { ...cargoBuildPermission('perm-build-again'), sessionID: 'session-4' },
       {
-        permission: {
-          id: 'perm-edit',
-          type: 'edit',
-          sessionID: 'session-1',
-          title: 'edit src/app.ts',
-          metadata: { filepath: filePath },
-        },
+        id: 'perm-npm',
+        type: 'bash',
+        sessionID: 'session-5',
+        metadata: { command: 'npm publish' },
       },
-      workspace
-    );
+    ])
+      await judge.judge({ permission }, workspace);
 
-    expect(mocks.logger.info).toHaveBeenCalledWith(
-      expect.stringContaining(`[auto-approve] allow (local-rule) edit "${filePath}`)
-    );
+    const lines = mocks.logger.info.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.startsWith('[auto-approve] '))).toEqual([
+      expect.stringContaining('reject (configured-rule) deploy "deploy" session=session-1'),
+      expect.stringContaining(`allow (local-rule) edit "${filePath}" session=session-2`),
+      expect.stringContaining('allow (judge) bash "cargo build" session=session-3'),
+      expect.stringContaining('allow (cache) bash "cargo build" session=session-4'),
+      expect.stringContaining('ask (judge) bash "npm publish" session=session-5'),
+    ]);
   });
 });

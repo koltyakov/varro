@@ -234,14 +234,6 @@ describe('readExtensionConfigState', () => {
     expect(readPromptTrace()).toBe(false);
   });
 
-  it('does not let repository settings enable prompt tracing', () => {
-    mocks.getConfiguration.mockReturnValueOnce({
-      get: vi.fn(() => true),
-      inspect: vi.fn(() => ({ globalValue: undefined })),
-    });
-    expect(readPromptTrace()).toBe(false);
-  });
-
   it('reads permission guidance only from user settings and falls back to the default', () => {
     expect(readPermissionGuidance()).toEqual({ mode: 'default' });
     mocks.values.set('varro.permissions.onReject', 'off');

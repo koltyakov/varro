@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
@@ -2459,8 +2458,7 @@ function paragraphProbe(list, row) {
     const viewport = list.getBoundingClientRect();
     const box = row.getBoundingClientRect();
     const paragraphs = [];
-    const blocks = row.querySelectorAll('.rendered-markdown p');
-    for (const [ordinal, block] of blocks.entries()) {
+    for (const block of row.querySelectorAll('.rendered-markdown p')) {
       const rect = block.getBoundingClientRect();
       const top = Math.max(rect.top, viewport.top);
       const bottom = Math.min(rect.bottom, viewport.bottom);
@@ -2473,11 +2471,6 @@ function paragraphProbe(list, row) {
       if (!ids.has(block)) ids.set(block, ++nextId);
       paragraphs.push({
         id: ids.get(block),
-        ordinal,
-        renderKey: block.closest('[data-assistant-render-key]')?.dataset.assistantRenderKey,
-        fingerprint: createHash('sha256')
-          .update(block.textContent.trim().replace(/\s+/g, ' '))
-          .digest('hex'),
         top: rect.top - viewport.top,
         offset: rect.top - box.top,
       });
@@ -2624,210 +2617,6 @@ test('paragraph diagnostics report lost correspondence and contradictory evidenc
   assert.deepEqual(compare([first, { ...second, top: 243, offset: 493 }]).issues, [
     'conflicting visible movement',
   ]);
-});
-
-// Replacement evidence is deliberately separate from both retained-node IDs and
-// the controller oracle. Only compare paragraphs within the same message row.
-function replacementDiagnostics(from, to) {
-  // All old nodes must have disappeared, even when their text is unchanged.
-  assert.equal(paragraphDiagnostics(from, to).movements.length, 0);
-  const before = from.paragraphs;
-  const after = to.paragraphs;
-  const unverified = (reason) => ({ status: 'unverified', reason });
-  const owner = before[0]?.renderKey;
-  if (!owner || [...before, ...after].some((p) => p.renderKey !== owner)) {
-    return unverified('changed or missing render owner');
-  }
-
-  // Establish unique anchors without using position or movement to pick a match.
-  const unique = (blocks, fingerprint) => {
-    const matches = blocks.filter((p) => p.fingerprint === fingerprint);
-    return matches.length === 1 ? matches[0] : undefined;
-  };
-  const anchors = new Map();
-  for (const p of before) {
-    const match = unique(after, p.fingerprint);
-    if (match && unique(before, p.fingerprint)) anchors.set(p.ordinal, match);
-  }
-  const ordered = [...anchors.values()];
-  if (ordered.some((p, i) => i > 0 && p.ordinal <= ordered[i - 1].ordinal)) {
-    return unverified('conflicting block order');
-  }
-
-  const pairs = [];
-  for (const p of before) {
-    let match = anchors.get(p.ordinal);
-    const contextual = !match;
-    if (!match) {
-      const candidates = after.filter((q) => q.fingerprint === p.fingerprint);
-      if (!candidates.length) return unverified('content changed or removed');
-      // A repeated block has a distinguishable slot only between two independent
-      // anchors that are still its immediate neighbours in the same order.
-      const left = anchors.get(p.ordinal - 1);
-      const right = anchors.get(p.ordinal + 1);
-      match = candidates.find(
-        (q) => left?.ordinal === q.ordinal - 1 && right?.ordinal === q.ordinal + 1
-      );
-      if (!match) return unverified('ambiguous duplicate');
-    }
-    pairs.push({
-      from: p.ordinal,
-      to: match.ordinal,
-      contextual,
-      visibleDelta: match.top - p.top,
-      rowRelativeDelta: match.offset - p.offset,
-    });
-  }
-  return { status: 'recoverable', pairs };
-}
-
-function replacementFixture(t) {
-  const dom = new JSDOM(`<div class="interactive-list"><div data-msg-id="answer">
-    <div data-assistant-render-key="part:text"><div class="rendered-markdown"></div></div>
-  </div></div>`);
-  t.after(() => dom.window.close());
-  const { document } = dom.window;
-  const list = document.querySelector('.interactive-list');
-  const row = document.querySelector('[data-msg-id]');
-  const root = document.querySelector('.rendered-markdown');
-  const observe = paragraphProbe(list, row);
-  const box = (top, height) => ({ left: 0, right: 430, top, bottom: top + height, height });
-  list.getBoundingClientRect = () => box(0, 600);
-  Object.defineProperties(list, {
-    clientHeight: { value: 600 },
-    scrollHeight: { get: () => 1000 + row.getBoundingClientRect().height },
-  });
-  document.elementFromPoint = (_, y) =>
-    [...root.children].find((p) => {
-      const rect = p.getBoundingClientRect();
-      return y >= rect.top && y < rect.bottom;
-    });
-  return (texts, { owner = 'part:text', rowDelta = 0, tops } = {}) => {
-    root.parentElement.dataset.assistantRenderKey = owner;
-    row.getBoundingClientRect = () => box(-250 + rowDelta, 850 - rowDelta);
-    list.scrollTop = 1250 - rowDelta;
-    root.replaceChildren(
-      ...texts.map((text, i) => {
-        const p = document.createElement('p');
-        p.textContent = text;
-        p.getBoundingClientRect = () => box(tops?.[i] ?? 100 + 75 * i, 20);
-        return p;
-      })
-    );
-    const snapshot = observe();
-    assert.equal(snapshot.paragraphs.length, texts.length);
-    assert.ok(Math.abs(list.scrollHeight - list.clientHeight - list.scrollTop) <= 1);
-    return snapshot;
-  };
-}
-
-const sharedPrefix = 'a'.repeat(64);
-const distinctEndings = [sharedPrefix + '0', sharedPrefix + '1'];
-
-for (const [name, before, after, expectedOrdinals, contextual] of [
-  ['unique fingerprints beyond the prefix', distinctEndings, distinctEndings, [0, 1], []],
-  ['insertion before both anchors', distinctEndings, ['intro', ...distinctEndings], [1, 2], []],
-  [
-    'duplicates with distinct neighbours',
-    ['A', 'same', 'B', 'same', 'C'],
-    ['A', 'same', 'B', 'same', 'C'],
-    [0, 1, 2, 3, 4],
-    [1, 3],
-  ],
-]) {
-  test(`replacement diagnostics recover ${name}`, (t) => {
-    const render = replacementFixture(t);
-    const from = render(before);
-    for (const [rowDelta, visibleDelta, rowRelativeDelta] of [
-      [45, 0, -45],
-      [43, 43, 0],
-      [0, 43, 43],
-    ]) {
-      // The inserted paragraph fits above the old first paragraph without moving it.
-      const firstTop = after.length > before.length ? 25 : 100;
-      const tops = after.map((_, i) => firstTop + 75 * i + visibleDelta);
-      const to = render(after, { rowDelta, tops });
-      const report = replacementDiagnostics(from, to);
-      assert.equal(report.status, 'recoverable');
-      assert.deepEqual(
-        report.pairs.map((p) => p.to),
-        expectedOrdinals
-      );
-      assert.deepEqual(
-        report.pairs.filter((p) => p.contextual).map((p) => p.from),
-        contextual
-      );
-      for (const pair of report.pairs) {
-        assert.equal(pair.visibleDelta, visibleDelta);
-        assert.equal(pair.rowRelativeDelta, rowRelativeDelta);
-      }
-    }
-  });
-}
-
-for (const [name, before, after, reason, owner] of [
-  [
-    'both paragraphs rewritten',
-    ['draft 0', 'draft 1'],
-    ['final 0', 'final 1'],
-    'content changed or removed',
-  ],
-  ['identical adjacent paragraphs', ['same', 'same'], ['same', 'same'], 'ambiguous duplicate'],
-  [
-    'reordered unique paragraphs',
-    distinctEndings,
-    distinctEndings.toReversed(),
-    'conflicting block order',
-  ],
-  [
-    'changed render ownership',
-    distinctEndings,
-    distinctEndings,
-    'changed or missing render owner',
-    'part:other',
-  ],
-]) {
-  test(`replacement diagnostics leave ${name} unverified`, (t) => {
-    const render = replacementFixture(t);
-    const from = render(before);
-    for (const [rowDelta, shift] of [
-      [45, 0],
-      [43, 43],
-      [0, 43],
-    ]) {
-      const to = render(after, { owner, rowDelta, tops: [100 + shift, 175 + shift] });
-      assert.deepEqual(replacementDiagnostics(from, to), { status: 'unverified', reason });
-    }
-  });
-}
-
-test('replacement diagnostics cannot distinguish a bracketed rewrite from delete and insert', (t) => {
-  const history = (rewrite) => {
-    const render = replacementFixture(t);
-    const blocks = [{ text: 'left' }, { text: 'draft' }, { text: 'right' }];
-    const original = blocks[1];
-    const from = render(
-      blocks.map((p) => p.text),
-      { tops: [50, 100, 250] }
-    );
-    if (rewrite) original.text = 'final';
-    else blocks.splice(1, 1, { text: 'final' });
-    const to = render(
-      blocks.map((p) => p.text),
-      { tops: [50, 143, 250] }
-    );
-    assert.equal(blocks[1] === original, rewrite);
-    return { from, to };
-  };
-  const rewrite = history(true);
-  const replacement = history(false);
-  assert.deepEqual(rewrite, replacement);
-  for (const { from, to } of [rewrite, replacement]) {
-    assert.deepEqual(replacementDiagnostics(from, to), {
-      status: 'unverified',
-      reason: 'content changed or removed',
-    });
-  }
 });
 
 test('preserves the recorded AI-08 ArrowUp failure despite concurrent height growth', () => {

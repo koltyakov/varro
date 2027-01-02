@@ -157,7 +157,10 @@ describe('RemoteImages', () => {
   it('uses cached thumbnails without contacting the image server', async () => {
     const { images, download, resolve, thumbnails } = setup();
     thumbnails.peek.mockReturnValue(thumbnail);
-    await images.load('https://images.test/a.png', signal());
+    expect(await images.load('https://images.test/a.png', signal())).toEqual({
+      url: thumbnail,
+      hostname: 'images.test',
+    });
     expect(resolve).not.toHaveBeenCalled();
     expect(download).not.toHaveBeenCalled();
   });

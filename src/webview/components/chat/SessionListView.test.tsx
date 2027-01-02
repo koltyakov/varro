@@ -1,4 +1,4 @@
-import { flush as flushSolid, reconcile } from 'solid-js';
+import { flush as flushSolid } from 'solid-js';
 import { storePath } from '@solidjs/signals';
 import { render } from '@solidjs/web';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,7 @@ import {
   applyPinnedSessionsSync,
   error,
   errorRetry,
+  resetDefaultAppState,
   markSessionResponseCompleted,
   markSessionResponseInterrupted,
   markSessionSeen,
@@ -57,7 +58,11 @@ import {
 import { toCssUrl } from '../UiIcon';
 import * as locationActions from './session-location-actions';
 import { resetSessionGoalStoreForTests } from '../../lib/stores/session-goal-store';
-import { acknowledgeVisibleChat, sessionStore } from '../../lib/stores/session-store';
+import {
+  acknowledgeVisibleChat,
+  resetSessionStatusSnapshotTracking,
+  sessionStore,
+} from '../../lib/stores/session-store';
 import { setHostAttention } from '../../lib/view-attention';
 
 type TestRuntimeValue =
@@ -141,32 +146,6 @@ function openSessionActions(row: HTMLElement, x = 40, y = 50) {
 
 function applyState(setter: Parameters<typeof setState>[0]) {
   setState(setter);
-  flushSolid();
-}
-
-function clearStateRecord(
-  key:
-    | 'sessionSelectedModels'
-    | 'completedSessionResponses'
-    | 'interruptedSessionResponses'
-    | 'sessionStatus'
-) {
-  applyState((draft) => {
-    const current = draft[key];
-    if (current === null || current === undefined) draft[key] = {};
-    else reconcile({})(current);
-  });
-}
-
-function resetResponseAndLoadState() {
-  clearStateRecord('completedSessionResponses');
-  clearStateRecord('interruptedSessionResponses');
-  applyState(storePath('sessionsLoadError', null));
-  applyState(storePath('sessionsHasMore', false));
-  applyState(storePath('sessionsLoadingMore', false));
-  applyState(storePath('sessionsPaginationError', null));
-  applyState(storePath('recycleBinLoadError', null));
-  setError(null);
   flushSolid();
 }
 
@@ -363,35 +342,11 @@ beforeEach(() => {
   flushSolid();
   resetSessionDiffSummaryStateForTests();
   flushSolid();
-  applyState(storePath('failedSessionIds', []));
-  applyState((draft) => {
-    reconcile({})(draft.failedSessionUpdatedAt);
-  });
-  applyState(storePath('sessions', []));
-  applyState(storePath('providers', []));
-  clearStateRecord('sessionSelectedModels');
-  applyState(storePath('pinnedSessionIds', []));
-  applyState(storePath('todoSessionIds', []));
+  resetDefaultAppState();
+  // The message lookup is cached by array and version, and the reset rewinds the version.
+  applyState(storePath('messages', []));
+  resetSessionStatusSnapshotTracking();
   resetSessionGoalStoreForTests();
-  applyState(storePath('activeSessionId', null));
-  applyState(storePath('editorTabsOpen', false));
-  applyState(storePath('editorSessionIds', []));
-  applyState(storePath('openEditorSessionIds', []));
-  applyState(storePath('activeEditorSessionId', null));
-  clearStateRecord('sessionStatus');
-  applyState(storePath('compactingSessionIds', []));
-  applyState(storePath('queuedMessages', []));
-  applyState(
-    storePath('editorContext', {
-      workspacePath: null,
-      workspaceFolders: [],
-      activeFile: null,
-      selection: null,
-      diagnostics: [],
-    })
-  );
-  applyState(storePath('editorTabsOpen', false));
-  resetResponseAndLoadState();
   renameSessionMock.mockReset();
   renameSessionMock.mockResolvedValue(true);
   reloadSessionsMock.mockReset();
@@ -410,16 +365,6 @@ afterEach(() => {
   window.localStorage.clear();
   container.remove();
   flushSolid();
-  applyState(storePath('sessions', []));
-  applyState(storePath('providers', []));
-  clearStateRecord('sessionSelectedModels');
-  applyState(storePath('pinnedSessionIds', []));
-  applyState(storePath('todoSessionIds', []));
-  resetSessionGoalStoreForTests();
-  applyState(storePath('sessionStatus', {}));
-  applyState(storePath('compactingSessionIds', []));
-  applyState(storePath('queuedMessages', []));
-  resetResponseAndLoadState();
   // SAFETY: The fixture provides the unknown fields read by this statement.
   delete (window as { __sendToExtension?: (message: TestRuntimeValue) => void }).__sendToExtension;
   vi.restoreAllMocks();
@@ -5076,6 +5021,7 @@ describe('SessionListView actions', () => {
       git: true,
     });
     const send = installBridgeSender();
+    applyState(storePath('serverStatus', { state: 'running', apiVersion: 2 }));
     openRepoWorkspace();
     seedSessions([
       session('main-session', Date.now(), { directory: '/repo' }),
@@ -5266,9 +5212,10 @@ describe('SessionListView actions', () => {
     );
     clickMenuItem('Remove worktree');
 
-    await vi.waitFor(() =>
-      expect(deleteWorktree).toHaveBeenCalledWith(expect.any(String), '/worktrees/feature')
-    );
+    await vi.waitFor(() => expect(deleteWorktree).toHaveBeenCalledOnce());
+    const [ownerId, directory] = deleteWorktree.mock.calls[0]!;
+    expect(['pinned-worktree', 'worktree-session', 'worktree-other']).toContain(ownerId);
+    expect(directory).toBe('/worktrees/feature');
     const [action, ids] = vi.mocked(applySessionListAction).mock.calls[0]!;
     expect(action).toBe('archive');
     expect(ids).toHaveLength(3);

@@ -75,6 +75,40 @@ two legacy filesystem-mock fixtures retain jsdom and the browser setup. Native W
 inspection runs after the other projects so PowerShell startup does not compete with unit workers.
 Both CI jobs keep all tests, and Linux keeps the full-project coverage thresholds.
 
+### Writing tests
+
+A test earns its place by failing when the behavior in its title breaks. Before keeping a new one,
+break that behavior in the production code, watch the test fail on its assertion, then restore the code.
+The rules below come from tests that stayed green when the code was broken this way.
+
+- **Pair every refusal with a success.** A test that expects something to be denied, ignored or hidden
+  also needs the same setup to be allowed or shown once the one thing under test changes. Otherwise an
+  unrelated cause, such as a missing Git repository or a stopped server, keeps it green.
+- **Write expected values by hand.** Don't compute them with the function under test, and don't assert
+  on what the test's own mock or helper just produced.
+- **Make mocks honor what matters.** Storage looks at its key, a lock stays held until it is removed,
+  a server answers only on its real route.
+- **Prove order with a held step.** Keep the first step pending on a deferred promise and check that the
+  second has not started. Comparing call order passes even when nothing waits.
+- **Use values that tell cases apart.** Give the wrong session, workspace or model its own ID, and choose
+  names whose alphabetical and input order both differ from the expected order.
+- **Assert outside callbacks.** A failed `expect` inside a mock can be caught by the production code. Record
+  the value and check it in the test body, along with the fact that the call happened.
+- **Match the title.** Check the outcome a user or caller sees. If the title promises more than the
+  assertions cover, change one of them.
+- **Extend before adding.** Look for a test that already covers the behavior. A second copy with other
+  literals adds run time, not protection.
+
+Tests in one file share module state, so a test can pass only because of the one before it:
+
+- Reset the whole store with `resetDefaultAppState()`, not a list of keys. Writing `{}` through
+  `storePath` merges into the old record instead of clearing it; use `reconcile` to replace one.
+- Set mock defaults in `beforeEach`. Defaults set in `afterEach` are missing for the first test.
+- State kept outside the store needs its own reset, or IDs that no other test uses.
+- Run a new test alone with `-t "title"`. After changing setup or cleanup, also run the file in random
+  order with a few seeds:
+  `npm run test -- <path> --sequence.shuffle.tests --sequence.seed=11`
+
 ### Test runs
 
 Unit, script, coverage, and E2E commands execute tests on every invocation; successful test results

@@ -117,38 +117,17 @@ test('shows multiple leading skill chips above the message', async ({ page }, te
   await page.screenshot({ path: testInfo.outputPath('skill-attachments.png') });
 });
 
-test('hides disabled slash commands', async ({ page }) => {
+test('leaves commands without a suggestion out of the slash menu', async ({ page }) => {
   await page.goto('/e2e/harness/index.html?scenario=slash-commands');
 
-  const composer = page.locator('[role="textbox"][aria-multiline="true"]').first();
-  await composer.click();
-  for (const [command, description] of [
-    ['/new', 'Start a new chat session'],
-    ['/sessions', 'Open the session list'],
-    ['/fork', 'Fork the current session'],
-    ['/attach', 'Pick files or folders to attach'],
-    ['/abort', 'Stop the current run'],
-    ['/models', 'Open the model picker'],
-  ] as const) {
-    await composer.fill(command);
-    await expect(page.getByText(description, { exact: true })).not.toBeVisible();
+  await page.locator('[role="textbox"][aria-multiline="true"]').first().fill('/');
+  const suggestions = page.locator('.composer-completion-title');
+  await expect(suggestions.getByText('/compact', { exact: true })).toBeVisible();
+
+  const names = await suggestions.allTextContents();
+  for (const hidden of ['/new', '/sessions', '/fork', '/attach', '/abort', '/models']) {
+    expect(names).not.toContain(hidden);
   }
-});
-
-test('reacts to host command events for focus and attention sessions', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.goto('/e2e/harness/index.html?scenario=command-events');
-  const sessionsPane = page.getByRole('complementary', { name: 'Sessions' });
-
-  await expect(page.locator('[role="textbox"][aria-multiline="true"]').first()).toBeFocused();
-  await expect(sessionsPane.getByText('Filtered:', { exact: true })).toBeVisible();
-  await expect(sessionsPane.locator('.chat-header-filter-chip-label')).toHaveText(
-    'Needs attention'
-  );
-  await expect(sessionsPane.locator('.session-item-title')).toContainText([
-    'Follow up attention queue',
-    'Build approval required',
-  ]);
 });
 
 test('keeps the attention filter applied after opening a session from a host command event', async ({

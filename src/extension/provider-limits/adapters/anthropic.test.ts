@@ -1242,13 +1242,28 @@ describe('createAnthropicAdapter', () => {
   });
 
   it('recovers a stale cross-process credential lock', async () => {
-    const lockError = Object.assign(new Error('lock exists'), { code: 'EEXIST' });
-    vi.mocked(mkdir).mockRejectedValueOnce(lockError).mockResolvedValueOnce(undefined);
+    type LockHolder = 'crashed process' | 'this process' | null;
+    let lockHolder: LockHolder = 'crashed process';
+    let attempts = 0;
+    vi.mocked(mkdir).mockImplementation(async () => {
+      // Without this limit, a lock that is never removed would retry forever.
+      if (++attempts > 5) throw new Error('The stale lock was not removed');
+      if (lockHolder) throw Object.assign(new Error('lock exists'), { code: 'EEXIST' });
+      lockHolder = 'this process';
+      return undefined;
+    });
+    vi.mocked(rm).mockImplementation(async (path) => {
+      if (String(path).endsWith('.credentials.json.varro.lock')) lockHolder = null;
+    });
+    const writtenUnder: LockHolder[] = [];
+    vi.mocked(writeFile).mockImplementation(async () => {
+      writtenUnder.push(lockHolder);
+    });
     vi.mocked(stat).mockImplementation(async (path) => {
-      if (String(path).endsWith('.varro.lock')) {
+      if (lockHolder && String(path).endsWith('.varro.lock')) {
         return { mtimeMs: Date.now() - 60_000 } as Awaited<ReturnType<typeof stat>>;
       }
-      throw new Error('missing statusline file');
+      throw Object.assign(new Error('missing file'), { code: 'ENOENT' });
     });
     vi.mocked(readFile).mockResolvedValue(
       JSON.stringify({
@@ -1265,11 +1280,8 @@ describe('createAnthropicAdapter', () => {
     const status = await fetchStatus();
 
     expect(status.status).toBe('available');
-    expect(mkdir).toHaveBeenCalledTimes(2);
-    expect(rm).toHaveBeenCalledWith(expect.stringMatching(/\.credentials\.json\.varro\.lock$/), {
-      recursive: true,
-      force: true,
-    });
+    expect(writtenUnder).toEqual(['this process']);
+    expect(lockHolder).toBeNull();
   });
 
   it('treats an invalid_grant refresh response as unsupported', async () => {

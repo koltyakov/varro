@@ -453,12 +453,25 @@ describe('ChangedFilesList', () => {
     mountView(() => <ChangedFilesList />);
     await Promise.resolve();
     flushSolid();
+    container?.querySelector<HTMLButtonElement>('.todo-block-header')?.click();
+    flushSolid();
 
-    expect(container?.textContent).toContain('Files');
-    expect(container?.textContent).toContain('1');
-    expect(container?.textContent).toContain('+3');
-    expect(container?.textContent).toContain('-1');
-    expect(container?.textContent).not.toContain('+9');
+    const expectOnlyOwnEdit = () => {
+      expect(container?.querySelector('.todo-block-count')?.textContent).toBe('1');
+      expect(container?.querySelector('.changed-files-lines')?.textContent).toBe('+3 -1');
+      expect(
+        [...(container?.querySelectorAll('.changed-files-path') ?? [])].map(
+          (item) => item.textContent
+        )
+      ).toEqual(['src/app.ts']);
+    };
+    expectOnlyOwnEdit();
+
+    // A running chat falls back to the summary only until its own edits arrive.
+    applyState(storePath('sessionStatus', 'session-1', { type: 'busy' }));
+    await Promise.resolve();
+    flushSolid();
+    expectOnlyOwnEdit();
   });
 
   it('only aggregates active-session messages and drops stale messages during a switch', async () => {

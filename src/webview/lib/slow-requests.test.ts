@@ -20,7 +20,12 @@ describe('slow request descriptions', () => {
 
   it('lists each exact request once', () => {
     expect(
-      listSlowRequests([request('/command'), request('/command'), request('/mcp/a', 'POST')])
-    ).toBe('GET /command\nPOST /mcp/a');
+      listSlowRequests([
+        request('/session'),
+        request('/session', 'POST'),
+        request('/session'),
+        request('/command'),
+      ])
+    ).toBe('GET /session\nPOST /session\nGET /command');
   });
 });

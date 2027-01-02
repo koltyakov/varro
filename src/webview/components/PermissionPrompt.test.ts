@@ -267,14 +267,17 @@ describe('PermissionPrompt', () => {
       })
     );
 
-    expect(container?.querySelector<HTMLButtonElement>('[aria-label="Allow once"]')?.disabled).toBe(
-      true
-    );
-    expect(
-      container?.querySelector<HTMLButtonElement>('[aria-label="Allow always"]')?.disabled
-    ).toBe(true);
-    expect(container?.querySelector<HTMLButtonElement>('[aria-label="Reject"]')?.disabled).toBe(
-      false
+    for (const label of ['Allow once', 'Allow always', 'Reject']) {
+      const button = container!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+      expect(button.disabled, label).toBe(label !== 'Reject');
+      button.click();
+      flushSolid();
+      expect(document.querySelector('[role="menu"]')).toBeNull();
+    }
+    expect(mocks.respondPermission).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      'permission-1',
+      'reject'
     );
     expect(container?.textContent).toContain('Approval details are incomplete after reload');
   });
@@ -713,20 +716,40 @@ describe('PermissionPrompt', () => {
     const command = `git diff ${'some/long/path '.repeat(60)}\n--stat`;
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
+    applyState(
+      storePath('sessions', [
+        {
+          id: 'session-1',
+          parentID: 'root-session',
+          agent: 'explore',
+          projectID: 'project-1',
+          directory: '/repo',
+          title: 'Child',
+          version: '1',
+          time: { created: 0, updated: 0 },
+        },
+      ])
+    );
     mountView(() => PermissionPrompt({ permission: createPermission({ metadata: { command } }) }));
+    expect(container!.querySelector('.permission-prompt-agent')?.textContent).toBe('@explore');
     const toggle = container!.querySelector<HTMLButtonElement>('.permission-command-toggle')!;
+    const expectCopiesCommand = async () => {
+      writeText.mockClear();
+      container!.querySelector<HTMLButtonElement>('.permission-command .tool-copy-button')!.click();
+      flushSolid();
+      await Promise.resolve();
+      flushSolid();
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(command);
+    };
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await expectCopiesCommand();
     toggle.click();
     flushSolid();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(
       container!.querySelector('.permission-command-expanded .permission-meta-value')?.textContent
     ).toBe(command);
-    container!.querySelector<HTMLButtonElement>('[aria-label^="Copy command:"]')!.click();
-    flushSolid();
-    await Promise.resolve();
-    flushSolid();
-    expect(writeText).toHaveBeenCalledWith(command);
+    await expectCopiesCommand();
     toggle.click();
     flushSolid();
     expect(container!.querySelector('.permission-command-expanded')).toBeNull();
@@ -759,7 +782,7 @@ describe('PermissionPrompt', () => {
     flushSolid();
     const permission = createPermission({
       type,
-      title: `${type} ${command}`,
+      title: source === 'resources' ? `${type} printf ...` : `${type} ${command}`,
       pattern: source === 'resources' ? [command] : undefined,
       metadata: {},
     });

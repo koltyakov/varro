@@ -937,18 +937,15 @@ describe('empty session pruning', () => {
 
     const staleTime = Date.now() - EMPTY_SESSION_PRUNE_GRACE_MS - 100;
 
+    // Apart from the Ralph run, both drafts qualify for hiding and deletion.
     applyState(
       storePath('sessions', [
-        untouchedSession('manager', staleTime, 'Ralph manager'),
-        session('child-1', staleTime + 1_000, {
-          title: 'Ralph iter 1',
-          parentID: 'manager',
-        }),
+        untouchedSession('manager', staleTime, 'New Chat'),
+        untouchedSession('draft', staleTime, 'New Chat'),
       ])
     );
     openSessionPicker();
     startRalphRun('manager', 'TESTS.md');
-    upsertRalphChildIteration('running', null);
 
     renderChat();
     await Promise.resolve();
@@ -958,9 +955,12 @@ describe('empty session pruning', () => {
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.textContent).toContain('Ralph manager');
-    expect(container?.textContent).toContain('Ralph');
-    expect(deleteImmediatelySpy).not.toHaveBeenCalled();
+    expect(
+      [...container!.querySelectorAll('[data-session-id]')].map((row) =>
+        row.getAttribute('data-session-id')
+      )
+    ).toEqual(['manager']);
+    expect(deleteImmediatelySpy).toHaveBeenCalledExactlyOnceWith('draft');
   });
 });
 

@@ -14,11 +14,11 @@ const moved = {
 };
 
 function createStorage() {
-  let stored: unknown;
+  const stored = new Map<string, unknown>();
   const persistence = fixture<Persistence>({
-    get: () => structuredClone(stored),
-    set: vi.fn((_key: string, value: unknown) => {
-      stored = structuredClone(value);
+    get: (key: string) => structuredClone(stored.get(key)),
+    set: vi.fn((key: string, value: unknown) => {
+      stored.set(key, structuredClone(value));
     }),
     remove: vi.fn(),
   });
@@ -29,12 +29,19 @@ describe('session transfer catalog', () => {
   it('retains an origin link across reloads without storing transcripts or permissions', async () => {
     const persistence = createStorage();
     const catalog = new SessionTransferCatalog(persistence);
-    await catalog.remember(
-      'server-a',
-      { ...moved, permission: [{ secret: true }], metadata: { secret: true } },
-      '/repo',
-      ['/repo']
-    );
+    const conversation = {
+      ...moved,
+      permission: [{ pattern: 'private permission' }],
+      metadata: { note: 'private metadata' },
+      messages: [{ text: 'private transcript' }],
+    };
+    // The first save adds the link and the second updates it.
+    for (let save = 0; save < 2; save += 1) {
+      await catalog.remember('server-a', conversation, '/repo', ['/repo']);
+      const saved = JSON.stringify(persistence.get('varro.sessionTransfers'));
+      expect(saved).toContain(moved.title);
+      expect(saved).not.toContain('private');
+    }
     const restored = new SessionTransferCatalog(persistence);
     expect(restored.list('server-a', ['/repo'])).toEqual([
       { ...moved, transfer: { originDirectory: '/repo', available: false } },

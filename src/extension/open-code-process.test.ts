@@ -410,9 +410,12 @@ describe('v2 shared service routing', () => {
     expect(manager.managedProcess).toBe(false);
   });
 
-  it.each(['2.0.5', '2.0.7'])(
+  it.each([
+    ['2.0.5', 'http://127.0.0.1:4096/api/status'],
+    ['2.0.7', 'http://127.0.0.1:4096/api/info'],
+  ])(
     'shares validated %s service credentials between extension instances',
-    async (version) => {
+    async (version, statusUrl) => {
       const root = await temporaryDirectory('varro-shared-credentials-');
       vi.stubEnv('XDG_STATE_HOME', root);
       const registration = JSON.stringify({
@@ -426,8 +429,10 @@ describe('v2 shared service routing', () => {
       await writeFile(path, registration);
       vi.mocked(Service.discover).mockRejectedValue(new Error('Unsupported discovery contract'));
       const authorization = `Basic ${Buffer.from('opencode:shared-fixture-password').toString('base64')}`;
-      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
         expect(new Headers(init?.headers).get('Authorization')).toBe(authorization);
+        // Each version serves only its own status route.
+        if (String(url) !== statusUrl) return new Response(null, { status: 404 });
         return Response.json({ version, pid: process.pid });
       });
       try {
@@ -2792,16 +2797,18 @@ describe('OpenCodeProcess server ownership leases', () => {
     const path = join(root, 'varro', 'servers', 'varro-opencode-server-59997.json');
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     const victim = join(root, 'original');
-    await writeFile(victim, 'keep');
+    await writeFile(victim, 'keep', { mode: 0o600 });
     await writeFile(path, '{broken', { mode: 0o644 });
     const manager = new OpenCodeProcess(59997, true);
     await expect(manager.refreshStartupRegistration()).rejects.toThrow('not private');
     expect(await readFile(path, 'utf8')).toBe('{broken');
+    // Once private, the same record is refused only for its content.
     await chmod(path, 0o600);
-    await expect(manager.refreshStartupRegistration()).rejects.toThrow('left untouched');
+    await expect(manager.refreshStartupRegistration()).rejects.toThrow('Cannot verify');
     await rm(path);
     await requireFileSymlink(context, victim, path);
     await expect(manager.refreshStartupRegistration()).rejects.toThrow('not private');
+    await expect(readlink(path)).resolves.toBe(victim);
     expect(await readFile(victim, 'utf8')).toBe('keep');
   });
 
@@ -2855,20 +2862,30 @@ describe('OpenCodeProcess server ownership leases', () => {
       const manager = new OpenCodeProcess('auto', true, '', false, path, join(root, 'proc'));
       await manager.refreshStartupRegistration();
       const authorization = manager.serverAuthorization;
-      const secrets = { get: vi.fn<() => Promise<string | undefined>>() };
-      secrets.get.mockResolvedValue(
+      const vaultKey = `varro.opencode.managedCredentials:${path}`;
+      const vault = new Map([
+        [
+          `varro.opencode.managedCredentials:${join(root, 'other-lease.json')}`,
+          JSON.stringify({ owner: lease.owner, username: 'other', password: 'other-lease' }),
+        ],
+      ]);
+      const secrets = { get: vi.fn(async (key: string) => vault.get(key)) };
+      await manager.restoreManagedServerCredentials(secrets);
+      expect(manager.serverAuthorization).toBe(authorization);
+      vault.set(
+        vaultKey,
         JSON.stringify({ owner: 'other-launch', username: 'other', password: 'wrong' })
       );
       await manager.restoreManagedServerCredentials(secrets);
       expect(manager.serverAuthorization).toBe(authorization);
-      secrets.get.mockResolvedValue('{broken');
+      vault.set(vaultKey, '{broken');
       await manager.restoreManagedServerCredentials(secrets);
       expect(manager.serverAuthorization).toBe(authorization);
-      secrets.get.mockRejectedValue(new Error('storage unavailable'));
+      secrets.get.mockRejectedValueOnce(new Error('storage unavailable'));
       await expect(manager.restoreManagedServerCredentials(secrets)).rejects.toThrow('unavailable');
       vi.useFakeTimers();
       let resolveLate!: (value: string) => void;
-      secrets.get.mockImplementation(
+      secrets.get.mockImplementationOnce(
         () =>
           new Promise<string>((resolve) => {
             resolveLate = resolve;
@@ -2884,7 +2901,8 @@ describe('OpenCodeProcess server ownership leases', () => {
       await Promise.resolve();
       expect(manager.serverAuthorization).toBe(authorization);
       vi.useRealTimers();
-      secrets.get.mockResolvedValue(
+      vault.set(
+        vaultKey,
         JSON.stringify({ owner: lease.owner, username: 'custom-user', password: 'vault-password' })
       );
       await manager.restoreManagedServerCredentials(secrets);

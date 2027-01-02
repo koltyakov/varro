@@ -383,6 +383,8 @@ describe('open code runtime synchronization', () => {
     setState(storePath('providerDefaults', { openai: 'gpt-5' }));
     flushSolid();
     setState(storePath('providersLoaded', true));
+    setState(storePath('agentsLoaded', true));
+    setState(storePath('commandsLoaded', true));
     flushSolid();
     setState(storePath('providerLimits', { 'openai:session': null }));
     flushSolid();

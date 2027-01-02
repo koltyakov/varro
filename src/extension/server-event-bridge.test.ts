@@ -1005,10 +1005,14 @@ describe('ServerEventBridge', () => {
       properties: { ...sequenced.properties, field: 'metadata' },
     } satisfies ServerEvent;
 
-    handlers.event!(sequenced);
-    handlers.event!(metadata);
+    const posted = () => post.mock.calls.map(([message]) => message.payload);
 
-    expect(post.mock.calls.map(([message]) => message.payload)).toEqual([sequenced, metadata]);
+    handlers.event!(sequenced);
+    expect(posted()).toEqual([sequenced]);
+    handlers.event!(metadata);
+    expect(posted()).toEqual([sequenced, metadata]);
+    vi.runAllTimers();
+    expect(posted()).toEqual([sequenced, metadata]);
     vi.useRealTimers();
   });
 

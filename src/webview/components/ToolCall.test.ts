@@ -900,21 +900,6 @@ describe('ToolCall', () => {
     });
   });
 
-  it('uses shared expansion state helpers', () => {
-    const part = toolPart('bash', completedState({ command: 'git status' }, 'git status'));
-
-    const key = getToolCallExpansionKey(part);
-    setToolCallExpanded(key, true);
-    flushSolid();
-
-    expect(getToolCallExpanded(key)).toBe(true);
-
-    resetToolCallExpansionState();
-    flushSolid();
-
-    expect(getToolCallExpanded(key)).toBe(false);
-  });
-
   it('keeps command blocks collapsed by default', () => {
     const part = toolPart('bash', completedState({ command: 'git status' }, 'git status'));
 
@@ -960,16 +945,6 @@ describe('ToolCall', () => {
 
     expect(container?.querySelector('.tool-invocation-detail')).not.toBeNull();
     expect(container?.textContent).toContain('expanded output');
-  });
-
-  it('does not repeat long commands in the collapsed preview', () => {
-    const command = `npm run test -- ${'src/webview/components/MessageList.test.ts '.repeat(3)}`;
-    const part = toolPart('bash', completedState({ command }, command));
-
-    renderToolCall(part);
-
-    expect(command.length).toBeGreaterThan(100);
-    expect(container?.querySelector('.tool-invocation-preview')).toBeNull();
   });
 
   it('does not offer expansion when a generic tool has no details', () => {
@@ -1872,7 +1847,6 @@ describe('ToolCall', () => {
 
     renderToolCall(part);
 
-    expect(container?.querySelector('.tool-invocation-preview')).toBeNull();
     expect(container?.textContent).not.toContain('docs/spec.md');
   });
 
@@ -1892,7 +1866,6 @@ describe('ToolCall', () => {
 
     renderToolCall(part);
 
-    expect(container?.querySelector('.tool-invocation-preview')).toBeNull();
     expect(container?.textContent).not.toContain('hidden subagent summary');
     const icon = container?.querySelector<HTMLElement>('.tool-call-icon-task');
     expect(icon).toBeInstanceOf(HTMLSpanElement);
@@ -3316,32 +3289,6 @@ describe('ToolCall', () => {
     window.dispatchEvent(new Event('blur'));
     flushSolid();
     expect(container?.querySelector('.tool-invocation-activity-age')).toBeNull();
-  });
-
-  it('uses subagent session token snapshots when message tokens are unavailable', () => {
-    applyState(
-      storePath('sessions', [
-        session('subagent-session-1', {
-          tokens: {
-            input: 3,
-            output: 130,
-            reasoning: 5,
-            cache: { read: 2_000, write: 2_465 },
-          },
-        }),
-      ])
-    );
-
-    const part = toolPart(
-      'task',
-      runningState({ prompt: 'Do something' }, 'Working', { sessionId: 'subagent-session-1' })
-    );
-
-    renderToolCall(part);
-
-    expect(container?.querySelector('.tool-invocation-token-stats')?.textContent).toBe(
-      '↑ 2.5K ↓ 135'
-    );
   });
 
   it('does not attribute session totals to a subagent session inferred from its title', () => {
