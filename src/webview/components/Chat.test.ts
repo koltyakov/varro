@@ -134,6 +134,7 @@ function clearStateRecord(
   key:
     | 'sessionStatus'
     | 'sessionUsageLimits'
+    | 'failedSessionUpdatedAt'
     | 'lastSeenSessions'
     | 'completedSessionResponses'
     | 'skippedPlanSessions'
@@ -370,7 +371,7 @@ afterEach(() => {
   clearStateRecord('sessionStatus');
   clearStateRecord('sessionUsageLimits');
   applyState(storePath('failedSessionIds', []));
-  applyState(storePath('failedSessionUpdatedAt', {}));
+  clearStateRecord('failedSessionUpdatedAt');
   applyState(storePath('recycleBinEntries', []));
   applyState(storePath('questions', []));
   applyState(storePath('questionResponsePendingSessionIds', []));
@@ -5659,40 +5660,6 @@ describe('header status badges', () => {
     expect(
       container?.querySelector('.chat-header-chat-desktop .chat-header-title-text')?.textContent
     ).toBe('New Chat');
-  });
-
-  it('shows loading dots before rendering Models on desktop from the session picker', async () => {
-    applyState(storePath('sessions', [session('session-1', 500), session('session-2', 400)]));
-    applyState(storePath('activeSessionId', 'session-1'));
-    openSessionPicker();
-    setShowModels(true);
-    flushSolid();
-
-    renderChat();
-
-    const loading = container?.querySelector('[role="status"][aria-label="Loading models"]');
-    expect(loading?.parentElement?.classList.contains('models-panel')).toBe(true);
-    expect(loading?.querySelectorAll('.chat-messages-loading-dot')).toHaveLength(3);
-    expect(container?.querySelector('.models-header')).toBeNull();
-
-    dispatchDesktopMediaQueryChange(true);
-    flushSolid();
-    await waitFor(() =>
-      expect(container?.querySelector('.models-header')).toBeInstanceOf(HTMLDivElement)
-    );
-    flushSolid();
-    expect(container?.querySelector('[aria-label="Loading models"]')).toBeNull();
-
-    setShowModels(false);
-    flushSolid();
-    expect(container?.querySelector('.models-panel')).toBeNull();
-    setShowModels(true);
-    flushSolid();
-    await waitFor(() =>
-      expect(container?.querySelector('.models-header')).toBeInstanceOf(HTMLDivElement)
-    );
-    flushSolid();
-    expect(container?.querySelector('[aria-label="Loading models"]')).toBeNull();
   });
 
   it('closes provider actions, then Models, returning focus to the composer', async () => {

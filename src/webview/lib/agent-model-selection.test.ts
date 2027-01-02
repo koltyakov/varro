@@ -8,7 +8,7 @@ import {
   resolveAgentSwitchModel,
   resolveNewChatAgentModel,
 } from './agent-model-selection';
-import { setState } from './app-state';
+import { resetDefaultAppState, setState } from './app-state';
 import { STORAGE_KEYS, writeStored } from './state-storage';
 import { writeStoredSelectedModelForWorkspace } from './state-stored-values';
 
@@ -38,16 +38,14 @@ function agent(name: string, model?: { providerID: string; modelID: string; vari
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  resetDefaultAppState();
   setState(
     storePath('providers', [
       provider('openai', [SOL.modelID, LUNA.modelID], ['low', 'high']),
       provider('anthropic', [OTHER.modelID]),
     ])
   );
-  setState(storePath('providerDefaults', {}));
-  setState(storePath('hiddenModels', []));
-  setState(storePath('modelVariantSelections', {}));
-  setState(storePath('lastSelectedModel', null));
   setState(
     storePath('agents', [
       agent('build'),
@@ -56,8 +54,6 @@ beforeEach(() => {
       agent('missing', { providerID: 'gone', modelID: 'nope' }),
     ])
   );
-  setState(storePath('allAgents', []));
-  writeStoredSelectedModelForWorkspace(null, null);
   flush();
 });
 
@@ -211,6 +207,9 @@ describe('resolveAgentSwitchModel', () => {
 
 describe('resolveNewChatAgentModel', () => {
   it('starts with the agent model unless the user chose one for that agent', () => {
+    // Choices outlive a test, so keep them in a folder no other test uses.
+    setState(storePath('editorContext', 'workspacePath', '/workspace/choices'));
+    flush();
     expect(resolveNewChatAgentModel('plan')).toEqual(LUNA);
     expect(resolveNewChatAgentModel('build')).toBeNull();
     rememberAgentModel(null, 'plan', SOL);
@@ -220,10 +219,14 @@ describe('resolveNewChatAgentModel', () => {
   });
 
   it('keeps new chat memory separate per workspace', () => {
+    setState(storePath('editorContext', 'workspacePath', '/workspace/remembered'));
+    flush();
+    rememberAgentModel(null, 'plan', SOL);
     setState(storePath('editorContext', 'workspacePath', '/workspace/other'));
     flush();
     expect(resolveNewChatAgentModel('plan')).toEqual(LUNA);
-    setState(storePath('editorContext', 'workspacePath', null));
+    setState(storePath('editorContext', 'workspacePath', '/workspace/remembered'));
     flush();
+    expect(resolveNewChatAgentModel('plan')).toEqual(SOL);
   });
 });

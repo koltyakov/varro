@@ -26,6 +26,7 @@ import type {
 import { resetMessageWindowState } from '../lib/message-window';
 import { resetMessageEditState } from '../lib/message-edit-state';
 import { setExpandedDiffOverlay } from '../lib/diff-overlay-state';
+import { resetProviderConnectionState } from '../lib/provider-connection-state';
 import { resetToolCallExpansionState } from '../lib/tool-call-expansion-state';
 
 const testDiffOverlayOwner = Symbol();
@@ -107,6 +108,7 @@ export function installMessageListTestEnvironment(
     setShowThinkingPreference(true);
     stopLoading();
     resetMessageEditState();
+    resetProviderConnectionState();
     setExpandedDiffOverlay(testDiffOverlayOwner, false);
     restoreProperty(globalThis, 'ResizeObserver', originalResizeObserver);
     restoreProperty(globalThis, 'IntersectionObserver', originalIntersectionObserver);

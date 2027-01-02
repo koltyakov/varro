@@ -1079,44 +1079,45 @@ describe('PermissionSettingsPanel', () => {
     expect(showPermissionSettings()).toBe(false);
   });
 
+  /** Opens the panel with one unsaved, complete edit in every layer and returns their writes. */
+  async function editEveryLayer() {
+    setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://a' }));
+    activateSession();
+    mocks.loadSessionRules.mockResolvedValue([
+      { permission: 'bash', pattern: 'npm test *', action: 'allow' },
+    ]);
+    mocks.loadServerMemory.mockResolvedValue({
+      supported: true,
+      rules: [
+        {
+          id: 'saved-1',
+          projectID: 'project-1',
+          permission: 'bash',
+          pattern: 'git status *',
+          editable: true,
+        },
+      ],
+    });
+    mocks.updateServerMemory.mockResolvedValueOnce({ supported: true, rules: [] });
+    mocks.saveGlobal.mockResolvedValueOnce({
+      targetPath: '/global.json',
+      supportsPatterns: true,
+      rules: [],
+    });
+    const writes = [mocks.saveSessionRules, mocks.updateServerMemory, mocks.save, mocks.saveGlobal];
+    await mountPanel();
+    for (const title of ['Current session rules', 'Project rules', 'Global config rules'])
+      setField(findSection(title), 'Pattern', 'edited *');
+    clickButton(container, 'Edit server allowance');
+    flushSolid();
+    setField(container, 'Saved resource pattern', 'edited *');
+    return writes;
+  }
+
   it.each(['Current session rules', 'Project rules', 'Global config rules'])(
     'writes no layer while any edited rule is incomplete: %s',
     async (incomplete) => {
-      setState(storePath('serverStatus', { state: 'running', apiVersion: 2, url: 'http://a' }));
-      activateSession();
-      mocks.loadSessionRules.mockResolvedValue([
-        { permission: 'bash', pattern: 'npm test *', action: 'allow' },
-      ]);
-      mocks.loadServerMemory.mockResolvedValue({
-        supported: true,
-        rules: [
-          {
-            id: 'saved-1',
-            projectID: 'project-1',
-            permission: 'bash',
-            pattern: 'git status *',
-            editable: true,
-          },
-        ],
-      });
-      mocks.updateServerMemory.mockResolvedValueOnce({ supported: true, rules: [] });
-      mocks.saveGlobal.mockResolvedValueOnce({
-        targetPath: '/global.json',
-        supportsPatterns: true,
-        rules: [],
-      });
-      const writes = [
-        mocks.saveSessionRules,
-        mocks.updateServerMemory,
-        mocks.save,
-        mocks.saveGlobal,
-      ];
-      await mountPanel();
-      for (const title of ['Current session rules', 'Project rules', 'Global config rules'])
-        setField(findSection(title), 'Pattern', 'edited *');
-      clickButton(container, 'Edit server allowance');
-      flushSolid();
-      setField(container, 'Saved resource pattern', 'edited *');
+      const writes = await editEveryLayer();
       clickButton(findSection(incomplete), 'Add rule');
       flushSolid();
 
@@ -1136,6 +1137,44 @@ describe('PermissionSettingsPanel', () => {
       for (const write of writes) expect(write).toHaveBeenCalledOnce();
     }
   );
+
+  it.each(['Saved permission name', 'Saved resource pattern'])(
+    'writes no layer while an edited saved approval is incomplete: %s',
+    async (field) => {
+      const writes = await editEveryLayer();
+      setField(container, field, ' ');
+
+      clickButton(bar(), 'Save changes');
+      await settle();
+      for (const write of writes) expect(write).not.toHaveBeenCalled();
+      expect(container.textContent).toContain(
+        'Every saved rule needs a permission name and pattern'
+      );
+
+      // Once it is complete, the same edits reach every layer.
+      setField(container, field, 'completed');
+      clickButton(bar(), 'Save changes');
+      await settle();
+      for (const write of writes) expect(write).toHaveBeenCalledOnce();
+      expect(container.textContent).not.toContain('Every saved rule needs');
+    }
+  );
+
+  it('clears the complaint about an incomplete saved approval once the edits are undone', async () => {
+    await editEveryLayer();
+    clickButton(bar(), 'Discard');
+    flushSolid();
+    clickButton(container, 'Edit server allowance');
+    flushSolid();
+    setField(container, 'Saved resource pattern', '');
+    clickButton(bar(), 'Save changes');
+    await settle();
+    expect(container.textContent).toContain('Every saved rule needs a permission name and pattern');
+
+    setField(container, 'Saved resource pattern', 'git status *');
+    expect(bar()).toBeNull();
+    expect(container.textContent).not.toContain('Every saved rule needs');
+  });
 
   it('clears the complaint about an incomplete rule once the edits are undone', async () => {
     activateSession();

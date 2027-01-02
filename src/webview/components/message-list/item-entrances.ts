@@ -1,4 +1,4 @@
-import { createEffect, createSignal, type Accessor } from 'solid-js';
+import { createEffect, untrack, type Accessor } from 'solid-js';
 import { state } from '../../lib/state';
 
 export function getNewlyAppendedMessageIds(
@@ -23,13 +23,11 @@ interface ItemEntrancesOptions {
 export function createItemEntrances(host: ItemEntrancesOptions) {
   const { mountedMessageRows, messageIds } = host;
 
-  const claimedEntranceMessageIds = new Set<string>();
   const revealedFlowItemKeys = new Map<string, Set<string>>();
 
-  // Eager computation: entering ids must be captured per update flush. A lazy memo
-  // would collapse "appended while scrolled up" and "scrolled back down" into one
-  // recompute and wrongly animate the off-screen message when it mounts.
-  const [enteringMessageIds, setEnteringMessageIds] = createSignal<ReadonlySet<string>>(new Set());
+  // The transcript as of the last applied update. Rows mount before the effect below applies,
+  // so a mounting row compares against it to learn whether this update appended its message.
+  // A row that mounts in any later update finds its message here and appears in place.
   let entranceSessionId: string | null = null;
   let previousEntranceMessageIds: readonly string[] = [];
   let awaitingInitialTranscriptPopulation = false;
@@ -61,12 +59,10 @@ export function createItemEntrances(host: ItemEntrancesOptions) {
         entranceSessionId = sessionId;
         previousEntranceMessageIds = currentMessageIds;
         awaitingInitialTranscriptPopulation = currentMessageIds.length === 0;
-        claimedEntranceMessageIds.clear();
         syncAssistantItemRevealSession(sessionId);
         if (!awaitingInitialTranscriptPopulation) {
           scheduleAssistantItemRevealReady(sessionId);
         }
-        setEnteringMessageIds(new Set<string>());
         return;
       }
 
@@ -75,40 +71,40 @@ export function createItemEntrances(host: ItemEntrancesOptions) {
         previousEntranceMessageIds = currentMessageIds;
         assistantItemRevealReady = false;
         scheduleAssistantItemRevealReady(sessionId);
-        setEnteringMessageIds(new Set<string>());
         return;
       }
 
-      // Only animate appends in unmeasured lists. A height animation would feed
-      // intermediate sizes into virtual metrics while bottom-follow is settling.
-      const appendedMessageIds = host.followRequested
-        ? getNewlyAppendedMessageIds(previousEntranceMessageIds, currentMessageIds)
-        : [];
-      if (appendedMessageIds.length > 0 && measured) {
-        host.onMeasuredAppend(appendedMessageIds[0]!);
-      }
-      const appendedIds = measured ? [] : appendedMessageIds;
+      const appendedMessageIds =
+        measured && host.followRequested
+          ? getNewlyAppendedMessageIds(previousEntranceMessageIds, currentMessageIds)
+          : [];
+      if (appendedMessageIds.length > 0) host.onMeasuredAppend(appendedMessageIds[0]!);
       previousEntranceMessageIds = currentMessageIds;
-      setEnteringMessageIds(new Set(appendedIds));
     }
   );
 
   createEffect(messageIds, (ids) => {
     const currentIds = new Set(ids);
-    for (const id of claimedEntranceMessageIds) {
-      if (!currentIds.has(id)) claimedEntranceMessageIds.delete(id);
-    }
     for (const id of revealedFlowItemKeys.keys()) {
       if (!currentIds.has(id)) revealedFlowItemKeys.delete(id);
     }
   });
 
+  /** Whether a mounting row should enter, because the current update appended its message. */
   function claimMessageEntrance(messageId: string) {
-    if (!enteringMessageIds().has(messageId) || claimedEntranceMessageIds.has(messageId)) {
-      return false;
-    }
-    claimedEntranceMessageIds.add(messageId);
-    return !host.awaitingMissedTranscript;
+    return untrack(() => {
+      // Only animate appends in unmeasured lists. A height animation would feed
+      // intermediate sizes into virtual metrics while bottom-follow is settling.
+      if (host.shouldMeasureRows() || !host.followRequested || host.awaitingMissedTranscript) {
+        return false;
+      }
+      if (state.activeSessionId !== entranceSessionId || awaitingInitialTranscriptPopulation) {
+        return false;
+      }
+      return getNewlyAppendedMessageIds(previousEntranceMessageIds, messageIds()).includes(
+        messageId
+      );
+    });
   }
 
   function claimAssistantItemReveal(messageId: string, renderKey: string) {

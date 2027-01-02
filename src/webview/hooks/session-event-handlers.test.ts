@@ -1,5 +1,5 @@
 import { createSignal, flush as flushSolid } from 'solid-js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitFor } from './wait-for.test-support';
 import type { MockedObject } from 'vitest';
 import type * as StateModule from '../lib/state';
@@ -366,6 +366,11 @@ function createCompletedAssistantEntry(
 const FIRST_RECOVERY_RETRY_MS = 100;
 
 describe('registerSessionEventHandlers', () => {
+  beforeEach(() => {
+    // The module mocks are shared, including the state and results some tests give them.
+    vi.resetAllMocks();
+    Object.assign(state, { activeSessionId: null, messages: [], sessions: [] });
+  });
   afterEach(() => vi.useRealTimers());
 
   it.each(['steer', 'queue'] as const)(
@@ -940,7 +945,6 @@ describe('registerSessionEventHandlers', () => {
 
   it('waits and retries an interrupted turn after a transient connection failure', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     flushSolid();
     const handlers = installHandlers();
     flushSolid();
@@ -972,7 +976,7 @@ describe('registerSessionEventHandlers', () => {
         attempt: 1,
         message:
           'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
-        next: 5_000,
+        next: Date.now() + 5_000,
       });
       expect(setSessionFailed).toHaveBeenCalledWith('session-1', true);
       expect(continueInterruptedSession).not.toHaveBeenCalled();
@@ -996,7 +1000,6 @@ describe('registerSessionEventHandlers', () => {
 
   it('retries a failed turn whose idle status Solid has not applied yet', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     const handlers = installHandlers();
     const [status, setStatus] = createSignal<SessionStatus>({ type: 'busy' });
     const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
@@ -1010,7 +1013,7 @@ describe('registerSessionEventHandlers', () => {
     try {
       failProvider(handlers);
       flushSolid();
-      expect(status()).toMatchObject({ type: 'retry', attempt: 1, next: 5_000 });
+      expect(status()).toMatchObject({ type: 'retry', attempt: 1, next: Date.now() + 5_000 });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(continueInterruptedSession).toHaveBeenCalledOnce();
     } finally {
@@ -1024,7 +1027,6 @@ describe('registerSessionEventHandlers', () => {
     ['does not retry when the chat went on during the wait', 'msg_newer', 0],
   ])('%s', async (_name, loadedID, retries) => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     const handlers = installHandlers();
     flushSolid();
     let messages: MessageEntry[] = [createUserEntry()];
@@ -1051,7 +1053,6 @@ describe('registerSessionEventHandlers', () => {
 
   it('waits as long as the host says and stops when no attempt is left', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     const handlers = installHandlers();
     flushSolid();
     let messages: MessageEntry[] = [createAssistantEntry()];
@@ -1105,7 +1106,6 @@ describe('registerSessionEventHandlers', () => {
     ],
   ] as const)('does not retry when %s', async (_reason, reservation, claimed) => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     const handlers = installHandlers();
     flushSolid();
     const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
@@ -1135,7 +1135,6 @@ describe('registerSessionEventHandlers', () => {
     'after a Stop on v2, %s decides about retries',
     async (_name, type, messageID, retries) => {
       vi.useFakeTimers();
-      vi.setSystemTime(0);
       const handlers = installHandlers();
       flushSolid();
       const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
@@ -1168,7 +1167,6 @@ describe('registerSessionEventHandlers', () => {
 
   it('does not retry when the host cannot be asked', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     const handlers = installHandlers();
     flushSolid();
     const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
@@ -1372,7 +1370,6 @@ describe('registerSessionEventHandlers', () => {
     ['reported as HTTP 404', { statusCode: 404 }],
   ])('does not automatically retry a safeguard refusal %s', async (_name, details) => {
     vi.useFakeTimers();
-    vi.setSystemTime(0);
     const handlers = installHandlers();
     flushSolid();
     const continueInterruptedSession = vi.fn().mockResolvedValue(undefined);
@@ -6103,6 +6100,17 @@ describe('registerSessionEventHandlers', () => {
     const clearUsageLimitOnResumedProgress = vi.fn();
     const updateUsageLimitState = vi.fn();
     const clearPendingAbort = vi.fn();
+    // The events carry only changed fields, which are merged into the listed session.
+    state.sessions = [
+      {
+        id: 'session-1',
+        projectID: 'project-1',
+        directory: '/repo',
+        title: 'Listed session',
+        version: '1',
+        time: { created: 1, updated: 1 },
+      },
+    ];
 
     startLoading.mockClear();
     stopLoading.mockClear();

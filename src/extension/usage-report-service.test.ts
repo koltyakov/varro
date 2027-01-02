@@ -137,6 +137,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   vi.clearAllMocks();
+  workerMocks.instances.length = 0;
   mocks.settings.showCacheWrite = false;
 });
 

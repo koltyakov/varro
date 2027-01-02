@@ -42,6 +42,7 @@ import { getRenderEmptyMessageIds } from './message-list/row-layout';
 import { getVisibleThreadMessages } from './message-list/thread-visibility';
 import { createAppState } from '../lib/app-state';
 import { applyChatFontConfig } from '../lib/chat-font-config';
+import { setMissedTranscriptPending } from '../lib/message-list-layout';
 import { markSessionHistoryLoadFailed, setSessionHistoryCursor } from '../lib/message-window';
 import { fixture } from '../test-fixtures';
 import { STORAGE_KEYS, readStored, writeStored } from '../lib/state-storage';
@@ -912,6 +913,16 @@ describe('MessageList keyboard navigation', () => {
 });
 
 describe('MessageList entrance animation', () => {
+  /** Appends an assistant answer and returns its row after one update. */
+  function appendAnswer(id: string) {
+    upsertMessage({
+      info: assistantMessage(id),
+      parts: [{ ...textPart(`text-${id}`, 'Answer'), messageID: id }],
+    });
+    flushSolid();
+    return container?.querySelector(`[data-msg-id="${id}"]`);
+  }
+
   it('shows a transcript instantly when it loads after switching to an existing chat', async () => {
     setSessions([session('session-1', { time: { created: 1, updated: 2 } })]);
     flushSolid();
@@ -1057,14 +1068,78 @@ describe('MessageList entrance animation', () => {
     await Promise.resolve();
     flushSolid();
 
-    replaceMessages(buildMessages(51));
-    flushSolid();
+    // Only answers animate, so the appended message must be one.
+    const appendedRow = appendAnswer('assistant-1');
+    expect(appendedRow).not.toBeNull();
+    expect(appendedRow?.classList).not.toContain('interactive-item-entering');
+  });
+
+  it('animates a followed answer when its row first appears, but not when it mounts again', async () => {
+    openSession([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First')] }]);
+
+    mountList();
     await Promise.resolve();
     flushSolid();
 
-    expect(container?.querySelector('[data-msg-id="user-50"]')?.classList).not.toContain(
-      'interactive-item-entering'
+    const row = appendAnswer('assistant-1');
+    expect(row?.classList).toContain('interactive-item-entering');
+
+    // A pending chat switch removes the rows, then canceling it mounts them again.
+    setState(storePath('pendingSessionSelectionId', 'session-2'));
+    flushSolid();
+    expect(container?.querySelector('[data-msg-id]')).toBeNull();
+    setState(storePath('pendingSessionSelectionId', null));
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+    const remountedRow = container?.querySelector('[data-msg-id="assistant-1"]');
+    expect(remountedRow).not.toBe(row);
+    expect(remountedRow?.classList).not.toContain('interactive-item-entering');
+  });
+
+  it('keeps an appended answer still while it is empty and reveals its first part', async () => {
+    openSession([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First')] }]);
+
+    mountList();
+    await Promise.resolve();
+    flushSolid();
+
+    upsertMessage({
+      info: assistantMessage('assistant-1', { time: { created: 1 } }),
+      parts: [],
+    });
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+    const row = container?.querySelector('[data-msg-id="assistant-1"]');
+    expect(row).not.toBeNull();
+    expect(row?.classList).not.toContain('interactive-item-entering');
+    expect(row?.classList).not.toContain('measured-entrance-active');
+
+    upsertPart({ ...textPart('text-2', 'Answer'), messageID: 'assistant-1' });
+    flushSolid();
+    await Promise.resolve();
+    flushSolid();
+    expect(row?.classList).not.toContain('interactive-item-entering');
+    expect(row?.querySelector('[data-assistant-render-key="part:text-2"]')?.classList).toContain(
+      'measured-entrance-active'
     );
+  });
+
+  it('shows an answer in place when it was missed while the view was away', async () => {
+    openSession([{ info: userMessage('user-1'), parts: [textPart('text-1', 'First')] }]);
+
+    mountList();
+    await Promise.resolve();
+    flushSolid();
+
+    setMissedTranscriptPending('session-1', true);
+    flushSolid();
+    expect(appendAnswer('assistant-1')?.classList).not.toContain('interactive-item-entering');
+
+    setMissedTranscriptPending('session-1', false);
+    flushSolid();
+    expect(appendAnswer('assistant-2')?.classList).toContain('interactive-item-entering');
   });
 
   it('does not mark appends as entering while scrolled away from the bottom', async () => {
@@ -1083,25 +1158,7 @@ describe('MessageList entrance animation', () => {
     await Promise.resolve();
     flushSolid();
     expect(list.scrollTop).toBe(6800);
-
-    // A pending chat switch hides the rows, so the appended row mounts after it was marked.
-    const appendWhileHidden = async (id: string) => {
-      setState(storePath('pendingSessionSelectionId', 'session-2'));
-      flushSolid();
-      upsertMessage({
-        info: assistantMessage(id),
-        parts: [{ ...textPart(`text-${id}`, 'Answer'), messageID: id }],
-      });
-      flushSolid();
-      expect(container?.querySelector('[data-msg-id]')).toBeNull();
-      setState(storePath('pendingSessionSelectionId', null));
-      flushSolid();
-      await Promise.resolve();
-      flushSolid();
-      return container?.querySelector(`[data-msg-id="${id}"]`);
-    };
-    const followedRow = await appendWhileHidden('assistant-1');
-    expect(followedRow?.classList).toContain('interactive-item-entering');
+    expect(appendAnswer('assistant-1')?.classList).toContain('interactive-item-entering');
 
     list.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }));
     flushSolid();
@@ -1111,7 +1168,7 @@ describe('MessageList entrance animation', () => {
     await Promise.resolve();
     flushSolid();
 
-    const appendedRow = await appendWhileHidden('assistant-2');
+    const appendedRow = appendAnswer('assistant-2');
     expect(appendedRow).not.toBeNull();
     expect(appendedRow?.classList).not.toContain('interactive-item-entering');
   });

@@ -36,6 +36,8 @@ function session(id: string, updated: number, overrides: Record<string, unknown>
 }
 
 const LEGACY_KEY = 'varro.sessionTrash';
+const LIVE_EVENT_ATTEMPTS = 30;
+const LIVE_EVENT_WAIT_MS = 1_000;
 let shared: ReturnType<typeof createSharedDirectory>;
 const opened: SessionTrashManager[] = [];
 
@@ -421,21 +423,49 @@ describe('SessionTrashManager', () => {
     expect(openWindow({ legacy: { rootID: 'not-an-array' } }).manager.list()).toEqual([]);
   });
 
-  it('shows moves and restores from other windows as they happen', async () => {
+  it('shows moves and restores from other windows once it rereads the shared bin', async () => {
     const changed = vi.fn();
     const { manager } = openWindow();
     const { manager: other } = openWindow({ changed });
-    await settleWatchers(manager, other);
     const sessions = [session('root', 2_000), session('child', 1_000, { parentID: 'root' })];
 
     await manager.moveToTrash('root', sessions);
-    await vi.waitFor(() => expect(changed).toHaveBeenCalledExactlyOnceWith(['root', 'child']));
+    expect(other.isHidden('child')).toBe(false);
+    await other.refresh();
+    expect(changed).toHaveBeenCalledExactlyOnceWith(['root', 'child']);
     expect(other.isHidden('child')).toBe(true);
 
     await expect(other.restore('root')).resolves.toMatchObject({ rootID: 'root' });
     expect(changed).toHaveBeenCalledOnce();
-    await vi.waitFor(() => expect(manager.isHidden('root')).toBe(false));
+    expect(manager.isHidden('root')).toBe(true);
+    await manager.refresh();
+    expect(manager.isHidden('root')).toBe(false);
   });
+
+  it(
+    'notices moves from another window without being told to reread',
+    async () => {
+      const changed = vi.fn();
+      const { manager } = openWindow();
+      const { manager: other } = openWindow({ changed });
+      await settleWatchers(other);
+
+      // macOS can drop or delay file events while the disk is busy. Each attempt makes a new change
+      // on the same watcher, and nothing here rereads the file, so any event that arrives counts.
+      for (let attempt = 1; attempt <= LIVE_EVENT_ATTEMPTS; attempt += 1) {
+        if (changed.mock.calls.length) break;
+        await manager.moveToTrash(`root-${attempt}`, [session(`root-${attempt}`, 1_000)]);
+        await vi
+          .waitFor(() => expect(changed).toHaveBeenCalled(), LIVE_EVENT_WAIT_MS)
+          .catch(() => undefined);
+      }
+
+      expect(changed).toHaveBeenCalled();
+      expect(changed.mock.calls[0]?.[0]).toContain('root-1');
+      expect(other.isHidden('root-1')).toBe(true);
+    },
+    LIVE_EVENT_ATTEMPTS * LIVE_EVENT_WAIT_MS + 10_000
+  );
 
   it.each(['cleanup', 'delete', 'empty'] as const)(
     'does not permanently delete a chat restored in another window (%s)',

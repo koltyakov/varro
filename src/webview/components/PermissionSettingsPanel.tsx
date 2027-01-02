@@ -563,6 +563,8 @@ function getIncompleteRuleError(rules: PermissionRule[]) {
     : undefined;
 }
 
+const INCOMPLETE_SAVED_RULE_ERROR = 'Every saved rule needs a permission name and pattern.';
+
 /** One editable rule list together with the saved rules it started from. */
 function createRuleDraft() {
   const [saved, setSaved] = createSignal<PermissionRule[]>([]);
@@ -920,6 +922,8 @@ export function PermissionSettingsPanel() {
     setSessionSaveError(undefined);
     projectLayer.setSaveError(undefined);
     globalLayer.setSaveError(undefined);
+    // Keep load errors, which saving does not settle.
+    setServerMemoryError((error) => (error === INCOMPLETE_SAVED_RULE_ERROR ? null : error));
   }
 
   function discardChanges() {
@@ -930,6 +934,11 @@ export function PermissionSettingsPanel() {
     globalLayer.draft.discard();
     setEditingServerRule(null);
   }
+
+  const isSavedRuleIncomplete = () => {
+    const edit = editingServerRule();
+    return Boolean(edit && (!edit.permission.trim() || !edit.pattern.trim()));
+  };
 
   /** Reports rules that no layer would accept, before any layer is written. */
   function findIncompleteRules() {
@@ -946,7 +955,9 @@ export function PermissionSettingsPanel() {
     setSessionSaveError(sessionIssue);
     projectLayer.setSaveError(projectIssue);
     globalLayer.setSaveError(globalIssue);
-    return Boolean(sessionIssue || projectIssue || globalIssue);
+    const savedRuleIssue = isSavedRuleIncomplete();
+    if (savedRuleIssue) setServerMemoryError(INCOMPLETE_SAVED_RULE_ERROR);
+    return Boolean(sessionIssue || projectIssue || globalIssue || savedRuleIssue);
   }
 
   /** Each layer has its own endpoint, so one that fails leaves the others saved. */
@@ -1146,8 +1157,8 @@ export function PermissionSettingsPanel() {
       setServerMemoryError('Refresh saved approvals before changing them.');
       return false;
     }
-    if (!edit.permission.trim() || !edit.pattern.trim()) {
-      setServerMemoryError('Every saved rule needs a permission name and pattern.');
+    if (isSavedRuleIncomplete()) {
+      setServerMemoryError(INCOMPLETE_SAVED_RULE_ERROR);
       return false;
     }
     const session = activeSession();

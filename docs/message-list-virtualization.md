@@ -497,7 +497,9 @@ tolerance. Refresh the bottom when the viewport changes even if the track does n
   after a terminal answer are ordinary prompts. Delivered steers are read-only. Unsent drafts remain
   editable.
 - Claim entrances once per message/render key. Only pure followed assistant appends below threshold
-  may animate the row. User and image rows paint at final size through acknowledgement and Thinking.
+  may animate the row. Decide while the row mounts, against the transcript before that update:
+  effects apply after the mount and are too late. Empty rows stay still and their parts reveal
+  themselves. User and image rows paint at final size through acknowledgement and Thinking.
   Measured appends, virtual edit stacks and standalone cards publish final heights and reveal via
   the viewport. Limit reveal progress to 20 ms per frame except suspended catch-up. History and
   remounts never replay entrances.

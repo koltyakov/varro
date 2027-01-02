@@ -3386,6 +3386,73 @@ describe('useOpenCode permission and config flows', () => {
     }
   });
 
+  it.each([
+    'the review allows it after the switch is saved',
+    'the review allows it while the switch is being saved',
+    'the review times out',
+  ] as const)(
+    'shows a prompt under review after switching to default mode when %s',
+    async (when) => {
+      const serverEventHandlers = captureServerEventHandlers();
+      configureReconciliationMocks();
+      clientMocks.permissionList.mockResolvedValue([permissionListItem()]);
+      const review = deferred<{ decision: 'allow'; reason: string }>();
+      clientMocks.varroJudgePermission.mockReturnValue(review.promise);
+      const modeUpdate = deferred<ReturnType<typeof session>>();
+      clientMocks.varroSessionUpdatePermissionMode.mockReturnValue(modeUpdate.promise);
+
+      const { stateModule, hookModule, dispose } = await mountRuntimeInAutoMode();
+      vi.useFakeTimers();
+      const settle = async (ms = 0) => {
+        await vi.advanceTimersByTimeAsync(ms);
+        flushSolid();
+      };
+
+      try {
+        serverEventHandlers.get('server.connected')?.({});
+        await settle();
+        expect(clientMocks.varroJudgePermission).toHaveBeenCalledOnce();
+        expect(stateModule.state.permissions).toEqual([]);
+
+        const update = hookModule.updatePermissionModeForSession('default', 'session-1');
+        const saveSwitch = async () => {
+          modeUpdate.resolve(session('session-1'));
+          await update;
+          await settle();
+        };
+        await settle();
+        expect(clientMocks.varroSessionUpdatePermissionMode).toHaveBeenCalledOnce();
+        if (when !== 'the review allows it while the switch is being saved') await saveSwitch();
+        if (when === 'the review times out') await settle(JUDGE_BUDGET_MS);
+        else review.resolve({ decision: 'allow', reason: 'Allowed.' });
+        await settle();
+
+        const shown = [expect.objectContaining({ id: 'perm-1' })];
+        expect(stateModule.state.permissions).toEqual(shown);
+        expect(bridgeMocks.postMessage).toHaveBeenCalledWith({
+          type: 'permission/reveal',
+          payload: { permissionId: 'perm-1' },
+        });
+        await saveSwitch();
+        expect(stateModule.state.permissions).toEqual(shown);
+        expect(clientMocks.sessionRespondPermission).not.toHaveBeenCalled();
+
+        // The prompt can be answered, and only the user's answer settles it.
+        clientMocks.sessionRespondPermission.mockResolvedValue(undefined);
+        await hookModule.respondPermission('session-1', 'perm-1', 'reject');
+        flushSolid();
+        expect(clientMocks.sessionRespondPermission.mock.calls).toEqual([
+          ['session-1', 'perm-1', 'reject'],
+        ]);
+        expect(stateModule.state.permissions).toEqual([]);
+      } finally {
+        dispose();
+        flushSolid();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('responds to listed prompts without displaying them in full mode', async () => {
     const serverEventHandlers = captureServerEventHandlers();
     configureReconciliationMocks();

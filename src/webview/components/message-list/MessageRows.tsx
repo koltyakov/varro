@@ -202,7 +202,8 @@ export function MessageRow(
     const hasImage = props.msg.parts.some(
       (part) => part.type === 'file' && part.mime.startsWith('image/')
     );
-    const animate = claimed && !hasImage && props.msg.info.role !== 'user';
+    // An empty row has nothing to enter yet. Parts that appear later reveal themselves.
+    const animate = claimed && !hasImage && !props.renderEmpty && props.msg.info.role !== 'user';
     return {
       messageId: id,
       animateEntrance: animate,
@@ -274,6 +275,16 @@ export function MessageRow(
     }
     if (rowRef) props.observeMeasuredRow?.(rowRef, messageId, true);
   });
+  createEffect(
+    () => !!props.renderEmpty,
+    (empty) => {
+      // A new row's only part can be a tool that stays hidden at first. That is known just
+      // after the mount, before the entrance starts.
+      if (!empty) return;
+      disposeEntrance?.();
+      setEntrancePending(false);
+    }
+  );
   createEffect(isVirtualPlaceholder, (virtualPlaceholder, wasVirtualPlaceholder) => {
     if (wasVirtualPlaceholder && !virtualPlaceholder) {
       // Let Solid publish the hydrated class/content before measuring the row's real geometry.

@@ -2522,9 +2522,9 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
         ))
     ) {
       if (!wasVisible) {
-        const shouldShow = modePending || mode === 'default';
-        attempt.status = shouldShow ? 'visible' : 'responded';
-        if (shouldShow) showPermissionAfterJudge(attempt);
+        // Showing it also marks it visible. Setting that first would skip adding the prompt.
+        if (modePending || mode === 'default') showPermissionAfterJudge(attempt);
+        else attempt.status = 'responded';
       }
       finishPermissionJudgeAttempt(attempt);
       finishAutoApproveActivity(permission, 'auto-review-failed', 'Automatic review was stopped.');

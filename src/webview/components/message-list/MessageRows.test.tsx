@@ -6,6 +6,7 @@ import type * as UseOpenCodeModule from '../../hooks/useOpenCode';
 import { formatClockTime } from '../../lib/message-time';
 import {
   isSkippedPlanSession,
+  resetDefaultAppState,
   setState,
   skipPlanSession,
   startLoading,
@@ -17,7 +18,10 @@ import { registerMessageBlockRemovalHandler } from '../../lib/message-list-layou
 import * as bridge from '../../lib/bridge';
 import { copyIcon, gitForkIcon, triangleFlagIcon, xmarkCircleIcon } from '../../lib/ui-icons';
 import { isPlanHandedOff, recordPlanHandoff } from '../../lib/plan-handoff';
-import { planImplementationDraftRequest } from '../../lib/plan-implementation-draft';
+import {
+  consumePlanImplementationDraft,
+  planImplementationDraftRequest,
+} from '../../lib/plan-implementation-draft';
 import { assistantMessage, session, textPart, userMessage } from '../MessageList.test-utils';
 import { toCssUrl } from '../UiIcon';
 import {
@@ -115,12 +119,12 @@ afterEach(() => {
   stopLoading();
   flushSolid();
   resetMessageEditState();
+  consumePlanImplementationDraft(planImplementationDraftRequest()?.id ?? -1);
+  localStorage.clear();
+  resetDefaultAppState();
   flushSolid();
+  // Messages are looked up by array, so the next test needs a new one.
   setState(storePath('messages', []));
-  flushSolid();
-  setState(storePath('skippedPlanSessions', {}));
-  flushSolid();
-  setState(storePath('sessions', []));
   flushSolid();
   container.remove();
   flushSolid();
@@ -320,13 +324,14 @@ describe('AssistantDialogSummaryForMessage', () => {
     );
     setState(storePath('activeSessionId', 'session-1'));
     flushSolid();
-    renderPlanSummary('session-1', 'plan-1', [textPart('plan-text', '1. Change the file')]);
+    // Handed-off plans are remembered by message, so use one no other test renders.
+    renderPlanSummary('session-1', 'plan-new-chat', [textPart('plan-text', '1. Change the file')]);
 
     clickPlanMenuItem('More ways to implement the plan', 'Implement in new chat');
     await vi.waitFor(() => expect(planImplementationDraftRequest()).not.toBeNull());
 
     expect(isSkippedPlanSession('session-1', 200)).toBe(true);
-    expect(isPlanHandedOff('plan-1')).toBe(true);
+    expect(isPlanHandedOff('plan-new-chat')).toBe(true);
     expect(state.activeSessionId).toBeNull();
     expect(planImplementationDraftRequest()).toMatchObject({
       sessionId: null,
