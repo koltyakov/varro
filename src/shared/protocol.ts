@@ -1409,8 +1409,14 @@ export type ExtensionMessage =
       };
     }
   | { type: 'session-read-state/sync'; payload: { state: Record<string, number> } }
-  /** `present`: the window is focused and shows this view. `active`: it was used recently. */
-  | { type: 'view-attention/update'; payload: { present: boolean; active: boolean } }
+  /**
+   * `present`: the window is focused and shows this view. `active`: it was used recently.
+   * `visible`: the window shows this view, focused or not.
+   */
+  | {
+      type: 'view-attention/update';
+      payload: { present: boolean; active: boolean; visible?: boolean };
+    }
   /** VS Code shows this view again. Live text was not sent to it while it was hidden. */
   | { type: 'view/shown' }
   | {

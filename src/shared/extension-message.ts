@@ -886,9 +886,10 @@ export function parseExtensionMessage<T>(value: T): ExtensionMessage | null {
 
     case 'view-attention/update': {
       const payload = asRecord(record.payload);
-      return payload && isBoolean(payload.present) && isBoolean(payload.active)
-        ? { type, payload: { present: payload.present, active: payload.active } }
-        : null;
+      if (!payload || !isBoolean(payload.present) || !isBoolean(payload.active)) return null;
+      const { present, active, visible } = payload;
+      if (visible === undefined) return { type, payload: { present, active } };
+      return isBoolean(visible) ? { type, payload: { present, active, visible } } : null;
     }
 
     case 'editor-tabs/state': {

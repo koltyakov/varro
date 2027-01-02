@@ -32,6 +32,19 @@ describe('view attention', () => {
     }
   });
 
+  it('follows whether the host shows the view, and assumes so when the host does not say', async () => {
+    const { isViewShownByHost, setHostAttention } = await import('./view-attention');
+    // The modules were reset, so flush the same Solid instance as the signal.
+    const { flush } = await import('solid-js');
+    expect(isViewShownByHost()).toBe(true);
+    setHostAttention({ present: false, active: false, visible: false });
+    flush();
+    expect(isViewShownByHost()).toBe(false);
+    setHostAttention({ present: false, active: false });
+    flush();
+    expect(isViewShownByHost()).toBe(true);
+  });
+
   it('is unattended while the document is hidden', async () => {
     const { isViewAttended, trackViewAttention } = await import('./view-attention');
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');

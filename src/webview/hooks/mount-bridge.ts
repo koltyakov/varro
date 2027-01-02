@@ -681,6 +681,9 @@ export function postFocusStateWithDependencies(deps: {
   });
 }
 
+/** Clicking between the editor and the chat must not reload every catalog each time. */
+const RETURN_REFRESH_INTERVAL_MS = 10_000;
+
 export function registerFocusStateTracking(deps: {
   setDocumentVisible(visible: boolean): void;
   postFocusState(): void;
@@ -690,11 +693,31 @@ export function registerFocusStateTracking(deps: {
   syncSessionMessages(sessionId: string): void;
   refreshProviders(): void;
 }) {
+  let refreshedAt = Number.NEGATIVE_INFINITY;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const refreshOnReturn = () => {
+    refreshedAt = Date.now();
+    deps.refreshProviders();
+  };
+  // A return soon after another refreshes at the end of the interval, so no change is missed.
+  const handleReturn = () => {
+    if (refreshTimer !== undefined) return;
+    const wait = refreshedAt + RETURN_REFRESH_INTERVAL_MS - Date.now();
+    if (wait <= 0) {
+      refreshOnReturn();
+      return;
+    }
+    refreshTimer = setTimeout(() => {
+      refreshTimer = undefined;
+      // Showing the page again is another return.
+      if (document.visibilityState === 'visible') refreshOnReturn();
+    }, wait);
+  };
   const handleVisibilityChange = () => {
     const visible = document.visibilityState === 'visible';
     deps.setDocumentVisible(visible);
     deps.postFocusState();
-    if (visible) deps.refreshProviders();
+    if (visible) handleReturn();
 
     const sessionId = deps.getActiveSessionId();
     if (visible && sessionId) {
@@ -705,7 +728,7 @@ export function registerFocusStateTracking(deps: {
 
   const handleFocus = () => {
     deps.postFocusState();
-    deps.refreshProviders();
+    handleReturn();
   };
   const handleBlur = () => deps.postFocusState();
 
@@ -714,6 +737,7 @@ export function registerFocusStateTracking(deps: {
   window.addEventListener('blur', handleBlur);
 
   return () => {
+    clearTimeout(refreshTimer);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focus', handleFocus);
     window.removeEventListener('blur', handleBlur);

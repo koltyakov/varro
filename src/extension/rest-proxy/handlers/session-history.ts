@@ -8,6 +8,7 @@ import { isSameWorkspacePath, normalizeWorkspaceIdentity } from '../../../shared
 import { FOLLOWUP_USAGE_MAX_BYTES } from '../../followup-usage';
 import { logger } from '../../logger';
 import { asRecord } from '../../sidebar-provider-utils';
+import { projectSessionListReply } from '../../util/list-reply-projection';
 import type { SessionHistoryScopeRequest, RestProxyCallbacks } from '../types';
 import type { SessionDetails } from '../session-details';
 import type { SessionCatalog } from '../session-catalog';
@@ -109,10 +110,12 @@ export function matchSessionHistory(
       const data = await catalog.requestWorkspaceSessions(payload.path, requestSignal);
       callbacks.postApiResponse(requestGeneration, {
         id: payload.id,
-        data: await catalog.annotateSessionWorktrees(
-          catalog.includeTransferredSessions(data, payload.path),
-          payload.path,
-          requestSignal
+        data: projectSessionListReply(
+          await catalog.annotateSessionWorktrees(
+            catalog.includeTransferredSessions(data, payload.path),
+            payload.path,
+            requestSignal
+          )
         ),
       });
     };

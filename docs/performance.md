@@ -111,6 +111,9 @@ compositor-friendly animations and intentional smooth exceptions.
 
 ## CSS
 
+- Boxes that scroll inside the transcript get `overscroll-behavior: contain` only while they
+  overflow. Since Chromium 144 it also traps the wheel in a box with nothing to scroll. See
+  `scroll-nested-boxes.spec.ts`.
 - Match `build.cssTarget` to the webview. Older targets introduce `:is()` wrappers that prevent
   Chromium class indexing and raise specificity. Prefer state classes over rightmost `:is()`
   lists and row-container `:has()` in hot paths.
@@ -132,6 +135,20 @@ VS Code runs a per-value JSON replacer in the host, parses on the workbench UI t
 into the webview. Send large JSON as bytes via `encodeLargeApiResponse` in
 `src/extension/webview-session.ts`. Use `TextEncoder`; Node `Buffer` serializes as JSON objects.
 Keep delta coalescing in `src/extension/server-event-bridge.ts`. Never add per-event `postMessage` calls.
+
+Send lists with only the fields the webview reads. `src/extension/util/list-reply-projection.ts`
+removes permission rules from listed sessions, and request settings and described command templates
+from catalogs. Before removing a field, search `src/webview` **and** `src/shared` for readers: the
+composer derives the prompt cache lifetime from `api` and `options.cache.ttl`, and prompt suggestions
+rank variants by their reasoning settings.
+
+## Hidden and returning views
+
+- VS Code can hide a view while `document.visibilityState` stays `visible`. The host reports it as
+  `visible` in `view-attention/update`. Gate redundant polls on `isViewShownByHost()` too.
+  Keep status, question and permission recovery running: a hidden view can own automatic replies.
+- Every click from the editor into the chat is a `focus` event. `registerFocusStateTracking` limits
+  the catalog reloads it causes and runs a delayed one, so an external change is still picked up.
 
 ## Bundles and startup
 

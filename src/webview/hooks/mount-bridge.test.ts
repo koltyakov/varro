@@ -1091,7 +1091,8 @@ describe('mount bridge helpers', () => {
       expect(postFocusState).toHaveBeenCalledTimes(3);
       expect(recheckSessionStatus).toHaveBeenCalledWith('session-1');
       expect(syncSessionMessages).toHaveBeenCalledWith('session-1');
-      expect(refreshProviders).toHaveBeenCalledTimes(2);
+      // Showing the page also focuses it, which is one return.
+      expect(refreshProviders).toHaveBeenCalledOnce();
     } finally {
       dispose();
       flushSolid();
@@ -1099,6 +1100,47 @@ describe('mount bridge helpers', () => {
         configurable: true,
         value: originalVisibility,
       });
+    }
+  });
+
+  it('refreshes catalogs at most once per interval without missing the last return', () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const refreshProviders = vi.fn();
+    const dispose = registerFocusStateTracking({
+      setDocumentVisible: vi.fn(),
+      postFocusState: vi.fn(),
+      isLoading: () => false,
+      getActiveSessionId: () => null,
+      recheckSessionStatus: vi.fn(),
+      syncSessionMessages: vi.fn(),
+      refreshProviders,
+    });
+    const focus = () => window.dispatchEvent(new Event('focus'));
+    try {
+      focus();
+      expect(refreshProviders).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(4_000);
+      focus();
+      focus();
+      vi.advanceTimersByTime(5_999);
+      expect(refreshProviders).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(refreshProviders).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(60_000);
+      expect(refreshProviders).toHaveBeenCalledTimes(2);
+      focus();
+      expect(refreshProviders).toHaveBeenCalledTimes(3);
+
+      focus();
+      dispose();
+      vi.advanceTimersByTime(60_000);
+      expect(refreshProviders).toHaveBeenCalledTimes(3);
+    } finally {
+      dispose();
+      visibility.mockRestore();
+      vi.useRealTimers();
     }
   });
 

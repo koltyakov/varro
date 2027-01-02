@@ -366,7 +366,6 @@ body.vscode-dark:is(
   max-height: 180px;
   overflow-y: auto;
   overflow-anchor: none;
-  overscroll-behavior: contain;
   --scrollbar-thumb-color: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
 }
 
@@ -377,6 +376,12 @@ body.vscode-dark:is(
 .chat-thinking-box .thinking-content::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: color-mix(in srgb, var(--color-vscode-fg) 8%, transparent);
+}
+
+/* Chromium applies `contain` even without overflow, which would trap transcript scrolling. */
+.chat-thinking-box .thinking-content.has-more-above,
+.chat-thinking-box .thinking-content.has-more-below {
+  overscroll-behavior: contain;
 }
 
 .chat-thinking-box .thinking-content.has-more-below {

@@ -118,7 +118,7 @@ import {
 import { adoptPreparingPrompts, pendingDraftTarget, stopPrompts } from '../../lib/prompt-admission';
 import { getEffectiveComposerSessionId } from '../../lib/state-view-persistence';
 import { readInitialWebviewState, readWebviewInstanceContext } from '../../lib/state-stored-values';
-import { trackViewAttention } from '../../lib/view-attention';
+import { isViewShownByHost, trackViewAttention } from '../../lib/view-attention';
 import { STORAGE_KEYS, writeStored } from '../../lib/state-storage';
 import {
   createConnectionBootstrapOperations,
@@ -1975,7 +1975,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     registerProviderLimitRefreshEffect({
       getServerState: () => appStore.state.serverStatus.state,
       areProvidersLoaded: () => appStore.state.providersLoaded,
-      isDocumentVisible: documentVisible,
+      isDocumentVisible: () => documentVisible() && isViewShownByHost(),
       isProviderWorking: (providerID) =>
         isProviderWorking(providerID, appStore.state.sessionStatus, (sessionId) => {
           const managerSessionId = ralphStore.isRalphSession(sessionId)
@@ -2004,6 +2004,7 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
     registerVisibleRunningSessionSyncEffect({
       getServerState: () => appStore.state.serverStatus.state,
       isDocumentVisible: documentVisible,
+      isViewShown: isViewShownByHost,
       getEventStreamState,
       getActiveSessionId: () => appStore.state.activeSessionId,
       getSessionStatuses: () => appStore.state.sessionStatus,
@@ -2024,7 +2025,8 @@ export function createOpenCodeRuntime(): OpenCodeRuntime {
 
     registerStuckSessionWatchdogEffect({
       getServerState: () => appStore.state.serverStatus.state,
-      isDocumentVisible: documentVisible,
+      // The host reconciles stuck sessions while VS Code hides the view.
+      isDocumentVisible: () => documentVisible() && isViewShownByHost(),
       hasBusySession: () =>
         shouldRunStuckSessionWatchdog(
           uiStore.isLoading(),

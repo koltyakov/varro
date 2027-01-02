@@ -58,6 +58,7 @@ import { matchConfiguration } from './rest-proxy/handlers/configuration';
 import { matchSessionHistory } from './rest-proxy/handlers/session-history';
 import { matchProviders } from './rest-proxy/handlers/providers';
 import { PermissionRequests } from './rest-proxy/handlers/permissions';
+import { projectCatalogReply } from './util/list-reply-projection';
 
 const SESSION_READ_PATH =
   /^(?:\/session\/[^/]+(?:\/(?:message(?:\/[^/]+(?:\/part\/[^/]+)?)?|diff|todo))?|\/varro\/session\/[^/]+\/(?:diff-summary|location))$/;
@@ -1307,7 +1308,7 @@ export class RestProxy {
       }
       this.callbacks.postApiResponse(requestGeneration, {
         id: payload.id,
-        data,
+        data: projectCatalogReply(method, requestPathname, data),
       });
     } catch (err) {
       this.callbacks.postApiResponse(requestGeneration, {

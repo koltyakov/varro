@@ -43,6 +43,20 @@ describe('RestProxy providers', () => {
     });
   });
 
+  it('keeps request settings out of the provider catalog sent to the webview', async () => {
+    const provider = { id: 'openai', name: 'OpenAI', models: {} };
+    const { proxy, callbacks } = createProxy({
+      server: serverWith(
+        vi.fn(async () => ({
+          providers: [{ ...provider, settings: { apiKey: 'not-for-webview' } }],
+          default: {},
+        }))
+      ),
+    });
+    await proxy.handleRequest(makePayload(10, 'GET', '/config/providers'));
+    expectApiResponse(callbacks, { id: 10, data: { providers: [provider], default: {} } });
+  });
+
   it('simulates no providers when flag is set', async () => {
     const { proxy, callbacks } = createProxy({ simulateNoProviders: true });
     await proxy.handleRequest(makePayload(9, 'GET', '/config/providers'));

@@ -1074,7 +1074,7 @@ describe('WebviewSession', () => {
     session.postAttention();
     expect(attention()).toEqual([]);
     await session.handleReady();
-    expect(attention()).toEqual([{ present: true, active: true }]);
+    expect(attention()).toEqual([{ present: true, active: true, visible: true }]);
 
     view.visible = false;
     view.listeners.visibility?.();
@@ -1085,9 +1085,10 @@ describe('WebviewSession', () => {
     session.postAttention();
     Object.assign(vscodeMock.window.state, { focused: true, active: true });
     expect(attention().slice(1)).toEqual([
-      { present: false, active: true },
-      { present: true, active: false },
-      { present: false, active: false },
+      { present: false, active: true, visible: false },
+      { present: true, active: false, visible: true },
+      // Another window has the focus, but this one still shows the view.
+      { present: false, active: false, visible: true },
     ]);
   });
 

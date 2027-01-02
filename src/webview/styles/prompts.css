@@ -1454,8 +1454,12 @@ body:is(.vscode-high-contrast, .vscode-high-contrast-light)
   display: block;
   max-height: 250px;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
   -webkit-line-clamp: unset;
+}
+
+/* Chromium applies `contain` even without overflow, which would trap transcript scrolling. */
+.permission-command-expanded .permission-meta-value.is-scrollable {
+  overscroll-behavior-y: contain;
 }
 
 .permission-command-toggle {

@@ -29,14 +29,16 @@ function formatMetadataValue<T>(value: T): string {
 function PermissionCommand(props: { text: string; expanded: boolean; onToggle: () => void }) {
   const id = createUniqueId();
   const [overflow, setOverflow] = createSignal(globalThis.ResizeObserver === undefined);
+  const [scrollable, setScrollable] = createSignal(false);
   let value: HTMLSpanElement | undefined;
 
   createEffect(
     () => [props.text, props.expanded] as const,
     ([, expanded]) => {
       const element = value;
-      if (expanded || !element || globalThis.ResizeObserver === undefined) return;
-      const measure = () => setOverflow(element.scrollHeight > element.clientHeight + 1);
+      if (!element || globalThis.ResizeObserver === undefined) return;
+      const measure = () =>
+        (expanded ? setScrollable : setOverflow)(element.scrollHeight > element.clientHeight + 1);
       measure();
       const observer = new ResizeObserver(measure);
       observer.observe(element);
@@ -52,7 +54,11 @@ function PermissionCommand(props: { text: string; expanded: boolean; onToggle: (
       ]}
     >
       <div class="permission-meta-value-shell">
-        <span id={id} class="permission-meta-value" ref={(el) => (value = el)}>
+        <span
+          id={id}
+          class={['permission-meta-value', { 'is-scrollable': props.expanded && scrollable() }]}
+          ref={(el) => (value = el)}
+        >
           {/* Prevent Chromium from wrapping between the dashes of a flag or just after them. */}
           {props.text
             .split(/(--?\w?)/)

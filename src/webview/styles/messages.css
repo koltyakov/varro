@@ -455,8 +455,12 @@
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
-  overscroll-behavior: contain;
   scrollbar-width: none;
+}
+
+/* Chromium applies `contain` even without overflow, which would trap transcript scrolling. */
+.assistant-active-activity-items[data-scrollable] {
+  overscroll-behavior: contain;
 }
 
 .assistant-active-activity-items::-webkit-scrollbar {

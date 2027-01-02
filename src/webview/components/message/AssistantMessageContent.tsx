@@ -302,6 +302,8 @@ function prepareActiveActivityItemsViewport(element: HTMLDivElement) {
             ':scope > .assistant-active-activity-item:not(.is-exiting)'
           ),
         ];
+    // Only the first rows are visible, so more rows always overflow the box.
+    element.toggleAttribute('data-scrollable', items.length > MAX_VISIBLE_ACTIVE_ACTIVITY_ITEMS);
     for (const item of items) {
       if (observedItems.has(item)) continue;
       observedItems.add(item);

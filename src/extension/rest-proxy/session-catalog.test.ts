@@ -3186,9 +3186,9 @@ describe('RestProxy session-catalog', () => {
     const [projectedLocal, projectedSibling] = sessions as Array<Record<string, unknown>>;
     expect(projectedLocal).toMatchObject({
       id: 'local',
-      permission: { edit: 'allow' },
       metadata: { secret: true },
     });
+    expect(projectedLocal).not.toHaveProperty('permission');
     expect(projectedLocal?.summary).toMatchObject({
       diffs: [{ file: 'local.ts', additions: 0, deletions: 0 }],
     });

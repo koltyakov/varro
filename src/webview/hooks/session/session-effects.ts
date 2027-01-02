@@ -326,6 +326,11 @@ export function registerEventStreamRecoveryEffect(deps: {
 export function registerVisibleRunningSessionSyncEffect(deps: {
   getServerState(): string;
   isDocumentVisible(): boolean;
+  /**
+   * False while the host hides a view whose document still counts as visible. Status, question and
+   * permission recovery continue then, because a hidden view can own automatic replies.
+   */
+  isViewShown?(): boolean;
   getEventStreamState(): EventStreamState;
   getActiveSessionId(): string | null;
   getSessionStatuses(): Record<string, SessionStatus>;
@@ -348,6 +353,16 @@ export function registerVisibleRunningSessionSyncEffect(deps: {
     const activeRunningSessionId =
       activeSessionId && runningIds.includes(activeSessionId) ? activeSessionId : '';
     return `${runningIds.join('\n')}${RUNNING_SESSION_SYNC_KEY_SEPARATOR}${activeRunningSessionId}${RUNNING_SESSION_SYNC_KEY_SEPARATOR}${eventStreamState === 'healthy' ? 'healthy' : 'degraded'}`;
+  });
+
+  const isViewShown = () => deps.isViewShown?.() ?? true;
+  let sessionListSkipped = false;
+  createEffect(isViewShown, (shown) => {
+    if (!shown || !sessionListSkipped) return;
+    sessionListSkipped = false;
+    // Reconnecting reads the list itself.
+    if (untrack(() => deps.getServerState()) !== 'running') return;
+    void deps.loadSessions().catch((err) => deps.logError('runningSessionSync', err));
   });
 
   let refreshInFlight: Promise<void> | null = null;
@@ -391,7 +406,9 @@ export function registerVisibleRunningSessionSyncEffect(deps: {
           return;
         }
 
-        results.push(await settleVoid(deps.loadSessions()));
+        // The list is the largest reply, and session events keep a hidden one current.
+        if (untrack(isViewShown)) results.push(await settleVoid(deps.loadSessions()));
+        else sessionListSkipped = true;
         results.push(await settleVoid(deps.loadQuestions()));
         if (deps.loadPendingPermissions) {
           results.push(await settleVoid(deps.loadPendingPermissions()));

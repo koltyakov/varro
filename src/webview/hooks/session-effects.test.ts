@@ -621,6 +621,54 @@ describe('session effect helpers', () => {
     }
   });
 
+  it('skips only the session list while the host hides the view, then catches up once', async () => {
+    vi.useFakeTimers();
+    const [shown, setShown] = createSignal(false);
+    const loadSessions = vi.fn(async () => {});
+    const hydrateSessionStatuses = vi.fn(async () => {});
+    const loadQuestions = vi.fn(async () => {});
+    const loadPendingPermissions = vi.fn(async () => {});
+    const dispose = createRoot((cleanup) => {
+      registerVisibleRunningSessionSyncEffect({
+        getServerState: () => 'running',
+        isDocumentVisible: () => true,
+        isViewShown: shown,
+        getEventStreamState: () => 'healthy',
+        getActiveSessionId: () => 'session-1',
+        getSessionStatuses: () => ({ 'session-1': { type: 'busy' } }),
+        loadSessions,
+        hydrateSessionStatuses,
+        loadQuestions,
+        loadPendingPermissions,
+        syncSessionMessages: vi.fn(async () => {}),
+        logError: vi.fn(),
+      });
+      return cleanup;
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(32_000);
+      expect(loadSessions).not.toHaveBeenCalled();
+      // A hidden view can own automatic permission replies, so its recovery must go on.
+      expect(hydrateSessionStatuses).toHaveBeenCalledTimes(2);
+      expect(loadQuestions).toHaveBeenCalledTimes(2);
+      expect(loadPendingPermissions).toHaveBeenCalledTimes(2);
+
+      setShown(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadSessions).toHaveBeenCalledOnce();
+
+      setShown(false);
+      await vi.advanceTimersByTimeAsync(0);
+      setShown(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(loadSessions).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not duplicate active message sync when loading and running polls share a cycle', async () => {
     vi.useFakeTimers();
     const loadMessages = vi.fn(async () => {});

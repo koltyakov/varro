@@ -478,13 +478,14 @@ export class WebviewSession {
     return false;
   }
 
-  /** Lets the view leave replies unread while nobody is there to see them. */
+  /** Lets the view leave replies unread, and stop redundant polls, while nobody can see it. */
   postAttention() {
     if (!this.webviewReady) return;
     const { focused, active } = vscode.window.state;
+    const visible = this.bridge.isVisible();
     this.bridge.post({
       type: 'view-attention/update',
-      payload: { present: focused && this.bridge.isVisible(), active },
+      payload: { present: focused && visible, active, visible },
     });
   }
 
