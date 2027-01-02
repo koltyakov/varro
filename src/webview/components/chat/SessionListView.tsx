@@ -50,12 +50,7 @@ import {
 } from '../../lib/state';
 import { WindowedSessionItems } from './WindowedSessionItems';
 import { SessionListEmpty } from './SessionListEmpty';
-import {
-  setHostDragImage,
-  supportsDetachedEditors,
-  supportsEditors,
-  supportsTerminals,
-} from '../../host/extensions';
+import { setHostDragImage, supportsEditors, supportsTerminals } from '../../host/extensions';
 import {
   applySessionListAction,
   selectSession,
@@ -131,6 +126,7 @@ import {
   SessionActionsMenu,
   createSessionActionsState,
   getDefaultModelForNewEditor,
+  openSessionInSidebar,
   type SessionActionsState,
 } from './SessionActionsMenu';
 import { SharedSessionIcon } from './SharedSessionIcon';
@@ -695,17 +691,24 @@ function openSessionWithDisplayedModel(session: Session, diffSummary: SessionDif
   }
 }
 
+/** Opens a chat in the default place, or in the other one for an Option/Alt-click. */
 export function activateSessionRow(
   session: Session,
   diffSummary: SessionDiffSummary | null,
   props: { embedded?: boolean; onActiveSessionReselect?: () => void },
-  openInEditor = false
+  useOtherPlace = false
 ) {
-  if (openInEditor && supportsEditors()) {
-    openSessionInEditor(session, diffSummary);
-    return;
-  }
-  if (revealSessionEditor(session, diffSummary)) return;
+  if (useOtherPlace && supportsEditors()) {
+    if (state.defaultOpenMode !== 'editor') {
+      openSessionInEditor(session, diffSummary);
+      return;
+    }
+    if (isSessionOpenInEditor(session)) {
+      // The host closes the tab, so the chat is not open twice.
+      openSessionInSidebar(session);
+      return;
+    }
+  } else if (openSessionInDefaultEditor(session, diffSummary)) return;
   if (props.embedded && state.activeSessionId === session.id) {
     props.onActiveSessionReselect?.();
   } else {
@@ -716,11 +719,7 @@ export function activateSessionRow(
   requestComposerFocus();
 }
 
-function openSessionInEditor(
-  session: Session,
-  diffSummary: SessionDiffSummary | null,
-  inWindow = false
-) {
+function openSessionInEditor(session: Session, diffSummary: SessionDiffSummary | null) {
   postMessage({
     type: 'session/open-in-editor',
     payload: {
@@ -730,25 +729,25 @@ function openSessionInEditor(
       title: session.title,
       model:
         getSessionDisplayModel(session, diffSummary) ?? getDefaultModelForNewEditor(session.id),
-      inWindow: inWindow || undefined,
     },
   });
 }
 
-function openSessionInTerminal(session: Session) {
-  postMessage({
-    type: 'session/open-in-opencode',
-    payload: { sessionId: session.id, directory: session.directory },
-  });
+/** Whether an editor tab already shows this session tree. */
+function isSessionOpenInEditor(session: Session): boolean {
+  return state.openEditorSessionIds.includes(getSessionTreeRootId(session.id) || session.id);
 }
 
-/** Reveals the editor tab that already shows this session tree. Returns false when none does. */
-export function revealSessionEditor(
+/**
+ * Opens the chat in an editor tab when that is the default, or reveals the tab that already shows
+ * it. Returns false when the chat belongs in this view.
+ */
+export function openSessionInDefaultEditor(
   session: Session,
   diffSummary: SessionDiffSummary | null = null
 ): boolean {
-  const treeRootId = getSessionTreeRootId(session.id) || session.id;
-  if (!supportsEditors() || !state.openEditorSessionIds.includes(treeRootId)) return false;
+  if (!supportsEditors()) return false;
+  if (state.defaultOpenMode !== 'editor' && !isSessionOpenInEditor(session)) return false;
   openSessionInEditor(session, diffSummary);
   return true;
 }
@@ -4370,27 +4369,8 @@ function SessionListItem(props: {
       actionsMenuRef?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus()
     );
   };
-  const openSession = (openInEditor = false) => {
-    if (openInEditor && supportsEditors()) {
-      openSessionInEditor(props.session, props.diffSummary);
-      return;
-    }
-    if (!props.embedded) {
-      if (state.defaultOpenMode === 'editor' && supportsEditors()) {
-        openSessionInEditor(props.session, props.diffSummary);
-        return;
-      }
-      if (state.defaultOpenMode === 'window' && supportsDetachedEditors()) {
-        openSessionInEditor(props.session, props.diffSummary, true);
-        return;
-      }
-      if (state.defaultOpenMode === 'terminal' && supportsTerminals()) {
-        openSessionInTerminal(props.session);
-        return;
-      }
-    }
-    activateSessionRow(props.session, props.diffSummary, props, openInEditor);
-  };
+  const openSession = (useOtherPlace = false) =>
+    activateSessionRow(props.session, props.diffSummary, props, useOtherPlace);
   const handleRowClick = (event: MouseEvent) => {
     if (openedPointerId !== null) {
       openedPointerId = null;

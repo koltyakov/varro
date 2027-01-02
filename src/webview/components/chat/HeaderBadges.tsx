@@ -136,7 +136,7 @@ export function SessionStatusBadges(props: {
   runningCount: number;
   pendingCount: number;
   sessions: readonly StatusSession[];
-  onOpenSession: (session: Session, openInEditor: boolean) => void;
+  onOpenSession: (session: Session, useOtherPlace: boolean) => void;
   onOpenFailedSessions: () => void;
   onOpenAttentionSessions: () => void;
   onOpenPlanReadySessions: () => void;

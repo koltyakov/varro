@@ -77,7 +77,7 @@ import {
   isPrimarySession,
   isRunningSession,
   isSessionFailureUnread,
-  revealSessionEditor,
+  openSessionInDefaultEditor,
   shouldShowSessionHeaderBadge,
 } from './chat/SessionListView';
 import {
@@ -873,8 +873,8 @@ export function Chat(props: { firstConnection?: boolean } = {}) {
       setSessionFilter(null);
       setSubagentParentId(null);
       const session = sessionsById().get(autoOpenSessionId);
-      // Like a session row, reveal the editor tab instead of opening the chat twice.
-      if (session && revealSessionEditor(session)) return;
+      // Like a session row, follow the default open mode and never open the chat twice.
+      if (session && openSessionInDefaultEditor(session)) return;
       await selectSession(autoOpenSessionId);
       return;
     }

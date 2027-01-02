@@ -312,12 +312,12 @@ export function ChatWorkspace(props: {
         useSidebarCounts ? props.sessionSidebarPendingCount : props.pendingSessionsCount
       }
       statusSessions={useSidebarCounts ? props.sessionSidebarStatusSessions : props.statusSessions}
-      onOpenStatusSession={(session, openInEditor) =>
+      onOpenStatusSession={(session, useOtherPlace) =>
         activateSessionRow(
           session,
           null,
           { embedded: useSidebarCounts, onActiveSessionReselect: showActiveSessionCue },
-          openInEditor
+          useOtherPlace
         )
       }
       showNewChatButton
@@ -352,8 +352,8 @@ export function ChatWorkspace(props: {
       runningCount={props.runningSessionsCount}
       pendingCount={props.pendingSessionsCount}
       statusSessions={props.statusSessions}
-      onOpenStatusSession={(session, openInEditor) =>
-        activateSessionRow(session, null, {}, openInEditor)
+      onOpenStatusSession={(session, useOtherPlace) =>
+        activateSessionRow(session, null, {}, useOtherPlace)
       }
       activePending={props.activePending}
       onBack={props.onOpenAllSessions}

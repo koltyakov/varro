@@ -16,11 +16,7 @@ import {
 import { toCssUrl } from '../UiIcon';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '../../types';
-import type {
-  SessionDiffSummary,
-  DefaultChatOpenMode,
-  WebviewMessage,
-} from '../../../shared/protocol';
+import type { SessionDiffSummary, WebviewMessage } from '../../../shared/protocol';
 import { client } from '../../lib/client';
 import {
   setManualWorkspaceSelection,
@@ -991,18 +987,12 @@ describe('ActiveChatHeader', () => {
     ]);
   });
 
-  it.each([
-    ['sidebar', false],
-    ['editor', true],
-    ['window', true],
-    ['terminal', false],
-  ])('opens a new chat in the %s when defaultOpenMode is %s', (mode, postsMessage) => {
+  it('opens a new chat in an editor tab when that is the default', () => {
     const send = vi.fn<(message: WebviewMessage) => void>();
     const createActiveSession = vi.fn();
     // SAFETY: The fixture provides the bridge callback used by postMessage.
     (window as { __sendToExtension?: (message: WebviewMessage) => void }).__sendToExtension = send;
-    // SAFETY: it.each only passes the four known DefaultChatOpenMode values.
-    setState(storePath('defaultOpenMode', mode as DefaultChatOpenMode));
+    setState(storePath('defaultOpenMode', 'editor'));
     flushSolid();
     renderHeader(null, { showActions: true, onCreateSession: createActiveSession });
     flushSolid();
@@ -1010,16 +1000,8 @@ describe('ActiveChatHeader', () => {
     container.querySelector<HTMLButtonElement>('[aria-label="New chat"]')!.click();
     flushSolid();
 
-    if (postsMessage) {
-      expect(send).toHaveBeenCalledWith({
-        type: `chat/new-${mode === 'window' ? 'window' : 'editor'}`,
-      });
-      expect(createActiveSession).not.toHaveBeenCalled();
-    } else {
-      expect(createActiveSession).toHaveBeenCalledTimes(1);
-      expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/new-editor' }));
-      expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat/new-window' }));
-    }
+    expect(send).toHaveBeenCalledWith({ type: 'chat/new-editor' });
+    expect(createActiveSession).not.toHaveBeenCalled();
   });
 
   it('keeps new-chat actions from the context menu unchanged regardless of defaultOpenMode', () => {

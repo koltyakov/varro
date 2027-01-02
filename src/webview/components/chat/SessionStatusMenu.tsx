@@ -36,7 +36,7 @@ type OpenMenu = {
 export function SessionStatusMenu(props: {
   target: SessionStatusMenuTarget;
   entries: readonly StatusSession[];
-  onOpenSession: (session: Session, openInEditor: boolean) => void;
+  onOpenSession: (session: Session, useOtherPlace: boolean) => void;
   onClose: () => void;
 }) {
   let menuRef: HTMLDivElement | undefined;

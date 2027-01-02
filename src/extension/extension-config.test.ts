@@ -155,12 +155,11 @@ describe('readExtensionConfigState', () => {
   it('reads the default open mode at the active settings level and falls back to sidebar', () => {
     mocks.values.set('varro.chat.defaultOpenMode', 'editor');
     expect(readExtensionConfigState().defaultOpenMode).toBe('editor');
-    mocks.workspaceValues.set('varro.chat.defaultOpenMode', 'terminal');
-    expect(readExtensionConfigState().defaultOpenMode).toBe('terminal');
-    mocks.folderValues.set('varro.chat.defaultOpenMode', 'window');
-    expect(readExtensionConfigState().defaultOpenMode).toBe('window');
-    mocks.folderValues.delete('varro.chat.defaultOpenMode');
-    mocks.workspaceValues.set('varro.chat.defaultOpenMode', 'outside');
+    mocks.workspaceValues.set('varro.chat.defaultOpenMode', 'sidebar');
+    expect(readExtensionConfigState().defaultOpenMode).toBe('sidebar');
+    mocks.folderValues.set('varro.chat.defaultOpenMode', 'editor');
+    expect(readExtensionConfigState().defaultOpenMode).toBe('editor');
+    mocks.folderValues.set('varro.chat.defaultOpenMode', 'terminal');
     expect(readExtensionConfigState().defaultOpenMode).toBe('sidebar');
   });
 

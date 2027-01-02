@@ -25,7 +25,7 @@ const DEFAULT_CHAT_FONT_FAMILY = 'default';
 // These mirror the contributed defaults in package.json.
 const DEFAULT_DESKTOP_SESSION_PANE_SIDE: DesktopSessionPaneSide = 'right';
 const DEFAULT_BUSY_SEND_MODE: BusySendMode = 'queue';
-const DEFAULT_DEFAULT_CHAT_OPEN_MODE: DefaultChatOpenMode = 'sidebar';
+const DEFAULT_CHAT_OPEN_MODE: DefaultChatOpenMode = 'sidebar';
 const DEFAULT_PERMISSION_MODE: PermissionMode = 'auto';
 /** Least to most permissive. */
 const PERMISSION_MODE_RANK: Record<PermissionMode, number> = { default: 0, auto: 1, full: 2 };
@@ -145,7 +145,7 @@ function readDesktopSessionPaneSide(config: vscode.WorkspaceConfiguration): Desk
 
 function readDefaultChatOpenMode(config: vscode.WorkspaceConfiguration): DefaultChatOpenMode {
   const value = config.get<unknown>('chat.defaultOpenMode');
-  return isDefaultChatOpenMode(value) ? value : DEFAULT_DEFAULT_CHAT_OPEN_MODE;
+  return isDefaultChatOpenMode(value) ? value : DEFAULT_CHAT_OPEN_MODE;
 }
 
 function readBusySendMode(config: vscode.WorkspaceConfiguration): BusySendMode {

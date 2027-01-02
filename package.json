@@ -764,24 +764,18 @@
             "type": "string",
             "enum": [
               "sidebar",
-              "editor",
-              "window",
-              "terminal"
+              "editor"
             ],
             "enumItemLabels": [
               "Side Bar",
-              "Editor Tab",
-              "New Window",
-              "Terminal"
+              "Editor Tab"
             ],
             "enumDescriptions": [
-              "Select the chat in the Side Bar where the list is.",
-              "Open the chat in an editor tab.",
-              "Open the chat in its own window.",
-              "Open the chat in a terminal running OpenCode."
+              "Open chats in the Side Bar. Option/Alt-click a chat to open it in an editor tab.",
+              "Open chats in an editor tab. Option/Alt-click a chat to open it in the Side Bar."
             ],
             "default": "sidebar",
-            "description": "Where a single-click on a chat in the session list opens it. Right-click actions and Alt+click keep their current behavior."
+            "description": "Where to open chats from the session list and status badges, and new chats from the + button."
           },
           "varro.chat.maxWidth": {
             "order": 12,
