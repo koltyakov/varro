@@ -1117,11 +1117,26 @@
             "default": false,
             "description": "Show cache write tokens in their own column in usage reports. When off, they are counted in the Input column."
           },
-          "varro.usageReports.showTodayInStatusBar": {
+          "varro.usageReports.statusBar": {
             "order": 4,
-            "type": "boolean",
-            "default": false,
-            "description": "Show the tokens used today across all projects in the status bar. Hover for provider totals, or click to open the usage report. Hidden when Varro is connected to a server it does not manage."
+            "type": "string",
+            "enum": [
+              "off",
+              "tokens",
+              "tokensAndDuration"
+            ],
+            "enumItemLabels": [
+              "Off",
+              "Tokens",
+              "Tokens and duration"
+            ],
+            "enumDescriptions": [
+              "Do not show today's usage.",
+              "Show the tokens used today, such as 1.2B.",
+              "Also show how long agents worked today, such as 1.2B · 56h. Work done in parallel adds up, so a day can exceed 24 hours."
+            ],
+            "default": "off",
+            "description": "Show today's usage across all projects in the status bar. Hover for provider totals, or click to open the usage report. Hidden when Varro is connected to a server it does not manage."
           }
         }
       },

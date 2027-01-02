@@ -3,19 +3,18 @@ import type { ServerEvent } from '../shared/protocol';
 import { asRecord, isNumber } from '../shared/type-utils';
 import { logger } from './logger';
 import type { OpenCodeServer } from './server';
-import { formatTokenCount, readTodayUsage } from './usage-report-service';
+import { formatTokenCount, formatUsageDuration, readTodayUsage } from './usage-report-service';
 import type { TodayUsage } from './usage-report-service';
 
 const REFRESH_INTERVAL_MS = 30_000;
 /** Timers can stall while the computer sleeps, so never wait for midnight in one step. */
 const MAX_DAY_CHECK_MS = 5 * 60_000;
-/** Whole units keep the item short. The tooltip has the exact total. */
-const STATUS_BAR_FORMAT = new Intl.NumberFormat('en-US', {
+const WHOLE_UNITS = new Intl.NumberFormat('en-US', {
   notation: 'compact',
   maximumFractionDigits: 0,
 });
 
-/** Opt-in total of the tokens used today, read from the local OpenCode database. */
+/** Opt-in tokens and duration used today, read from the local OpenCode database. */
 export class DailyUsageStatusBar {
   private readonly item = vscode.window.createStatusBarItem(
     'varro.daily-usage',
@@ -24,6 +23,7 @@ export class DailyUsageStatusBar {
     999
   );
   private active = false;
+  private showDuration = false;
   private disposed = false;
   private day = startOfDay(Date.now());
   /** Undefined before the first read, null when there is no local usage database. */
@@ -47,19 +47,24 @@ export class DailyUsageStatusBar {
   /** Re-check the setting, connection and date. Cheap enough for every status update. */
   update() {
     if (this.disposed) return;
+    const display = vscode.workspace
+      .getConfiguration('varro')
+      .get<string>('usageReports.statusBar');
     // Until the server runs, an external connection cannot be told apart from a local one.
     const active =
-      vscode.workspace
-        .getConfiguration('varro')
-        .get<boolean>('usageReports.showTodayInStatusBar', false) === true &&
+      (display === 'tokens' || display === 'tokensAndDuration') &&
       this.server.status.state === 'running' &&
       !this.server.isAttachOnly;
     if (!active) {
       if (this.active) this.deactivate();
       return;
     }
+    const showDuration = display === 'tokensAndDuration';
+    const durationToggled = showDuration !== this.showDuration;
+    this.showDuration = showDuration;
     if (this.active) {
       this.checkDay();
+      if (durationToggled) this.render();
       return;
     }
     this.active = true;
@@ -108,7 +113,7 @@ export class DailyUsageStatusBar {
     const day = startOfDay(Date.now());
     if (day === this.day) return;
     this.day = day;
-    if (this.usage) this.usage = { total: 0, providers: [] };
+    if (this.usage) this.usage = { total: 0, durationMs: 0, providers: [] };
     this.updatedAt = undefined;
     this.render();
     this.requestRefresh();
@@ -165,10 +170,19 @@ export class DailyUsageStatusBar {
     }
     const lines: string[] = [];
     if (this.usage) {
-      this.item.text = STATUS_BAR_FORMAT.format(this.usage.total);
-      lines.push(`Tokens used today: ${this.usage.total.toLocaleString()}`);
-      for (const provider of this.usage.providers)
-        lines.push(`${provider.name}: ${formatTokenCount(provider.total)}`);
+      const { total, durationMs, providers } = this.usage;
+      this.item.text = compactTokens(total);
+      lines.push(`Tokens used today: ${total.toLocaleString()}`);
+      if (this.showDuration && durationMs > 0) {
+        this.item.text += ` · ${compactDuration(durationMs)}`;
+        lines.push(`Duration: ${formatUsageDuration(durationMs)} (parallel work adds up)`);
+      }
+      for (const provider of providers) {
+        const values = [formatTokenCount(provider.total)];
+        if (this.showDuration && provider.durationMs > 0)
+          values.push(formatUsageDuration(provider.durationMs));
+        lines.push(`${provider.name}: ${values.join(' · ')}`);
+      }
     } else {
       this.item.text = '$(warning) Tokens';
     }
@@ -185,6 +199,21 @@ export class DailyUsageStatusBar {
     this.item.tooltip = lines.join('\n').trim();
     this.item.show();
   }
+}
+
+/** Whole units keep the item short. Billions need a decimal to show progress during the day. */
+function compactTokens(total: number): string {
+  // From here whole millions would round up to "1B".
+  return total >= 999_500_000 ? `${(total / 1e9).toFixed(1)}B` : WHOLE_UNITS.format(total);
+}
+
+/** `42m`, `2.5h` or `56h`. Never days, because parallel work can add up to more than 24 hours. */
+function compactDuration(durationMs: number): string {
+  const minutes = Math.round(durationMs / 60_000);
+  if (minutes < 1) return '<1m';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = durationMs / (60 * 60_000);
+  return `${hours < 9.95 ? hours.toFixed(1) : Math.round(hours)}h`;
 }
 
 function startOfDay(now: number): number {

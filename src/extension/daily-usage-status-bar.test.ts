@@ -6,7 +6,7 @@ import { parseServerEvent } from '../shared/protocol';
 import { DailyUsageStatusBar } from './daily-usage-status-bar';
 import type { TodayUsage } from './usage-report-service';
 
-type Configuration = { enabled?: boolean };
+type Configuration = { display?: string };
 type TestServer = { isAttachOnly: boolean; status: ServerStatus };
 
 const mocks = vi.hoisted(() => {
@@ -28,20 +28,21 @@ vi.mock('vscode', () => ({
   StatusBarAlignment: { Right: 2 },
   workspace: {
     getConfiguration: () => ({
-      get: (key: string, fallback: boolean) =>
-        key === 'usageReports.showTodayInStatusBar'
-          ? (mocks.configuration.enabled ?? fallback)
-          : fallback,
+      get: (key: string) =>
+        key === 'usageReports.statusBar' ? mocks.configuration.display : undefined,
     }),
   },
 }));
 vi.mock('./logger', () => ({ logger: { warn: vi.fn() } }));
 
-const usage = (total: number): TodayUsage => ({
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const usage = (total: number, durationMs = 3 * HOUR): TodayUsage => ({
   total,
+  durationMs,
   providers: [
-    { name: 'claude', total: total - 1_000_000 },
-    { name: 'openai', total: 1_000_000 },
+    { name: 'claude', total: total - 1_000_000, durationMs },
+    { name: 'openai', total: 1_000_000, durationMs: 0 },
   ],
 });
 function serverEvent(value: { type: string; properties: object }): ServerEvent {
@@ -78,7 +79,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.item.text = '';
   mocks.item.tooltip = '';
-  mocks.configuration.enabled = true;
+  mocks.configuration.display = 'tokens';
 });
 
 afterEach(() => {
@@ -87,8 +88,8 @@ afterEach(() => {
 });
 
 describe('daily usage status bar', () => {
-  it('reads nothing while the setting has its default', async () => {
-    mocks.configuration.enabled = undefined;
+  it.each(['off', undefined])('reads nothing while the setting is %s', async (display) => {
+    mocks.configuration.display = display;
     const { bar, read } = setup();
     bar.update();
     bar.handleServerEvent(finished);
@@ -109,6 +110,56 @@ describe('daily usage status bar', () => {
     expect(mocks.item.command).toBe('varro.chat.openStats');
     // The OpenCode version item uses 1000; a lower priority sits to its right.
     expect(vscode.window.createStatusBarItem).toHaveBeenCalledWith('varro.daily-usage', 2, 999);
+  });
+
+  it.each([
+    [999_499_999, '999M'],
+    [999_500_000, '1.0B'],
+    [1_196_100_000, '1.2B'],
+    [12_340_000_000, '12.3B'],
+  ])('shows one decimal only for billions: %i as %s', async (total, text) => {
+    const { bar, read } = setup();
+    read.mockResolvedValue(usage(total));
+    bar.update();
+    await settle();
+    expect(mocks.item.text).toBe(text);
+  });
+
+  it('adds and removes the duration with its setting, without another read', async () => {
+    const { bar, read } = setup();
+    read.mockResolvedValue(usage(1_196_100_000, 55 * HOUR + 56 * MINUTE));
+    bar.update();
+    await settle();
+    const withoutDuration = mocks.item.tooltip;
+    expect(mocks.item.text).toBe('1.2B');
+    expect(withoutDuration).not.toContain('55h');
+    mocks.configuration.display = 'tokensAndDuration';
+    bar.update();
+    expect(mocks.item.text).toBe('1.2B · 56h');
+    expect(mocks.item.tooltip).toContain('Duration: 55h 56m');
+    expect(mocks.item.tooltip).toContain('claude: 1.2B · 55h 56m\nopenai: 1M\n');
+    mocks.configuration.display = 'tokens';
+    bar.update();
+    expect(mocks.item.text).toBe('1.2B');
+    expect(mocks.item.tooltip).toBe(withoutDuration);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [0, '2M'],
+    [20_000, '2M · <1m'],
+    [42 * MINUTE, '2M · 42m'],
+    [HOUR - 20_000, '2M · 1.0h'],
+    [2 * HOUR + 32 * MINUTE, '2M · 2.5h'],
+    [10 * HOUR - MINUTE, '2M · 10h'],
+    [39 * HOUR + 28 * MINUTE, '2M · 39h'],
+  ])('shortens a duration of %i ms: %s', async (durationMs, text) => {
+    mocks.configuration.display = 'tokensAndDuration';
+    const { bar, read } = setup();
+    read.mockResolvedValue(usage(2_000_000, durationMs));
+    bar.update();
+    await settle();
+    expect(mocks.item.text).toBe(text);
   });
 
   it.each([
@@ -242,7 +293,7 @@ describe('daily usage status bar', () => {
     let resolve = (_usage: TodayUsage) => {};
     read.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
     bar.update();
-    mocks.configuration.enabled = false;
+    mocks.configuration.display = 'off';
     bar.update();
     expect(read.mock.calls[0]?.[1]?.aborted).toBe(true);
     resolve(usage(2_000_000));

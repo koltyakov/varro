@@ -997,7 +997,7 @@ describe('SidebarProvider local config routing', () => {
     }
   );
 
-  it("updates today's token total when its setting changes and forwards server events", async () => {
+  it("updates today's usage when its setting changes and forwards server events", async () => {
     const server = createServer();
     await createSidebarProviderInstance({ server });
     const { DailyUsageStatusBar } = await import('./daily-usage-status-bar');
@@ -1006,7 +1006,7 @@ describe('SidebarProvider local config routing', () => {
     try {
       const listener = vscodeMock.workspace.onDidChangeConfiguration.mock.calls.at(-1)?.[0];
       listener?.({
-        affectsConfiguration: (key: string) => key === 'varro.usageReports.showTodayInStatusBar',
+        affectsConfiguration: (key: string) => key === 'varro.usageReports.statusBar',
       });
       expect(update).toHaveBeenCalledOnce();
       const event = { type: 'session.idle', properties: { sessionID: 'one' } };

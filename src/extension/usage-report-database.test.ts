@@ -641,18 +641,19 @@ describe('local usage database versions', () => {
     insert.run('summary', 4, summary);
     insert.run('msg_fork_5', 5, summary);
 
-    // Two replies each in the imported and overnight sessions, 21 tokens per reply.
+    // Two replies each in the imported and overnight sessions, 21 tokens and 2 seconds per reply.
     const expected = {
       total: 205,
+      durationMs: 8_000,
       providers: [
-        { name: 'claude', total: 100 },
-        { name: 'provider', total: 84 },
-        { name: 'Unattributed', total: 21 },
+        { name: 'claude', total: 100, durationMs: 0 },
+        { name: 'provider', total: 84, durationMs: 8_000 },
+        { name: 'Unattributed', total: 21, durationMs: 0 },
       ],
     };
     expect(await readTodayUsage(now)).toEqual(expected);
     const today = (await report()).split('## Today\n')[1]?.split('\n## ')[0];
-    expect(today).toMatch(/\| \*\*Total\*\* \|  \| \d+ \| 205 \|/);
+    expect(today).toMatch(/\| \*\*Total\*\* \|  \| \d+ \| 205 \| 8s \|/);
 
     const live = new DatabaseSync(path, { readOnly: true });
     const updated = Number(

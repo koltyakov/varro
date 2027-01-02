@@ -1011,7 +1011,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (event.affectsConfiguration('varro.providerLimits.statusBar')) {
         this.providerLimitStatusBar.configurationChanged();
       }
-      if (event.affectsConfiguration('varro.usageReports.showTodayInStatusBar')) {
+      if (event.affectsConfiguration('varro.usageReports.statusBar')) {
         this.dailyUsageStatusBar.update();
       }
       // VS Code can announce the theme kind before it updates the configured theme name.

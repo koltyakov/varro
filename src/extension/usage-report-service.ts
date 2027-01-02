@@ -965,7 +965,8 @@ async function readLocalUsageDatabase(
   return snapshot;
 }
 
-export type TodayUsage = { total: number; providers: Array<{ name: string; total: number }> };
+type UsageTotal = { total: number; durationMs: number };
+export type TodayUsage = UsageTotal & { providers: Array<UsageTotal & { name: string }> };
 
 /**
  * Today's section of the usage report without its longer windows, so both follow the same
@@ -983,19 +984,23 @@ export async function readTodayUsage(
   const snapshot = normalizeLocalUsageSnapshot(result, windows);
   const groups = snapshot && 'aggregates' in snapshot ? snapshot.aggregates[0]?.groups : undefined;
   if (!groups) throw new Error('Local OpenCode usage query returned malformed data.');
-  const totals = new Map<string, number>();
-  let total = 0;
+  const providers = new Map<string, TodayUsage['providers'][number]>();
+  const usage: UsageTotal = { total: 0, durationMs: 0 };
   for (const [route, aggregate] of groups) {
     const [providerID = '', , source] = route.split('\u0000');
     const name = source ? 'Unattributed' : formatProviderID(providerID);
-    totals.set(name, (totals.get(name) ?? 0) + aggregate.total);
-    total += aggregate.total;
+    const provider = providers.get(name) ?? { name, total: 0, durationMs: 0 };
+    providers.set(name, provider);
+    for (const target of [provider, usage]) {
+      target.total += aggregate.total;
+      target.durationMs += aggregate.durationMs;
+    }
   }
   return {
-    total,
-    providers: [...totals]
-      .map(([name, tokens]) => ({ name, total: tokens }))
-      .toSorted((left, right) => right.total - left.total || left.name.localeCompare(right.name)),
+    ...usage,
+    providers: [...providers.values()].toSorted(
+      (left, right) => right.total - left.total || left.name.localeCompare(right.name)
+    ),
   };
 }
 
@@ -2465,10 +2470,13 @@ function assistantDuration(created: unknown, completed: unknown): number | null 
 }
 
 function formatAggregateDuration(aggregate: Aggregate): string {
-  if (aggregate.durationCount === 0) return '-';
-  if (aggregate.durationMs < 1_000) return '<1s';
+  return aggregate.durationCount === 0 ? '-' : formatUsageDuration(aggregate.durationMs);
+}
 
-  const totalSeconds = Math.round(aggregate.durationMs / 1_000);
+export function formatUsageDuration(durationMs: number): string {
+  if (durationMs < 1_000) return '<1s';
+
+  const totalSeconds = Math.round(durationMs / 1_000);
   if (totalSeconds < 60) return `${totalSeconds}s`;
 
   const seconds = totalSeconds % 60;
