@@ -400,7 +400,7 @@ test('uses the connected OpenCode version in the model assignment menu', async (
 
 test('returns to the same draft when the Models module cannot load', async ({ page }, testInfo) => {
   let failedImports = 0;
-  await page.route('**/src/webview/components/ModelsPanel.tsx*', (route) => {
+  await page.route('**/__harness/ModelsPanel-*.js', (route) => {
     failedImports += 1;
     return route.abort('failed');
   });

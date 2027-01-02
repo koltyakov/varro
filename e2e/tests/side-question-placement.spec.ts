@@ -351,6 +351,7 @@ test('minimizing keeps the request, answers, draft, and scroll position', async 
 });
 
 test('closing offers Undo on the right, and pauses under the pointer', async ({ page }) => {
+  await page.clock.install();
   await page.setViewportSize({ width: 420, height: 800 });
   await openChat(page);
   await ask(page);
@@ -362,7 +363,7 @@ test('closing offers Undo on the right, and pauses under the pointer', async ({ 
   expect(rowBox.x + rowBox.width - undoBox.x - undoBox.width).toBeLessThan(8);
   await undo.hover();
   const left = await sideRow(page).locator('.side-question-countdown').textContent();
-  await page.waitForTimeout(6000);
+  await page.clock.runFor(6_000);
   await expect(sideRow(page).locator('.side-question-countdown')).toHaveText(left!);
   // The request survived the close, so its answer still arrives.
   await undo.click();
@@ -371,7 +372,10 @@ test('closing offers Undo on the right, and pauses under the pointer', async ({ 
   await act(page, 'Close side question');
   await page.mouse.move(5, 300);
   await expect(sideRow(page)).toHaveCount(1);
-  await expect(sideRow(page)).toHaveCount(0, { timeout: 8000 });
+  await page.clock.runFor(3_000);
+  await expect(sideRow(page)).toHaveCount(1);
+  await page.clock.runFor(2_000);
+  await expect(sideRow(page)).toHaveCount(0, { timeout: 1_000 });
 });
 
 test('with tabs, the side question gets its own tab', async ({ page }) => {

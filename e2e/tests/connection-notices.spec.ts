@@ -102,7 +102,7 @@ for (const [view, query, width] of [
 test('an error joins the notices in one card, and a confirmation covers it without moving it', async ({
   page,
 }, testInfo) => {
-  await openHarness(page, 'scenario=blank', 320);
+  await openHarness(page, 'scenario=blank&unbundled=1', 320);
   await postSlowRequests(page);
   await page.evaluate(async () => {
     const path = '/src/webview/lib/state.ts';

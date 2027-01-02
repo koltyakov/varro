@@ -6,6 +6,7 @@ import solid from '@solidjs/vite-plugin';
 import { defineConfig, type Plugin } from 'vite';
 
 import { e2eCacheExpiry } from './scripts/e2e-cache.mjs';
+import { e2eHarness } from './scripts/e2e-harness.mjs';
 
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 const e2eCacheRoot = resolve(projectRoot, 'node_modules/.vite-e2e');
@@ -60,6 +61,7 @@ export default defineConfig(({ mode }) => ({
     tailwindcss(),
     webviewAssetVersionPlugin,
     e2eCacheExpiry(e2eCacheRoot),
+    e2eHarness(),
   ],
   worker: { format: 'iife' },
   optimizeDeps: {

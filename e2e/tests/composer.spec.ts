@@ -111,7 +111,7 @@ test('preserves multiline native text insertion through send', async ({ page }) 
 test('pastes an absolute path as immediately editable text without command suggestions', async ({
   page,
 }) => {
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await page.goto('/e2e/harness/index.html?scenario=blank&unbundled=1');
   await waitForHarnessStartup(page);
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   await composer.click();

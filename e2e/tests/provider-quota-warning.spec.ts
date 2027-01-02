@@ -172,7 +172,7 @@ for (const width of [240, 260, 320, 480]) {
   test(`Codex sign-in shares one ${width}px row with the v2 notice`, async ({ page }) => {
     await page.clock.install();
     await page.setViewportSize({ width, height: 800 });
-    await page.goto('/e2e/harness/index.html?scenario=blank&v1Migration=1');
+    await page.goto('/e2e/harness/index.html?scenario=blank&v1Migration=1&unbundled=1');
     const warning = page.locator('.chat-quota-warning');
     await expect(warning).toContainText('Update to OpenCode v2');
     const v2Box = (await warning.boundingBox())!;

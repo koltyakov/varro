@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { glob } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -48,6 +48,22 @@ test('runs backend tests without browser setup and retains browser contracts in 
   }
   assert.ok(backendFiles.includes('src/extension/open-code-transport.test.ts'));
   assert.ok(backendFiles.includes('src/shared/protocol.test.ts'));
+});
+
+test('runs listed webview logic tests in Node, and every other webview test in jsdom', async () => {
+  const logic = config.test.projects.find((project) => project.test.name === 'webview-logic');
+  const browser = config.test.projects.find((project) => project.test.name === 'unit');
+  assert.equal(logic.test.environment, 'node');
+  assert.deepEqual(logic.test.setupFiles, ['./src/test/state-isolation-setup.ts']);
+  const logicFiles = await projectFiles(logic);
+  assert.deepEqual(logicFiles.toSorted(), logic.test.include.toSorted(), 'a listed test is gone');
+  assert.ok(logicFiles.includes('src/webview/lib/terminal-text.test.ts'));
+  assert.ok((await projectFiles(browser)).includes('src/webview/lib/record-snapshots.test.ts'));
+  // Solid's server build in Node would hide broken reactivity, so these tests must not load it.
+  for (const name of ['solid-js', 'solid-js/store', '@solidjs/signals', '@solidjs/web']) {
+    const alias = logic.resolve.alias.find(({ find }) => find.test(name));
+    await assert.rejects(import(pathToFileURL(alias.replacement).href), /must run in jsdom/);
+  }
 });
 
 test('bounds worker concurrency without relaxing test timeouts', () => {

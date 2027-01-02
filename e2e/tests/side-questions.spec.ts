@@ -1021,6 +1021,7 @@ for (const width of [390, 1100]) {
   test(`opening another chat from a notification keeps the side question at ${width}px`, async ({
     page,
   }) => {
+    await page.clock.install();
     await page.setViewportSize({ width, height: 800 });
     await prepare(page, 'session-search');
     const title = page.locator('.chat-header-session-title:visible');
@@ -1071,9 +1072,11 @@ for (const width of [390, 1100]) {
     await expect(dialog).toHaveCount(0);
     // The countdown runs on in the background.
     await open('session-search-beta');
-    await page.waitForTimeout(SIDE_QUESTION_UNDO_MS + 500);
+    await expect(title).toContainText('Beta rollout notes');
+    await expect(row).toHaveCount(0);
+    await page.clock.runFor(SIDE_QUESTION_UNDO_MS + 500);
     await open('session-search-alpha');
-    await expect(title).not.toContainText('Beta rollout notes');
+    await expect(title).toContainText('Alpha release checklist');
     await expect(row).toHaveCount(0);
     await expect(dialog).toHaveCount(0);
   });

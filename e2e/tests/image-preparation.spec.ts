@@ -22,7 +22,7 @@ for (const switchBeforeNewChat of [false, true]) {
     });
 
     try {
-      await page.goto('/e2e/harness/index.html?scenario=busy-stop-send');
+      await page.goto('/e2e/harness/index.html?scenario=busy-stop-send&unbundled=1');
       await page.getByLabel('GitHub Copilot / GPT-5 mini').click();
       await page.getByRole('button', { name: 'GLM 5.1', exact: true }).click();
       await page.locator('.rich-composer').first().fill('Describe the carried image');

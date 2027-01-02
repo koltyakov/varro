@@ -35,7 +35,9 @@ for (const delay of [0, 100]) {
             });
           });
         }
-        await page.goto('/e2e/harness/index.html?scenario=model-search');
+        await page.goto(
+          `/e2e/harness/index.html?scenario=model-search${delay > 0 ? '&unbundled=1' : ''}`
+        );
         await expect(page.locator(picker.trigger)).toBeVisible();
 
         const frames = await page.evaluate(async ({ trigger, menu }) => {

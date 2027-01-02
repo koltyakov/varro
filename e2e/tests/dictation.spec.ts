@@ -300,6 +300,7 @@ for (const theme of ['dark', 'light'] as const) {
     test(`a failed start explains itself above a ${width}px ${theme} composer`, async ({
       page,
     }, testInfo) => {
+      await page.clock.install();
       await openDictationComposer(page, { provider: 'hex', running: true, state: 'idle' }, theme);
       await page.setViewportSize({ width, height: 640 });
       await page.evaluate(() => {
@@ -368,7 +369,10 @@ for (const theme of ['dark', 'light'] as const) {
       expect(starts).toBe(2);
       await mic.click();
       await expect(notice).toBeVisible();
-      await expect(notice).toHaveCount(0, { timeout: 7_000 });
+      await page.clock.runFor(3_000);
+      await expect(notice).toBeVisible();
+      await page.clock.runFor(2_200);
+      await expect(notice).toHaveCount(0, { timeout: 1_000 });
     });
   }
 }

@@ -69,11 +69,15 @@ While iterating, run the narrowest relevant command for the area you changed. Us
 - `npm run test -- src/webview/components/ChatInput.test.ts -t "runs a typed slash command with args on Enter"`
 - `npm run test:e2e -- e2e/tests/layout.spec.ts`
 
-Vitest runs most extension and shared tests in Node without loading jsdom. Webview tests, About-page
-and command DOM tests, the v2 adapter/UI integration test, the host/webview attention contract, and
-two legacy filesystem-mock fixtures retain jsdom and the browser setup. Native Windows process
-inspection runs after the other projects so PowerShell startup does not compete with unit workers.
-Both CI jobs keep all tests, and Linux keeps the full-project coverage thresholds.
+Vitest runs most extension and shared tests in Node without loading jsdom. Webview tests that need
+neither a DOM nor Solid run there too, listed in `webviewLogicTests` in `vitest.config.mts`. To move a
+file, add it to that list and keep it there only if `npm run test -- --project webview-logic <path>`
+runs the same number of tests and passes. Loading Solid there is an error, because Node gets its server
+build, where effects never run and a test of broken reactivity would pass. Other webview tests,
+About-page and command DOM tests, the v2 adapter/UI integration test, the host/webview attention
+contract, and two legacy filesystem-mock fixtures retain jsdom and the browser setup. Native Windows
+process inspection runs after the other projects so PowerShell startup does not compete with unit
+workers. Both CI jobs keep all tests, and Linux keeps the full-project coverage thresholds.
 
 ### Writing tests
 
@@ -124,6 +128,15 @@ already includes Chromium, so CI skips the browser install hook and runs E2E acr
 
 The Playwright suite is browser-level webview E2E coverage. It runs the real Solid webview in Chromium through `e2e/harness/index.html`, while the harness mocks the VS Code message bridge and the OpenCode/Varro request and event boundary. It does not launch VS Code, an extension host, or a real OpenCode CLI/server.
 
+The E2E server builds the harness once at startup and serves that bundle, so a page load takes about 30
+requests instead of 700 and runs the production code paths for chunks, workers and styles. It still
+serves source modules. A spec that imports one with `import('/src/...')`, or replaces one with
+`page.route`, adds `&unbundled=1` to the page URL so that the app runs from the same modules. Without
+it, the spec changes a second copy that the app never uses. To hold or fail a lazy chunk or the
+highlight worker, route the bundled file instead, such as `**/__harness/ModelsPanel-*.js`. The bundle
+lasts as long as its server: each run builds a new one, but restart a server that playback reuses after
+editing source.
+
 Specs that import `test` from `e2e/host/fixture.ts` run the production extension host instead of that mock. It is bundled for each worker, replaces only the VS Code API, and talks over HTTP to a simulated OpenCode V1 server that can drop, delay, or lose the reply to a request. Use it when the behavior under test is in the host, as in `session-rule-replacement.spec.ts`.
 
 Local E2E runs use half the available CPU cores, capped at four workers to leave room for frame-sensitive browser checks. Override this with `npm run test:e2e -- --workers=2` on a busy machine. Playback and diagnostics default to one worker. CI splits the suite across four jobs with two workers each.
@@ -154,6 +167,11 @@ The normal E2E suite excludes `e2e/tests/diagnostics/`. Run those investigations
 captured-transcript replay, use `npm run test:e2e:diagnostics -- scroll-reported.spec.ts`. It reads
 `tmp/scroll-reported-messages.json` and skips when that capture is absent. The strict application
 raster check remains separately available through `npm run test:e2e:raster`.
+
+Do not wait out a countdown in real time. Call `page.clock.install()` before `page.goto()`, then
+`page.clock.runFor(ms)`, and check the state on both sides of the deadline. `fastForward` skips interval
+ticks. Keep real time where the test samples scrolling, CSS animations or native input, since the
+installed clock also replaces `requestAnimationFrame`.
 
 Repeated streaming bottom-follow assertions use shorter polling intervals without changing their
 timeouts, pixel tolerances, frame waits, or chunk counts. Long-history traversal and repeated

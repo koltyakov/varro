@@ -64,7 +64,9 @@ for (const count of [20, 10_000]) {
       };
     });
     await installPlaybackCapture(page, { session, initialMessages: messages, events: [] });
-    await page.goto(`/e2e/harness/index.html?scenario=session-playback&messagePageSize=${count}`);
+    await page.goto(
+      `/e2e/harness/index.html?scenario=session-playback&messagePageSize=${count}&unbundled=1`
+    );
     // Loading this all-at-once history fixture can exceed the default assertion timeout on CI.
     // Give setup its own budget; input-to-frame latency is measured separately below.
     await expect

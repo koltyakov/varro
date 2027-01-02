@@ -67,6 +67,7 @@ async function enableCompletion(page: Page, failFirst = false, holdResponses = f
 test('uses the model-selection warning slot, keeps failures through typing and pending retries, and clears on success', async ({
   page,
 }) => {
+  await page.clock.install();
   await enableCompletion(page, true, true);
   const release = () => page.evaluate(() => window.dispatchEvent(new Event('release-completion')));
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
@@ -87,7 +88,7 @@ test('uses the model-selection warning slot, keeps failures through typing and p
   await expect(composer).toHaveText('Add a feature');
   await composer.focus();
   await page.keyboard.type('.');
-  await page.waitForTimeout(1_000);
+  await page.clock.runFor(1_000);
   await expect(warning).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '1');
   await page.keyboard.type(' Then');
@@ -193,6 +194,7 @@ test('keeps the native caret pixel footprint identical when the pending color is
 test('renders ghost text without changing the draft, accepts with Tab, and undoes in one step', async ({
   page,
 }) => {
+  await page.clock.install();
   await enableCompletion(page);
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   await composer.fill('Add a feature');
@@ -207,7 +209,7 @@ test('renders ghost text without changing the draft, accepts with Tab, and undoe
   await expect(composer).toHaveText('Add a feature with tests');
   await expect(composer).toBeFocused();
   // Wait beyond the debounce to catch a new request triggered by acceptance itself.
-  await page.waitForTimeout(1_000);
+  await page.clock.runFor(1_000);
   await expect(composer).not.toHaveAttribute('data-prompt-suggestion');
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '1');
   await composer.press('ControlOrMeta+z');
@@ -232,6 +234,7 @@ test('does not render or accept an extra space after a trailing draft space', as
 });
 
 test('clears completion warnings when the input is emptied', async ({ page }) => {
+  await page.clock.install();
   await enableCompletion(page, true);
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   const warning = page.locator('.prompt-completion-warning');
@@ -240,7 +243,7 @@ test('clears completion warnings when the input is emptied', async ({ page }) =>
   await expect(warning).toBeVisible();
   await composer.fill('');
   await expect(warning).toHaveCount(0);
-  await page.waitForTimeout(1_000);
+  await page.clock.runFor(1_000);
   await expect(warning).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '1');
 });
@@ -263,6 +266,7 @@ test('clears completion warnings when the prompt is sent', async ({ page }) => {
 test('waits for more typing after Tab acceptance and suppresses suggestions after a period', async ({
   page,
 }) => {
+  await page.clock.install();
   await enableCompletion(page);
   const composer = page.getByRole('textbox', { name: 'Message composer' }).first();
   await composer.fill('Add a feature');
@@ -272,14 +276,14 @@ test('waits for more typing after Tab acceptance and suppresses suggestions afte
   await expect(composer).toHaveText('Add a feature with tests');
   await composer.press('ArrowLeft');
   await composer.press('End');
-  await page.waitForTimeout(1_000);
+  await page.clock.runFor(1_000);
   await expect(composer).not.toHaveAttribute('data-prompt-suggestion');
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '1');
   await page.keyboard.type(' for users');
   await expect(composer).toHaveAttribute('data-prompt-suggestion', ' with tests');
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '2');
   await page.keyboard.type('. ');
-  await page.waitForTimeout(1_000);
+  await page.clock.runFor(1_000);
   await expect(composer).not.toHaveAttribute('data-prompt-suggestion');
   await expect(page.locator('html')).toHaveAttribute('data-completion-requests', '2');
   await page.keyboard.type('Then');

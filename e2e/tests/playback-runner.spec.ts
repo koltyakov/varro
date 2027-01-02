@@ -84,8 +84,13 @@ test('E2E server socket loss cannot navigate an active playback document', async
     await server.listen();
     const url = server.resolvedUrls?.local[0];
     if (!url) throw new Error('Missing E2E server address');
-    await page.goto(new URL('e2e/harness/index.html?scenario=busy-stop-send', url).href);
+    await page.goto(
+      new URL('e2e/harness/index.html?scenario=busy-stop-send&unbundled=1', url).href
+    );
     await expect(page.getByLabel('Chat messages', { exact: true })).toBeVisible();
+    // Only the source page loads the client that could reload it after losing a socket.
+    await expect(page.locator('script[src="/@vite/client"]')).toBeAttached();
+    expect(server.config.server.ws).toBe(false);
     const navigations: string[] = [];
     page.on('framenavigated', (frame) => {
       if (frame === page.mainFrame()) navigations.push(frame.url());

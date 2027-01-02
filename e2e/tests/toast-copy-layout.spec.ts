@@ -4,7 +4,7 @@ import { readClipboardText, waitForHarnessStartup, waitForNoticeEntrance } from 
 
 async function openBlankChat(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
-  await page.goto('/e2e/harness/index.html?scenario=blank');
+  await page.goto('/e2e/harness/index.html?scenario=blank&unbundled=1');
   // Navigation finishes while Vite is still loading the webview. Wait for the composer
   // to mount and startup to finish before writing errors into the shared app state.
   await page.getByRole('textbox', { name: 'Message composer' }).waitFor();
@@ -188,7 +188,7 @@ test('expand, copy and Retry appear on hover without moving the close button', a
 
 test('a message about an edited prompt stays clear of the header', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto('/e2e/harness/index.html?scenario=restored-session');
+  await page.goto('/e2e/harness/index.html?scenario=restored-session&unbundled=1');
   await page.locator('.user-message-card-editable').first().click();
   await expect(page.locator('.inline-edit-composer-slot')).toBeVisible();
   await page.evaluate(async () => {
