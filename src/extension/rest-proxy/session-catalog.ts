@@ -1370,7 +1370,7 @@ export class SessionCatalog {
     // Wider scopes pick directories from the catalog, so it must already know which loaded
     // locations are other spellings of a folder in this workspace.
     if (scopes.some((scope) => scope.kind !== 'exact'))
-      await this.callbacks.server.learnLoadedDirectories?.(signal);
+      await this.callbacks.server.learnLoadedDirectories(signal);
     const catalogs = await Promise.all(
       scopes.map((scope, index) => {
         const root = roots[index]!;
@@ -2034,10 +2034,9 @@ export class SessionCatalog {
           continue;
         // Local inventory rows use OpenCode's physical paths. API rows already
         // use the spelling of the open workspace, including any symlink.
-        const directory =
-          directories && server.workspaceDirectory
-            ? server.workspaceDirectory(session.directory)
-            : session.directory;
+        const directory = directories
+          ? server.workspaceDirectory(session.directory)
+          : session.directory;
         const kind = classify(directory, session.projectID);
         if (kind) directories?.[kind].add(directory);
         if (kind === 'project') options.worktree = true;
@@ -2049,7 +2048,7 @@ export class SessionCatalog {
 
     if (!previous?.stream && server.isAttachOnly === false) {
       // Rows below resolve to workspace paths only after their saved spellings are known.
-      await raceAgainstAbort(Promise.resolve(server.savedDirectories?.(root)), batch.signal);
+      await raceAgainstAbort(server.savedDirectories(root), batch.signal);
       const hiddenIDs = [
         ...hiddenTransfers,
         ...this.callbacks.hiddenSessions.hiddenSessionIds(),
@@ -2057,7 +2056,7 @@ export class SessionCatalog {
       ];
       const local = await raceAgainstAbort(
         readLocalSessionDirectories(
-          server.editorDirectory?.(root) ?? root,
+          server.editorDirectory(root),
           projectID,
           server.apiVersion,
           hiddenIDs
@@ -2234,7 +2233,7 @@ export class SessionCatalog {
         const streams = await Promise.all(
           [...directories].map(async (directory) => [
             { ...stream, directory },
-            ...((await server.savedDirectories?.(directory)) ?? []).map((saved) => ({
+            ...(await server.savedDirectories(directory)).map((saved) => ({
               ...stream,
               directory: saved,
               exactDirectory: true,
@@ -2315,7 +2314,7 @@ export class SessionCatalog {
   ): ReturnType<OpenCodeServer['request']> {
     // These scopes list every directory at once. Learn the folder's saved spellings first so
     // its rows arrive under the workspace path. The transport does this for one folder.
-    if (scope.kind !== 'exact') await this.callbacks.server.savedDirectories?.(root);
+    if (scope.kind !== 'exact') await this.callbacks.server.savedDirectories(root);
     const options: OpenCodeRequestOptions = {};
     if (signal) options.signal = signal;
     if (scope.kind === 'descendants') {

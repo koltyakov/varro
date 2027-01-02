@@ -86,19 +86,16 @@ export interface RestProxyCallbacks {
   ): Record<string, unknown>[];
   server: Pick<
     OpenCodeServer,
-    'apiVersion' | 'getWorkspaceCwd' | 'request' | 'sessionListRevision'
+    | 'apiVersion'
+    | 'getWorkspaceCwd'
+    | 'request'
+    | 'sessionListRevision'
+    | 'editorDirectory'
+    | 'workspaceDirectory'
+    | 'savedDirectories'
+    | 'learnLoadedDirectories'
   > &
-    Partial<
-      Pick<
-        OpenCodeServer,
-        | 'isAttachOnly'
-        | 'url'
-        | 'editorDirectory'
-        | 'workspaceDirectory'
-        | 'savedDirectories'
-        | 'learnLoadedDirectories'
-      >
-    >;
+    Partial<Pick<OpenCodeServer, 'isAttachOnly' | 'url'>>;
   contextProvider: Pick<
     ContextProvider,
     | 'context'

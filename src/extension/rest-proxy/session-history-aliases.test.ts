@@ -124,6 +124,8 @@ describe.skipIf(process.platform === 'win32')(
         getWorkspaceCwd: () => logical,
         editorDirectory: (directory: string) => transport.editorDirectory(directory),
         workspaceDirectory: (directory: string) => transport.workspaceDirectory(directory),
+        savedDirectories: (directory: string) => transport.savedDirectories(directory),
+        learnLoadedDirectories: (signal) => transport.learnLoadedDirectories(signal),
         request: (
           method: string,
           path: string,

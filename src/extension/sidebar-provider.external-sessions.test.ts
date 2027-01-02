@@ -29,18 +29,15 @@ afterEach(() => {
 
 it('refreshes only workspace sessions that another OpenCode process changed', async () => {
   const requested: string[] = [];
-  const server = {
-    ...createServer({
-      apiVersion: 2,
-      request: vi.fn(async (_method: string, path: string) => {
-        if (!path.startsWith('/session/ses_')) return undefined;
-        requested.push(path);
-        const id = path.slice('/session/'.length);
-        return info(id, id === 'ses_far' ? '/far' : '/repo');
-      }),
+  const server = createServer({
+    apiVersion: 2,
+    request: vi.fn(async (_method: string, path: string) => {
+      if (!path.startsWith('/session/ses_')) return undefined;
+      requested.push(path);
+      const id = path.slice('/session/'.length);
+      return info(id, id === 'ses_far' ? '/far' : '/repo');
     }),
-    workspaceDirectory: (directory: string) => directory,
-  };
+  });
   const { provider, contextProvider } = await createSidebarProviderInstance({ server });
   contextProvider.getOpenWorkspaceRoot.mockImplementation((path) =>
     path === '/repo' ? path : null

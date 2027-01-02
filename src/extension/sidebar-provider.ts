@@ -1249,6 +1249,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       get sessionListRevision() {
         return server.sessionListRevision;
       },
+      editorDirectory: (directory: string) => server.editorDirectory(directory),
+      workspaceDirectory: (directory: string) => server.workspaceDirectory(directory),
+      savedDirectories: (directory: string) => server.savedDirectories(directory),
+      learnLoadedDirectories: (signal?: AbortSignal) => server.learnLoadedDirectories(signal),
       getWorkspaceCwd: () =>
         endpointRef.endpoint
           ? (endpointRef.endpoint.workspacePath ?? undefined)

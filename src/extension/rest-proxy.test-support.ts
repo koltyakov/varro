@@ -114,6 +114,10 @@ export function createCallbacks(overrides: Partial<RestProxyCallbacks> = {}): Re
       sessionListRevision: undefined,
       getWorkspaceCwd: vi.fn(() => '/repo'),
       request: vi.fn(() => Promise.resolve(undefined)),
+      editorDirectory: (directory) => directory,
+      workspaceDirectory: (directory) => directory,
+      savedDirectories: () => Promise.resolve([]),
+      learnLoadedDirectories: () => Promise.resolve([]),
     },
     contextProvider: {
       context: workspaceContext({
