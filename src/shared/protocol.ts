@@ -1052,11 +1052,11 @@ export function isDesktopSessionPaneSide<T>(value: T): value is T & DesktopSessi
   return value === 'left' || value === 'right' || value === 'hidden';
 }
 
-/** Surface used when a single click activates a chat from the main session list. */
-export type DefaultChatOpenMode = 'sidebar' | 'editor' | 'window' | 'terminal';
+/** Where chats and new chats open by default. Option/Alt-clicking a chat uses the other place. */
+export type DefaultChatOpenMode = 'sidebar' | 'editor';
 
 export function isDefaultChatOpenMode<T>(value: T): value is T & DefaultChatOpenMode {
-  return value === 'sidebar' || value === 'editor' || value === 'window' || value === 'terminal';
+  return value === 'sidebar' || value === 'editor';
 }
 
 export type ChatMaxWidth = 'narrow' | 'standard' | 'wide' | 'extraWide';

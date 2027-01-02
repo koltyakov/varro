@@ -1002,9 +1002,8 @@ describe('parseExtensionMessage', () => {
   it.each([
     ['sidebar', true],
     ['editor', true],
-    ['window', true],
-    ['terminal', true],
-    ['picker', false],
+    ['window', false],
+    ['terminal', false],
     [true, false],
   ])('accepts only known default open modes: %s', (value, accepted) => {
     const parsed = parseExtensionMessage({

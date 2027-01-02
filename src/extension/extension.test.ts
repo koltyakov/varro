@@ -1677,6 +1677,7 @@ describe('extension manifest', () => {
         'varro.chat.remoteImages',
         'varro.chat.showChangedFiles',
         'varro.chat.sessionsPaneSide',
+        'varro.chat.defaultOpenMode',
         'varro.chat.maxWidth',
         'varro.chat.inputMaxWidth',
         'varro.chat.fontSize',

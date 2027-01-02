@@ -139,18 +139,11 @@ function NewChatButton(props: { onCreateSession: () => void }) {
           }}
           class="chat-header-btn"
           onClick={() => {
-            const mode = state.defaultOpenMode;
-            if (mode === 'editor' && supportsEditors()) {
+            if (state.defaultOpenMode === 'editor' && supportsEditors()) {
               postMessage({ type: 'chat/new-editor' });
-              return;
+            } else {
+              props.onCreateSession();
             }
-            if (mode === 'window' && supportsDetachedEditors()) {
-              postMessage({ type: 'chat/new-window' });
-              return;
-            }
-            // 'sidebar' (default) and 'terminal': open the blank new-chat draft here.
-            // There is no 'create a new session in a terminal' path, so terminal falls back to sidebar.
-            props.onCreateSession();
           }}
           onContextMenu={(event) => {
             event.preventDefault();
@@ -464,7 +457,7 @@ export function SessionPickerHeader(props: {
   pendingCount?: number;
   /** Sessions behind the status badges, in menu order. */
   statusSessions: readonly StatusSession[];
-  onOpenStatusSession: (session: Session, openInEditor: boolean) => void;
+  onOpenStatusSession: (session: Session, useOtherPlace: boolean) => void;
   showNewChatButton?: boolean;
   /** Sub-agent list shown under this header; offers the tree/flat toggle when nested. */
   subagentParentId?: string | null;
@@ -583,7 +576,7 @@ export function ActiveChatHeader(props: {
   pendingCount?: number;
   /** Sessions behind the status badges, in menu order. */
   statusSessions: readonly StatusSession[];
-  onOpenStatusSession: (session: Session, openInEditor: boolean) => void;
+  onOpenStatusSession: (session: Session, useOtherPlace: boolean) => void;
   activePending?: boolean;
   onBack: () => void;
   onOpenSubagents: (rootSessionId: string) => void;

@@ -389,6 +389,7 @@ afterEach(() => {
   applyState(storePath('editorTabsOpen', false));
   applyState(storePath('editorSessionIds', []));
   applyState(storePath('openEditorSessionIds', []));
+  applyState(storePath('defaultOpenMode', 'sidebar'));
   applyState(storePath('activeSessionId', null));
   clearStateRecord('transferredSessions');
   applyState(storePath('messages', []));
@@ -1868,6 +1869,23 @@ describe('header status badges', () => {
     });
     expect(state.activeSessionId).toBe(activeId);
     expect(document.querySelector('.session-status-menu')).toBeNull();
+  });
+
+  it('opens the only session behind a clicked badge in an editor tab when that is the default', () => {
+    applyState(storePath('sessions', [session('running-1', 500), session('active', 200)]));
+    applyState(storePath('activeSessionId', 'active'));
+    applyState(storePath('sessionStatus', { 'running-1': { type: 'busy' } }));
+    applyState(storePath('defaultOpenMode', 'editor'));
+    captureBridgeMessages((sent) => {
+      renderChat();
+      container?.querySelector<HTMLElement>('.chat-header-running-badge')?.click();
+      flushSolid();
+
+      expect(sent.filter((message) => message.type === 'session/open-in-editor')).toEqual([
+        expect.objectContaining({ payload: expect.objectContaining({ sessionId: 'running-1' }) }),
+      ]);
+    });
+    expect(state.activeSessionId).toBe('active');
   });
 
   it('switches the running badge to unread completion without a settle-window gap', () => {

@@ -2375,7 +2375,6 @@ describe('SessionListView model details', () => {
   it('opens an Alt-clicked session row in an editor tab', () => {
     const send = installBridgeSender();
     applyState(storePath('sessions', [session('session-1', Date.now())]));
-    applyState(storePath('defaultOpenMode', 'window'));
     vi.mocked(selectSession).mockClear();
 
     renderSessionList();
@@ -2423,14 +2422,26 @@ describe('SessionListView model details', () => {
     });
   });
 
-  it('opens a clicked session row in an editor tab for the editor default', () => {
+  it.each([
+    ['a click', false, false],
+    ['a click in the wide layout', true, false],
+    ['Enter', false, true],
+  ])('opens a chat in an editor tab on %s when that is the default', (_, embedded, keyboard) => {
     const send = installBridgeSender();
     applyState(storePath('sessions', [session('session-1', Date.now())]));
     applyState(storePath('defaultOpenMode', 'editor'));
     vi.mocked(selectSession).mockClear();
 
-    renderSessionList();
-    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+    renderSessionList({ embedded });
+    if (keyboard) {
+      const list = container.querySelector<HTMLElement>('.session-list-view')!;
+      for (const key of ['ArrowDown', 'Enter']) {
+        list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        flushSolid();
+      }
+    } else {
+      click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+    }
 
     expect(send).toHaveBeenCalledWith({
       type: 'session/open-in-editor',
@@ -2445,46 +2456,37 @@ describe('SessionListView model details', () => {
     expect(selectSession).not.toHaveBeenCalled();
   });
 
-  it('opens a clicked session row in its own window for the window default', () => {
+  it('opens an Alt-clicked chat in the sidebar when editor tabs are the default', () => {
     const send = installBridgeSender();
     applyState(storePath('sessions', [session('session-1', Date.now())]));
-    applyState(storePath('defaultOpenMode', 'window'));
+    applyState(storePath('defaultOpenMode', 'editor'));
     vi.mocked(selectSession).mockClear();
-
     renderSessionList();
-    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
+    const altClick = () => {
+      container
+        .querySelector<HTMLButtonElement>('.session-item-main')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true }));
+      flushSolid();
+    };
 
+    altClick();
+    expect(selectSession).toHaveBeenCalledOnce();
+    expect(selectSession).toHaveBeenCalledWith('session-1', { directory: '/repo' });
+
+    // The host moves a chat that is already open in a tab, and closes the tab.
+    applyState(storePath('openEditorSessionIds', ['session-1']));
+    altClick();
     expect(send).toHaveBeenCalledWith({
-      type: 'session/open-in-editor',
-      payload: {
-        sessionId: 'session-1',
-        directory: '/repo',
-        rootSessionId: 'session-1',
-        title: 'session-1',
-        model: undefined,
-        inWindow: true,
-      },
-    });
-    expect(selectSession).not.toHaveBeenCalled();
-  });
-
-  it('opens a clicked session row in OpenCode for the terminal default', () => {
-    const send = installBridgeSender();
-    applyState(storePath('sessions', [session('session-1', Date.now())]));
-    applyState(storePath('defaultOpenMode', 'terminal'));
-    vi.mocked(selectSession).mockClear();
-
-    renderSessionList();
-    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
-
-    expect(send).toHaveBeenCalledWith({
-      type: 'session/open-in-opencode',
+      type: 'session/open-in-sidebar',
       payload: { sessionId: 'session-1', directory: '/repo' },
     });
-    expect(selectSession).not.toHaveBeenCalled();
+    expect(selectSession).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'session/open-in-editor' })
+    );
   });
 
-  it('falls back to sidebar activation when the configured default mode is unavailable', () => {
+  it('opens chats in place when editor tabs are the default but the host has no editors', () => {
     Object.assign(window, { __initialWebviewState: { hostCapabilities: { editors: false } } });
     const send = installBridgeSender();
     applyState(storePath('sessions', [session('session-1', Date.now())]));
@@ -2496,21 +2498,6 @@ describe('SessionListView model details', () => {
 
     expect(selectSession).toHaveBeenCalledOnce();
     expect(selectSession).toHaveBeenCalledWith('session-1', { directory: '/repo' });
-    expect(send).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'session/open-in-editor' })
-    );
-  });
-
-  it('keeps embedded session lists activating chats in place', () => {
-    const send = installBridgeSender();
-    applyState(storePath('sessions', [session('session-1', Date.now())]));
-    applyState(storePath('defaultOpenMode', 'editor'));
-    vi.mocked(selectSession).mockClear();
-
-    renderSessionList({ embedded: true });
-    click(container.querySelector<HTMLButtonElement>('.session-item-main')!);
-
-    expect(selectSession).toHaveBeenCalledOnce();
     expect(send).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: 'session/open-in-editor' })
     );
